@@ -1,0 +1,45 @@
+/* Kwrt menu layout (Vantage/QuickStart/iStore) recolored with the
+   Narcic HTML palette from narcic.css. Colors only: no layout,
+   settings or functionality of the Narcic dashboard is touched.
+   Day = Narcic light tokens, Night = Narcic dark tokens. */
+:root{
+  --nrc-bg:#eef2f7; --nrc-surface:#ffffff; --nrc-surface-2:#f6f8fb;
+  --nrc-surface-3:#edf1f7; --nrc-border:#dfe6ee; --nrc-border-2:#c9d4e0;
+  --nrc-text:#182430; --nrc-text-2:#4e6278; --nrc-text-3:#8a9bb0;
+  --nrc-accent:#0da26e; --nrc-accent-strong:#0a8a5d;
+  --nrc-accent-soft:rgba(13,162,110,.1); --nrc-info:#2f7fd0;
+  --nrc-danger:#d9534f; --nrc-warn:#c98a1b;
+  --nrc-shadow:0 8px 24px rgba(24,42,60,.08); color-scheme:light;
+}
+@media (prefers-color-scheme:dark){
+  :root{
+    --nrc-bg:#0a0f15; --nrc-surface:#101823; --nrc-surface-2:#0c131c;
+    --nrc-surface-3:#172030; --nrc-border:#1e2a3a; --nrc-border-2:#2a3a4f;
+    --nrc-text:#e8eff7; --nrc-text-2:#9db0c5; --nrc-text-3:#657a92;
+    --nrc-accent:#3ddc97; --nrc-accent-strong:#19b877;
+    --nrc-accent-soft:rgba(61,220,151,.12); --nrc-info:#6db3f2;
+    --nrc-danger:#f47c7c; --nrc-warn:#f5b74e;
+    --nrc-shadow:0 10px 32px rgba(2,8,16,.45); color-scheme:dark;
+  }
+}
+html[data-theme="dark"],html[data-darkmode="true"],body.dark{
+  --nrc-bg:#0a0f15; --nrc-surface:#101823; --nrc-surface-2:#0c131c;
+  --nrc-surface-3:#172030; --nrc-border:#1e2a3a; --nrc-border-2:#2a3a4f;
+  --nrc-text:#e8eff7; --nrc-text-2:#9db0c5; --nrc-text-3:#657a92;
+  --nrc-accent:#3ddc97; --nrc-accent-strong:#19b877;
+  --nrc-accent-soft:rgba(61,220,151,.12); --nrc-info:#6db3f2;
+  --nrc-danger:#f47c7c; --nrc-warn:#f5b74e;
+  --nrc-shadow:0 10px 32px rgba(2,8,16,.45); color-scheme:dark;
+}
+body{background:var(--nrc-bg)!important;color:var(--nrc-text)!important}
+header,.main-left,#mainmenu,.sidebar,nav{background:var(--nrc-surface)!important;color:var(--nrc-text)!important;border-color:var(--nrc-border)!important}
+.cbi-section,.cbi-map,.card,.panel,.tile,.app-card,table{background:var(--nrc-surface)!important;color:var(--nrc-text)!important;border:1px solid var(--nrc-border)!important;border-radius:14px;box-shadow:var(--nrc-shadow)}
+a{color:var(--nrc-accent)}
+.main-left .nav>li>a,.sidebar a,nav a{color:var(--nrc-text-2)!important;border-radius:10px}
+.main-left .nav>li.active>a,.sidebar .active>a,nav .active>a{background:var(--nrc-accent-soft)!important;color:var(--nrc-accent)!important;font-weight:700}
+.btn,.cbi-button,input[type="submit"],button{background:var(--nrc-surface-3);color:var(--nrc-text);border:1px solid var(--nrc-border-2);border-radius:10px}
+.btn.primary,.cbi-button-positive,.cbi-button-apply{background:linear-gradient(135deg,var(--nrc-accent-strong),var(--nrc-accent))!important;color:#04160d!important;border-color:transparent!important;font-weight:700}
+input,select,textarea{background:var(--nrc-surface-2)!important;color:var(--nrc-text)!important;border:1px solid var(--nrc-border)!important;border-radius:10px}
+th{background:var(--nrc-surface-2)!important;color:var(--nrc-text-2)!important}
+td{border-color:var(--nrc-border)!important}
+::selection{background:var(--nrc-accent-soft)}

@@ -1,0 +1,9 @@
+#!/bin/sh
+# Kwrt menu (Vantage) as system theme if installed; Narcic HTML
+# settings/functionality untouched. Palette: kwrt-narcic-colors.css
+# (day/night follow the theme/system color scheme).
+if [ -d /www/luci-static/vantage ]; then
+	uci -q set luci.main.mediaurlbase='/luci-static/vantage'
+	uci -q commit luci
+fi
+exit 0
