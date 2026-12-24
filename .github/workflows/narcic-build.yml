@@ -1,11 +1,6 @@
 name: Narcic Stage 1 (Aether) - R2S
 on:
   workflow_dispatch:
-  push:
-    branches: [ "25.12" ]
-    paths:
-      - "devices/rockchip_armv8/**"
-      - ".github/workflows/narcic-build.yml"
 permissions:
   contents: write
 concurrency:
@@ -20,7 +15,7 @@ jobs:
       - name: Build Aether core (same source Valid's workflow uses)
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq cmake perl golang-go libclang-dev pkg-config qemu-user-static
+          sudo apt-get install -y -qq cmake perl golang-go libclang-dev pkg-config qemu-user
           rustup toolchain install stable --profile minimal || true
           rustup default stable
           rustup target add aarch64-unknown-linux-musl
