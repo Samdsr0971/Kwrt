@@ -21,10 +21,10 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq cmake perl golang-go libclang-dev pkg-config qemu-user-static
-          rustup toolchain install stable --profile minimal
+          rustup toolchain install stable --profile minimal || true
           rustup default stable
           rustup target add aarch64-unknown-linux-musl
-          pip install -q cargo-zigbuild
+          pip install -q --break-system-packages cargo-zigbuild || pipx install cargo-zigbuild
           git clone --depth 1 https://github.com/patterniha/Aether.git aether-core
           echo "AETHER_REV=$(git -C aether-core rev-parse HEAD)" >> "$GITHUB_ENV"
       - uses: mlugg/setup-zig@v2
