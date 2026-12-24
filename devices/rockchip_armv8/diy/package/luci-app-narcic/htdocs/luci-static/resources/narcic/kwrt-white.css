@@ -1,0 +1,38 @@
+/* Narcic shell in the Kwrt white-menu style.
+   Loaded instead of narcic.css (see 98-narcic-kwrt-shell); it imports the
+   original shell stylesheet first, then restyles it to match Kwrt:
+   white sidebar, light grey page, white cards, blue accent, soft shadow. */
+@import url('narcic.css');
+
+.nrc2[data-theme="light"]{
+  --bg:#f4f6f9;
+  --surface:#ffffff;
+  --surface-2:#f7f9fc;
+  --surface-3:#eef2f7;
+  --border:#e3e9f1;
+  --border-2:#cfd9e6;
+  --text:#1c2b3a;
+  --text-2:#54687e;
+  --text-3:#8fa1b5;
+  --accent:#1f7ae0;
+  --accent-strong:#1668c4;
+  --accent-soft:rgba(31,122,224,.10);
+  --accent-line:rgba(31,122,224,.32);
+  --shadow:0 6px 22px rgba(28,55,90,.07);
+  --radius:16px;
+  --radius-s:11px;
+}
+
+/* Kwrt-style white sidebar + topbar */
+.nrc2[data-theme="light"] .sidebar{background:#ffffff;box-shadow:2px 0 18px rgba(28,55,90,.05)}
+.nrc2[data-theme="light"] .topbar{background:rgba(255,255,255,.88)}
+.nrc2[data-theme="light"] .brand .mark{
+  background:linear-gradient(135deg,#1668c4,#2f9be8);color:#ffffff;
+  box-shadow:0 4px 14px rgba(31,122,224,.35);
+}
+.nrc2[data-theme="light"] .nav-btn.on{background:rgba(31,122,224,.10);color:#1668c4}
+.nrc2[data-theme="light"] .btn.primary{
+  background:linear-gradient(135deg,#1668c4,#2f9be8);color:#ffffff;
+}
+.nrc2[data-theme="light"] .ring{color:#1f7ae0}
+.nrc2[data-theme="light"] .card{border-color:#e3e9f1}
