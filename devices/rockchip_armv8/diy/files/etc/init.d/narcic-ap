@@ -1,0 +1,98 @@
+#!/bin/sh /etc/rc.common
+# Narcic AP: the TL-WN821N dongle broadcasts Wi-Fi (Access Point),
+# bridged to LAN so clients get DHCP and their traffic goes through
+# the Narcic engines like any LAN client.
+# Default SSID: NarcicGateway (change default WPA2 password after first boot)
+# Change it in LuCI: Network -> Wireless. This script only sets the
+# defaults once (marker file); later user changes are kept.
+START=99
+STOP=10
+
+nlog() { # level message...
+	local lvl="$1"; shift
+	printf '%s [%s] narcic-ap: %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$lvl" "$*" >> /tmp/narcic.log 2>/dev/null
+	logger -t narcic-ap "$lvl $*"
+}
+
+usb_diag() {
+	# Board log 2026-12-24: no USB Wi-Fi device enumerated at all (only
+	# r8152 ethernet); drivers+firmware were in image. Log VID:PID list
+	# so the next log proves whether the dongle is seen on USB.
+	for d in /sys/bus/usb/devices/*/idVendor; do
+		[ -f "$d" ] || continue
+		nlog INFO "usb $(basename "$(dirname "$d")") $(cat "$d"):$(cat "$(dirname "$d")/idProduct" 2>/dev/null) $(cat "$(dirname "$d")/product" 2>/dev/null)"
+	done
+	command -v lsusb >/dev/null && lsusb 2>/dev/null | while IFS= read -r l; do nlog INFO "lsusb $l"; done
+	dmesg 2>/dev/null | grep -iE 'usb|firmware|ieee80211|rtl8|ath9k|carl9170' | tail -n 15 | while IFS= read -r l; do nlog INFO "dmesg $l"; done
+}
+setup_ap() {
+	for m in rtl8xxxu rtl8192cu ath9k_htc carl9170; do modprobe "$m" 2>/dev/null; done
+	usb_diag
+	# Wait for the USB dongle radio to appear (driver + firmware load).
+	i=0
+	while [ $i -lt 60 ]; do
+		ls /sys/class/ieee80211 2>/dev/null | grep -q . && break
+		i=$((i + 2))
+		sleep 2
+	done
+	if ! ls /sys/class/ieee80211 2>/dev/null | grep -q .; then
+		usb_diag; nlog INFO "دانگل وصل نیست؛ هر وقت وصل شود AP خودش راه می‌افتد"
+		return 1
+	fi
+
+	# Generate /etc/config/wireless if OpenWrt has not yet.
+	[ -s /etc/config/wireless ] || wifi config >/dev/null 2>&1
+	if [ ! -s /etc/config/wireless ]; then
+		nlog ERROR "فایل /etc/config/wireless ساخته نشد"
+		return 1
+	fi
+
+	radio="$(uci -q show wireless | sed -n "s/^wireless\.\([^.=]*\)=wifi-device$/\1/p" | head -n1)"
+	if [ -z "$radio" ]; then
+		nlog ERROR "رادیوی وای‌فای در کانفیگ wireless پیدا نشد"
+		return 1
+	fi
+
+	# Single source of AP defaults, idempotent: never wipe user ifaces.
+	local iface
+	iface="$(uci -q show wireless | sed -n "s/^wireless\.\([^.=]*\)=wifi-iface$/\1/p" | head -n1)"
+	if [ -n "$iface" ] && [ -n "$(uci -q get "wireless.$iface.ssid")" ]; then
+		nlog INFO "AP از قبل تنظیم شده است (iface=$iface)؛ چیزی بازنویسی نشد"
+		touch /etc/narcic-ap.done
+		return 0
+	fi
+	uci set "wireless.$radio.disabled=0"
+	[ -n "$(uci -q get "wireless.$radio.country")" ] || uci set "wireless.$radio.country=IR"
+	[ -n "$(uci -q get "wireless.$radio.channel")" ] || uci set "wireless.$radio.channel=6"
+	uci set "wireless.$radio.htmode=HT20"
+	if [ -z "$iface" ]; then
+		uci add wireless wifi-iface >/dev/null
+		iface="$(uci -q show wireless | sed -n "s/^wireless\.\([^.=]*\)=wifi-iface$/\1/p" | tail -n1)"
+	fi
+	uci set "wireless.$iface.device=$radio"
+	uci set "wireless.$iface.mode=ap"
+	uci set "wireless.$iface.ssid=NarcicGateway"
+	uci set "wireless.$iface.encryption=psk2"
+	[ -n "$(uci -q get "wireless.$iface.key")" ] || uci set "wireless.$iface.key=Narcic12345"
+	uci set "wireless.$iface.network=lan"
+	uci commit wireless
+
+	touch /etc/narcic-ap.done
+	wifi reload >/dev/null 2>&1 || wifi up >/dev/null 2>&1
+	nlog INFO "AP بالا آمد: SSID NarcicGateway روی $radio (پل به LAN)"
+}
+
+start() {
+	# Re-run if marker exists but wireless config vanished / dongle added later.
+	if [ -f /etc/narcic-ap.done ] && [ -s /etc/config/wireless ]; then
+		nlog INFO "AP از قبل تنظیم شده است؛ شروع دوباره لازم نیست"
+		return 0
+	fi
+	nlog INFO "تنظیم AP دانگل شروع شد"
+	rm -f /etc/narcic-ap.done
+	setup_ap &
+}
+
+stop() {
+	nlog INFO "سرویس AP دانگل متوقف شد"
+}

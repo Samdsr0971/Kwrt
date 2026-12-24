@@ -1,0 +1,6 @@
+#!/bin/sh
+# First boot: enable the Narcic AP service (TL-WN821N broadcasts
+# SSID NarcicGateway, bridged to LAN; change default password after first boot).
+chmod +x /etc/init.d/narcic-ap
+/etc/init.d/narcic-ap enable
+exit 0

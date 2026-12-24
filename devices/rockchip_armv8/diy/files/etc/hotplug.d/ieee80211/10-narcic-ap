@@ -1,0 +1,17 @@
+#!/bin/sh
+# TL-WN821N plugged in after boot: set up Narcic AP once radio appears.
+# Every hotplug event is logged (whole-panel logging).
+nlog() {
+	printf '%s [%s] hotplug: %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$1" "$2" >> /tmp/narcic.log 2>/dev/null
+	logger -t narcic "$1 hotplug: $2" 2>/dev/null
+}
+nlog INFO "رویداد دانگل وای‌فای: ACTION=${ACTION:-?} DEVPATH=${DEVPATH:-?}"
+[ "$ACTION" = add ] || { nlog INFO "رویداد $ACTION بود؛ کاری انجام نشد"; exit 0; }
+if [ -f /etc/narcic-ap.done ] && [ -s /etc/config/wireless ]; then
+	nlog INFO "AP از قبل تنظیم شده است؛ راه‌اندازی دوباره لازم نیست"
+	exit 0
+fi
+nlog INFO "دانگل وصل شد؛ راه‌اندازی AP شروع می‌شود"
+/etc/init.d/narcic-ap start
+nlog INFO "دستور راه‌اندازی AP داده شد (نتیجه در لاگ narcic-ap)"
+exit 0

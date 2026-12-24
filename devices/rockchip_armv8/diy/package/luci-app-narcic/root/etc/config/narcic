@@ -1,0 +1,4 @@
+config narcic 'main'
+	option enabled '0'
+	option profile ''
+	option subscription ''

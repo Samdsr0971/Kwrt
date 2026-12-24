@@ -1,0 +1,21 @@
+{
+	"luci-app-narcic": {
+		"description": "Grant UCI + narcic-ctl access to Narcic Gateway",
+		"read": {
+			"uci": [ "narcic" ],
+			"file": {
+				"/usr/sbin/narcic-ctl *": [ "exec" ]
+			}
+		},
+		"write": {
+			"uci": [ "narcic" ],
+			"file": {
+				"/tmp/narcic-import.txt": [ "write" ],
+				"/tmp/narcic-provider.txt": [ "write" ],
+				"/tmp/narcic-wifi.txt": [ "write" ],
+				"/tmp/narcic-windscribe.txt": [ "write" ],
+				"/usr/sbin/narcic-ctl *": [ "exec" ]
+			}
+		}
+	}
+}

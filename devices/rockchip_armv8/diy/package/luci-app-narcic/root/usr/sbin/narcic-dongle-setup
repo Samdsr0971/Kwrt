@@ -1,0 +1,10 @@
+#!/bin/sh
+# TL-WN821N dongle drivers (install via apk/opkg if not in image)
+PKGS='kmod-ath9k-htc kmod-carl9170 kmod-rtl8192cu kmod-rtl8xxxu ath9k-htc-firmware carl9170-firmware rtl8192cu-firmware wpad-basic-mbedtls iw'
+if command -v apk >/dev/null 2>&1; then
+	apk update && apk add $PKGS
+elif command -v opkg >/dev/null 2>&1; then
+	opkg update && opkg install $PKGS
+else
+	echo 'apk/opkg پیدا نشد' >&2; exit 1
+fi

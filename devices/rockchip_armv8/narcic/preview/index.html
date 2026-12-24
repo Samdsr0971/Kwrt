@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Narcic Gateway — پیش‌نمایش منوی OpenWrt</title>
+<link rel="stylesheet" href="../luci-app-narcic/htdocs/luci-static/resources/narcic/narcic.css">
+<style>body{margin:0;background:#dfe9f5;padding:18px}</style>
+</head>
+<body>
+<div class="nrc"><div class="nrc-wrap">
+  <aside class="nrc-side">
+    <div class="nrc-brand"><b>Narcic</b><span>Gateway</span><small>OpenWrt · NanoPi R2S</small></div>
+    <nav class="nrc-nav" id="nav"></nav>
+    <div class="nrc-ver">LuCI · Narcic<b>0.1.0</b></div>
+  </aside>
+  <div class="nrc-main">
+    <section data-page="dashboard">
+      <div class="nrc-head"><h2>داشبورد</h2><span class="nrc-pill" id="pill">متصل</span></div>
+      <div class="nrc-grid">
+        <div class="nrc-card nrc-hero">
+          <div class="st" id="state">متصل</div>
+          <img class="nrc-eagle" src="../luci-app-narcic/htdocs/luci-static/resources/narcic/eagle.png" alt="عقاب طلایی">
+          <div class="nrc-time"><small>زمان اتصال </small>00:08:33</div>
+          <button class="nrc-connect" id="connect">قطع اتصال</button>
+          <div class="nrc-stats">
+            <div><b>25ms</b><span>پینگ</span></div>
+            <div><b>88.7</b><span>آپلود</span></div>
+            <div><b>145.2</b><span>دانلود</span></div>
+          </div>
+        </div>
+        <div class="nrc-card"><h3>کانفیگ‌ها</h3><div id="configs"></div></div>
+      </div>
+      <div class="nrc-card"><h3>موتورها</h3><div class="nrc-engines" id="engines"></div></div>
+    </section>
+    <section data-page="settings" class="nrc-hide">
+      <div class="nrc-head"><h2>تنظیمات</h2></div>
+      <div class="nrc-card" id="settings"></div>
+    </section>
+    <section data-page="other" class="nrc-hide">
+      <div class="nrc-head"><h2 id="other-title"></h2></div>
+      <div class="nrc-card"><p class="nrc-note">این بخش در مراحل بعد کامل می‌شود.</p></div>
+    </section>
+    <p class="nrc-note">مرحله ۱: اسکلت و منو — موتورها هنوز اجرا نمی‌شوند و وضعیت‌ها از UCI خوانده می‌شوند.</p>
+  </div>
+</div></div>
+<script>
+const NAV=[['dashboard','داشبورد','H','#0a84ff'],['engines','موتورها','Z','#ff9500'],
+['configs','کانفیگ‌ها','=','#bf5af2'],['subs','اشتراک‌ها','S','#ff375f'],
+['radar','رادار پینگ','O','#00b386'],['routing','مسیریابی','R','#32ade6'],
+['settings','تنظیمات','*','#8e8e93']];
+const ENG=[['Xray','#ff9500','فعال'],['sing-box','#0a84ff','آماده'],['WireGuard','#00b386','آماده'],
+['Aether','#32ade6','آماده'],['Psiphon','#ff375f','متصل'],['Tor','#bf5af2','آماده'],
+['Hysteria 2','#ff6b35','آماده'],['DNS Tunnel','#30d158','آماده']];
+const CFG=[['Frankfurt','بهترین پینگ','25',4,'#00b8a9'],['Seattle','واقعیت · از اتر','55',3,'#0a84ff'],
+['Tokyo','هیستریا','110',2,'#ff9500'],['London','وارپ · از اتر','30',4,'#bf5af2']];
+const SET=[['تیک اتر پیش‌فرض','هر پروتکل از اتر رد شود، مگر اینکه خودش خاموش باشد',0],
+['عبور مستقیم شبکه محلی','ماینرها و دستگاه‌های خانه مستقیم بمانند',1],
+['Kill Switch','اگر تانل افتاد، اینترنت قطع شود',0],
+['انتخاب خودکار بهترین سرور','بر اساس کمترین پینگ',1]];
+const ico=(m,c)=>`<span class="nrc-ico" style="background:${c}">${m}</span>`;
+const bars=n=>`<span class="nrc-bars">${[7,11,15,19].map((h,i)=>
+ `<i class="${i<n?'f':''}" style="height:${h}px"></i>`).join('')}</span>`;
+document.getElementById('nav').innerHTML=NAV.map(([id,l,m,c],i)=>
+ `<button class="${i?'':'on'}" data-id="${id}" data-label="${l}">${ico(m,c)}${l}</button>`).join('');
+document.getElementById('configs').innerHTML=CFG.map(([n,e,p,s,c])=>
+ `<div class="nrc-row">${ico('G',c)}<div class="grow"><b>${n}</b><small>${e}</small></div>
+  ${bars(s)}<span class="nrc-ping">${p}ms</span></div>`).join('')+
+ `<div class="nrc-row">${ico('+','#ff375f')}<div class="grow"><b>افزودن کانفیگ</b>
+  <small>لینک و اشتراک — مرحله ۲</small></div><span class="nrc-ping">+</span></div>`;
+document.getElementById('engines').innerHTML=ENG.map(([n,c,s])=>
+ `<div class="nrc-eng">${ico('N',c)}<div><b>${n}</b><small class="${s==='آماده'?'off':''}">${s}</small></div></div>`).join('');
+document.getElementById('settings').innerHTML=SET.map(([t,d,on])=>
+ `<div class="nrc-set"><div class="grow"><b>${t}</b><small>${d}</small></div>
+  <button class="nrc-sw${on?' on':''}" aria-label="${t}"></button></div>`).join('');
+document.querySelectorAll('.nrc-sw').forEach(b=>b.onclick=()=>b.classList.toggle('on'));
+let on=true;
+document.getElementById('connect').onclick=e=>{on=!on;
+ e.target.textContent=on?'قطع اتصال':'اتصال';
+ const st=document.getElementById('state'),pill=document.getElementById('pill');
+ st.textContent=pill.textContent=on?'متصل':'قطع';
+ st.classList.toggle('off',!on);pill.classList.toggle('off',!on);};
+document.querySelectorAll('#nav button').forEach(b=>b.onclick=()=>{
+ document.querySelectorAll('#nav button').forEach(x=>x.classList.toggle('on',x===b));
+ const id=b.dataset.id,page=(id==='dashboard'||id==='settings')?id:'other';
+ document.getElementById('other-title').textContent=b.dataset.label;
+ document.querySelectorAll('section[data-page]').forEach(s=>
+  s.classList.toggle('nrc-hide',s.dataset.page!==page));});
+</script>
+</body>
+</html>

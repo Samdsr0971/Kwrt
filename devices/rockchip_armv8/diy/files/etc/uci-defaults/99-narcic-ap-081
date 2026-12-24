@@ -1,0 +1,5 @@
+#!/bin/sh
+# Single AP source is /etc/init.d/narcic-ap; this legacy hook only
+# delegates to it (idempotent, never rewrites user Wi-Fi settings).
+[ -x /etc/init.d/narcic-ap ] && /etc/init.d/narcic-ap start
+exit 0
