@@ -1,1 +1,10 @@
-{"admin/narcic":{"action":{"path":"narcic/dashboard","type":"view"},"order":1,"title":"Narcic Gateway"},"admin/services/narcic":{"action":{"path":"narcic/dashboard","type":"view"},"order":60,"title":"Narcic Gateway"}}
+{
+	"admin/services/narcic": {
+		"title": "Narcic Gateway",
+		"order": 60,
+		"action": {
+			"type": "view",
+			"path": "narcic/dashboard"
+		}
+	}
+}
