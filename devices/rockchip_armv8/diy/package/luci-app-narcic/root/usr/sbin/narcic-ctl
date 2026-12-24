@@ -1,0 +1,167 @@
+#!/bin/sh
+# Narcic Gateway backend - Stage 1: Aether alone (strategy/files from
+# validbv/NarcicGateway 4.3.9: AetherCommands/AetherDriver, tools/warp-core/aether)
+# POSIX sh / BusyBox. No secrets are ever logged.
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+BASE=/etc/narcic; LOGF=$BASE/narcic.log; STATE=/tmp/narcic-state
+mkdir -p "$BASE" /tmp/narcic 2>/dev/null; touch "$LOGF" 2>/dev/null
+uci_get(){ uci -q get "narcic.main.$1" 2>/dev/null; }
+LANG_SEL=$(uci_get language); [ -n "$LANG_SEL" ] || LANG_SEL=en
+msg(){ if [ "$LANG_SEL" = fa ]; then printf '%s' "$2"; else printf '%s' "$1"; fi; }
+redact(){ sed -E 's#(vless|vmess|trojan|ss|hysteria2|hy2)://[^ ]+#\1://[redacted]#g; s/(password|passwd|token|secret|key)=[^ ]+/\1=[redacted]/gi'; }
+log_add(){ # level source message
+  ts=$(TZ='Asia/Tehran' date '+%Y-%m-%d %H:%M:%S' 2>/dev/null || date '+%Y-%m-%d %H:%M:%S')
+  printf '%s [%s] [%s] %s\n' "$ts" "$1" "$2" "$3" | redact >>"$LOGF"
+  # cap ~512KB, keep tail (protect SD)
+  sz=$(wc -c <"$LOGF" 2>/dev/null || echo 0); if [ "$sz" -gt 524288 ]; then tail -n 2000 "$LOGF" >"$LOGF.t" && mv "$LOGF.t" "$LOGF"; fi
+  logger -t narcic "[$1][$2] $3" 2>/dev/null
+}
+json_esc(){ printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr '\n' ' '; }
+wan_ip(){ ip -4 addr show dev "$(ip route show default 2>/dev/null | awk '{print $5; exit}')" 2>/dev/null | awk '/inet /{sub(/\/.*/,"",$2); print $2; exit}'; }
+aether_pid(){ pidof aether 2>/dev/null; }
+port_open(){ netstat -lnt 2>/dev/null | grep -q '127.0.0.1:1819' || ss -lnt 2>/dev/null | grep -q ':1819'; }
+exit_ip(){ curl -s --max-time 8 --socks5-hostname 127.0.0.1:1819 https://api.ipify.org 2>/dev/null; }
+connected(){ port_open && [ -n "$(aether_pid)" ]; }
+
+routing_up(){
+  # Transparent LAN -> sing-box tproxy -> Aether SOCKS 1819. DNS via tunnel.
+  cat >/tmp/narcic/singbox.json <<'JSON'
+{"log":{"level":"warn"},"dns":{"servers":[{"tag":"remote","address":"https://1.1.1.1/dns-query","detour":"aether"}],"final":"remote","strategy":"ipv4_only"},
+"inbounds":[{"type":"tproxy","tag":"in","listen":"127.0.0.1","listen_port":12345,"sniff":true}],
+"outbounds":[{"type":"socks","tag":"aether","server":"127.0.0.1","server_port":1819,"version":"5"},{"type":"direct","tag":"direct"},{"type":"dns","tag":"dns-out"}],
+"route":{"rules":[{"protocol":"dns","outbound":"dns-out"},{"ip_is_private":true,"outbound":"direct"}],"final":"aether","auto_detect_interface":true}}
+JSON
+  if command -v sing-box >/dev/null; then
+    sing-box check -c /tmp/narcic/singbox.json >>"$LOGF" 2>&1 || { log_add ERROR routing "sing-box config check failed"; return 1; }
+    pidof sing-box >/dev/null || sing-box run -c /tmp/narcic/singbox.json >>"$LOGF" 2>&1 &
+  else log_add ERROR routing "sing-box not found; transparent routing unavailable"; return 1; fi
+  ip rule del fwmark 1 table 100 2>/dev/null; ip route flush table 100 2>/dev/null
+  ip rule add fwmark 1 table 100; ip route add local default dev lo table 100
+  cat >/tmp/narcic/nft.conf <<'NFT'
+table inet narcic {
+ chain prerouting { type filter hook prerouting priority mangle; policy accept;
+  ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 127.0.0.0/8 } return
+  meta l4proto { tcp, udp } tproxy ip to 127.0.0.1:12345 meta mark set 1 }
+ chain forward { type filter hook forward priority 0; policy accept; }
+}
+NFT
+  nft -c -f /tmp/narcic/nft.conf >>"$LOGF" 2>&1 && nft delete table inet narcic 2>/dev/null; nft -f /tmp/narcic/nft.conf || { log_add ERROR killswitch "nft apply failed"; return 1; }
+  log_add INFO routing "transparent LAN routing via Aether enabled"
+}
+routing_down(){ nft delete table inet narcic 2>/dev/null; ip rule del fwmark 1 table 100 2>/dev/null; killall sing-box 2>/dev/null; }
+killswitch_on(){
+  [ "$(uci_get kill_switch)" = 1 ] || return 0
+  cat >/tmp/narcic/ks.nft <<'NFT'
+table inet narcic_ks { chain forward { type filter hook forward priority -10; policy drop;
+ ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } accept; ct state established,related accept } }
+NFT
+  nft -c -f /tmp/narcic/ks.nft && { nft delete table inet narcic_ks 2>/dev/null; nft -f /tmp/narcic/ks.nft; }
+  log_add WARN killswitch "kill switch armed (LAN blocked until tunnel verified)"
+}
+killswitch_off(){ nft delete table inet narcic_ks 2>/dev/null; }
+
+start_aether(){
+  [ -x /usr/bin/aether ] || { log_add ERROR aether "aether binary missing"; echo "$(msg 'Aether binary missing' 'باینری Aether نیست')"; return 1; }
+  mkdir -p "$BASE/aether-keys"; chmod 700 "$BASE/aether-keys"
+  proto=$(uci_get aether_protocol); [ -n "$proto" ] || proto=masque
+  scan=$(uci_get aether_scan); [ -n "$scan" ] || scan=balanced
+  noize=$(uci_get aether_noize); [ -n "$noize" ] || noize=balanced
+  sni=$(uci_get aether_sni); [ -n "$sni" ] || sni=chatgpt.com
+  # Identity: core registers/enrolls on first run into config in keys dir (AetherCommands --register strategy)
+  cd "$BASE/aether-keys" || return 1
+  if ! ls "$BASE/aether-keys"/*.json >/dev/null 2>&1; then
+    log_add INFO aether "registering identity (AetherCommands --register all)"
+    timeout 30 /usr/bin/aether --register all --log-level info >>"$LOGF" 2>&1 || log_add WARN aether "register returned non-zero; core will enroll on start"
+  fi
+  killswitch_on
+  log_add INFO aether "starting Aether protocol=$proto scan=$scan sni=$sni bind=127.0.0.1:1819"
+  /usr/bin/aether --bind 127.0.0.1:1819 --protocol "$proto" --scan "$scan" --ip v4 \
+    --masque-sni "$sni" --tls-ciphers 'ALL:!aPSK:!ECDSA+SHA1:!3DES' \
+    --tls-groups 'X25519MLKEM768:X25519:P-256:P-384' --disable-extension-permutation \
+    --quick-reconnect --log-level info >>"$LOGF" 2>&1 &
+  echo $! >/tmp/narcic/aether.pid
+  i=0; while [ $i -lt 45 ]; do port_open && break; sleep 1; i=$((i+1)); done
+  if ! port_open; then log_add ERROR aether "did not listen on 1819 in 45s"; echo "$(msg 'Aether did not start; see Log' 'Aether راه نیفتاد؛ لاگ را ببینید')"; return 1; fi
+  ex=$(exit_ip); wan=$(wan_ip)
+  if [ -n "$ex" ] && [ "$ex" != "$wan" ]; then
+    echo "$ex" >/tmp/narcic/exit_ip; date +%s >/tmp/narcic/since
+    routing_up || return 1; killswitch_off
+    uci set narcic.main.enabled=1; uci commit narcic
+    log_add INFO aether "connected, exit IP verified"
+    echo "$(msg 'Aether connected' 'Aether متصل شد')"
+  else
+    log_add ERROR aether "SOCKS up but exit IP not verified (exit=$ex wan=$wan)"
+    echo "$(msg 'Aether port up but tunnel not verified; see Log' 'پورت Aether بالا آمد ولی تونل تأیید نشد؛ لاگ را ببینید')"; return 1
+  fi
+}
+stop_all(){ routing_down; killswitch_off; killall aether 2>/dev/null; rm -f /tmp/narcic/exit_ip /tmp/narcic/since; uci set narcic.main.enabled=0; uci commit narcic; log_add INFO narcic "stopped"; echo "$(msg 'Disconnected' 'قطع شد')"; }
+
+update_check(){
+  cur=$(cat $BASE/version 2>/dev/null || echo 1.0.0)
+  api=$(curl -s --max-time 20 https://api.github.com/repos/Samdsr0971/Kwrt/releases/latest) || api=""
+  if [ -z "$api" ] && connected; then api=$(curl -s --max-time 20 --socks5-hostname 127.0.0.1:1819 https://api.github.com/repos/Samdsr0971/Kwrt/releases/latest); fi
+  tag=$(printf '%s' "$api" | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -1)
+  url=$(printf '%s' "$api" | grep -o 'https://[^"]*sysupgrade[^"]*\.img\.gz' | head -1)
+  size=$(printf '%s' "$api" | sed -n 's/.*"size": *\([0-9]*\).*/\1/p' | head -1)
+  printf '%s\n%s\n%s\n' "$tag" "$url" "$size" >/tmp/narcic/update.info
+  if [ -z "$tag" ]; then log_add ERROR update "GitHub release check failed"; echo "$(msg 'Update check failed; see Log' 'بررسی آپدیت نشد؛ لاگ را ببینید')"; return 1; fi
+  if [ "v$cur" = "$tag" ] || [ "$cur" = "$tag" ]; then echo "$(msg "Current version $cur is latest" "نسخه فعلی $cur آخرین است")";
+  else echo "$(msg "Update available: $tag" "آپدیت موجود است: $tag")"; fi
+}
+update_apply(){
+  [ -f /tmp/narcic/update.info ] || update_check >/dev/null
+  tag=$(sed -n 1p /tmp/narcic/update.info); url=$(sed -n 2p /tmp/narcic/update.info)
+  [ -n "$url" ] || { echo "$(msg 'No update file found' 'فایل آپدیت پیدا نشد')"; return 1; }
+  ( echo "downloading $tag" >/tmp/narcic/update.status
+    curl -L -C - --retry 3 -o /tmp/narcic/fw.img.gz "$url" >>"$LOGF" 2>&1 || curl -L -C - --socks5-hostname 127.0.0.1:1819 -o /tmp/narcic/fw.img.gz "$url" >>"$LOGF" 2>&1
+    if sysupgrade -T /tmp/narcic/fw.img.gz >>"$LOGF" 2>&1; then
+      echo "installing" >/tmp/narcic/update.status; log_add INFO update "installing $tag (settings kept)"
+      printf '/etc/narcic/\n/etc/config/narcic\n' >>/etc/sysupgrade.conf
+      sysupgrade -k /tmp/narcic/fw.img.gz
+    else echo "error: image check failed" >/tmp/narcic/update.status; log_add ERROR update "sysupgrade -T failed for $tag"; fi
+  ) >/dev/null 2>&1 &
+  echo "$(msg 'Update downloading in background' 'آپدیت در پس‌زمینه دانلود می‌شود')"
+}
+
+case "$1" in
+ start|engine-connect) [ "$2" = "" ] || [ "$2" = aether ] && start_aether || { echo "$(msg 'This engine comes in a later stage; Stage 1 is Aether only' 'این موتور در مرحله بعد می‌آید؛ مرحله ۱ فقط Aether است')"; log_add WARN engine "engine $2 requested before its stage"; exit 1; } ;;
+ stop) stop_all ;;
+ restart) stop_all >/dev/null; start_aether ;;
+ scan) log_add INFO aether "scan requested"; stop_all >/dev/null; start_aether ;;
+ status-json)
+   ex=$(cat /tmp/narcic/exit_ip 2>/dev/null); wan=$(wan_ip); en=0; connected && [ -n "$ex" ] && en=1
+   since=$(cat /tmp/narcic/since 2>/dev/null || echo 0); now=$(date +%s); up=0; [ "$since" -gt 0 ] && up=$((now-since))
+   temp=$(cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null); [ -n "$temp" ] && temp=$((temp/1000)) || temp=0
+   rx=$(awk '/br-lan/{print $2}' /proc/net/dev); tx=$(awk '/br-lan/{print $10}' /proc/net/dev)
+   printf '{"enabled":%s,"engine":"aether","profile":"aether","wan_ip":"%s","exit_ip":"%s","uptime_s":%s,"rx_mb":%s,"tx_mb":%s,"temp_c":%s,"version":"%s","language":"%s","engines":{"aether":%s},"profiles":[],"settings":{"kill_switch":%s,"lan_bypass":%s,"aether_default":%s}}\n' \
+     "$en" "$wan" "$ex" "$up" "$((${rx:-0}/1048576))" "$((${tx:-0}/1048576))" "$temp" "$(cat $BASE/version)" "$LANG_SEL" "$en" "$(uci_get kill_switch)" "$(uci_get lan_bypass)" "$(uci_get aether_default)" ;;
+ log-add) shift; lvl=$1; src=$2; shift 2; log_add "$lvl" "$src" "$*" ;;
+ log-json)
+   # merge Narcic log + system log (OpenWrt errors) - full coverage
+   { tail -n 300 "$LOGF"; logread 2>/dev/null | tail -n 200 | sed 's/^/[system] /'; dmesg 2>/dev/null | tail -n 50 | sed 's/^/[kernel] /'; } > /tmp/narcic/logall.txt
+   lvl=${2:-all}; [ "$lvl" != all ] && grep -i "\[$lvl\]" /tmp/narcic/logall.txt > /tmp/narcic/logf.txt && mv /tmp/narcic/logf.txt /tmp/narcic/logall.txt
+   printf '{"ok":true,"data":{"log":['; first=1
+   tail -n 400 /tmp/narcic/logall.txt | while IFS= read -r line; do [ $first = 1 ] || printf ','; first=0; printf '"%s"' "$(json_esc "$line")"; done
+   printf ']}}\n' ;;
+ log-clear) : >"$LOGF"; log_add INFO log "log cleared by user"; echo ok ;;
+ wifi-json)
+   ssid=$(uci -q get wireless.@wifi-iface[0].ssid); ch=$(uci -q get wireless.@wifi-device[0].channel)
+   dongle=0; ls /sys/class/ieee80211/*/device/driver >/dev/null 2>&1 && dongle=1
+   printf '{"ssid":"%s","channel":"%s","dongle":%s,"on":1}\n' "$(json_esc "$ssid")" "$ch" "$dongle" ;;
+ wifi-set)
+   ssid=$(sed -n 1p /tmp/narcic-wifi.txt); pass=$(sed -n 2p /tmp/narcic-wifi.txt); ch=$(sed -n 3p /tmp/narcic-wifi.txt); on=$(sed -n 4p /tmp/narcic-wifi.txt)
+   [ -n "$ssid" ] && uci set wireless.@wifi-iface[0].ssid="$ssid"
+   [ -n "$pass" ] && { uci set wireless.@wifi-iface[0].encryption=psk2; uci set wireless.@wifi-iface[0].key="$pass"; }
+   [ -n "$ch" ] && uci set wireless.@wifi-device[0].channel="$ch"
+   uci set wireless.@wifi-device[0].disabled=$([ "$on" = 1 ] && echo 0 || echo 1)
+   uci commit wireless; wifi reload >/dev/null 2>&1; log_add INFO wifi "dongle Wi-Fi settings saved"; echo ok ;;
+ set-main) case "$2" in kill_switch|lan_bypass|aether_default|run_all|auto_best|language) uci set "narcic.main.$2=$3"; uci commit narcic; echo ok;; *) echo "$(msg 'Unknown setting' 'تنظیم ناشناخته')"; exit 1;; esac ;;
+ set-language) uci set "narcic.main.language=$2"; uci commit narcic; echo ok ;;
+ select|delete|set-aether|import-connect|ping-all|sub-update|save-provider|provider-connect|nord-fetch-all|firefox-login-start|firefox-login-verify|firefox-login-resend|windscribe-captcha|windscribe-fetch)
+   log_add WARN stage "$1 requested; comes in a later stage (Stage 1 = Aether only)"
+   echo "$(msg 'This comes in a later stage; Stage 1 is Aether only' 'این در مرحله بعد می‌آید؛ مرحله ۱ فقط Aether است')"; exit 1 ;;
+ update-check) update_check ;;
+ update-apply) update_apply ;;
+ update-status) cat /tmp/narcic/update.status 2>/dev/null || echo idle ;;
+ *) echo "usage: narcic-ctl start|stop|restart|scan|status-json|log-json|log-clear|wifi-json|wifi-set|update-check|update-apply|update-status"; exit 1 ;;
+esac
