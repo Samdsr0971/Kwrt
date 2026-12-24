@@ -22,8 +22,12 @@ jobs:
           pip install -q --break-system-packages cargo-zigbuild || pipx install cargo-zigbuild
           git clone --depth 1 https://github.com/patterniha/Aether.git aether-core
           echo "AETHER_REV=$(git -C aether-core rev-parse HEAD)" >> "$GITHUB_ENV"
-      - uses: mlugg/setup-zig@v2
-        with: { version: 0.14.0 }
+      - name: Install zig
+        run: |
+          curl -fsSL https://ziglang.org/download/0.14.0/zig-linux-x86_64-0.14.0.tar.xz -o /tmp/zig.tar.xz
+          tar -xf /tmp/zig.tar.xz -C /tmp
+          echo "/tmp/zig-linux-x86_64-0.14.0" >> "$GITHUB_PATH"
+          /tmp/zig-linux-x86_64-0.14.0/zig version
       - name: Compile Aether aarch64 musl
         working-directory: aether-core/aether
         env:
