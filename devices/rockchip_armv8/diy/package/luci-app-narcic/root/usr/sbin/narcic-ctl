@@ -209,18 +209,17 @@ start_aether(){
   ae_dns=$(uci_get aether_dns)
   psi_tick=$(uci_get aether_psiphon_tick); psi_mode=$(uci_get aether_psiphon_mode); psi_region=$(uci_get aether_psiphon_region)
   tor_tick=$(uci_get aether_tor_tick); tor_mode=$(uci_get aether_tor_mode); tor_region=$(uci_get aether_tor_region)
-  [ "$psi_tick" = 1 ] || psi_mode=off; [ "$tor_tick" = 1 ] || tor_mode=off
+  # Reza rule: Psiphon tick = ONLY Aether -> Psiphon chain (carrier
+  # Psiphon inside Aether, exit is Psiphon). No other Psiphon option.
+  if [ "$psi_tick" = 1 ]; then psi_mode=chain; tor_mode=off; else psi_mode=off; fi
+  [ "$tor_tick" = 1 ] || tor_mode=off
   case "$psi_mode" in chain|reverse|only) ;; *) psi_mode=off;; esac
   case "$tor_mode" in chain|reverse|only) ;; *) tor_mode=off;; esac
   case "$psi_region" in auto|[A-Z][A-Z]) ;; *) psi_region=auto;; esac
   case "$tor_region" in auto|[A-Z][A-Z]) ;; *) tor_region=auto;; esac
   # Valid AetherCommands.problemOf: both carriers together only nested
   # (one chain inside, other reverse around); reverse needs MASQUE.
-  nested=0
-  if [ "$psi_mode" = off ] || [ "$tor_mode" = off ]; then nested=1;
-  elif { [ "$tor_mode" = chain ] && [ "$psi_mode" = reverse ]; } || { [ "$tor_mode" = reverse ] && [ "$psi_mode" = chain ]; }; then nested=1; fi
-  if [ $nested != 1 ]; then log_add ERROR chain "Psiphon/Tor conflict psi=$psi_mode tor=$tor_mode; both together only nested chain+reverse (Valid strategy)"; echo "$(msg 'Psiphon/Tor conflict: together only Chain+Reverse' 'تعارض سایفون/Tor: با هم فقط Chain+Reverse می‌شود')"; conn_status 'error:تعارض زنجیره سایفون/Tor'; return 1; fi
-  if { [ "$psi_mode" = reverse ] || [ "$tor_mode" = reverse ]; } && [ "$proto" = wg ]; then log_add ERROR chain "reverse carrier needs MASQUE protocol, proto=$proto"; echo "$(msg 'Reverse carrier needs MASQUE' 'حالت Reverse به پروتکل MASQUE نیاز دارد')"; conn_status 'error:Reverse به MASQUE نیاز دارد'; return 1; fi
+  if [ "$tor_mode" = reverse ] && [ "$proto" = wg ]; then log_add ERROR chain "reverse carrier needs MASQUE protocol, proto=$proto"; echo "$(msg 'Reverse carrier needs MASQUE' 'حالت Reverse به پروتکل MASQUE نیاز دارد')"; conn_status 'error:Reverse به MASQUE نیاز دارد'; return 1; fi
   log_add INFO chain "carrier order psiphon=$psi_mode region=$psi_region tor=$tor_mode region=$tor_region (tick off=auto Aether; chain=carrier inside Aether, reverse=Aether through carrier, only=carrier alone)"
   log_add INFO aether "profile proto=$proto transport=$transport scan=$scan obf=$noize opener=$opener fp=$fingerprint nat64=$ae_nat64 ip=$ae_ip" 
   exit_loc=$(uci_get aether_exit_loc); [ -n "$exit_loc" ] || exit_loc=auto
@@ -241,7 +240,7 @@ start_aether(){
     lbl=$1; wait_s=$2; shift 2
     if [ "$psi_mode" = only ] || [ "$tor_mode" = only ]; then set --; lbl="$lbl-only"; fi
     killall aether psiphon-tunnel-core lyrebird 2>/dev/null; sleep 1; rm -f /tmp/narcic/exit_ip /tmp/narcic/exit_loc
-    log_add INFO aether "starting Aether mode=$lbl scan=$scan sni=$sni bind=127.0.0.1:1819"
+    log_add INFO aether "starting Aether mode=$lbl protocol=$proto transport=$transport flags=$* scan=$scan sni=$sni bind=127.0.0.1:1819"
     # Narcic AetherSheet options -> core flags (AetherCommands.kt).
     # Valid defaults: shuffle off unless a *-shuffle fingerprint was
     # explicitly chosen; MASQUE SNI chatgpt.com unless changed.
@@ -319,45 +318,27 @@ start_aether(){
   # are an --exit-loc attempt: core refuses other exits and retries,
   # so they may take long or be unavailable; then fall back to auto
   # non-IR with a clear log line, never a fake location.
-  case "$exit_loc" in
-    GB|NL|FI|US)
-      try_aether "gool-$exit_loc" 60 --gool --exit-loc "$exit_loc" --nat64 "$exit_loc" && ok=1 ;;
-    auto) ;;
-    [A-Z][A-Z])
-      try_aether "gool-$exit_loc" 35 --gool --exit-loc "$exit_loc" --nat64 GB,NL,FI,US && ok=1
-      [ $ok = 1 ] || log_add WARN aether "chosen exit $exit_loc unavailable; falling back to auto non-IR (کشور انتخابی در دسترس نبود؛ خروج خودکار غیرایران)"
-      ;;
-    *) log_add WARN aether "invalid exit location $exit_loc; using auto"; exit_loc=auto ;;
+  # Reza rule: selected protocol is REAL. MASQUE means MASQUE, etc.
+  # No silent cross-protocol fallback; failure is a clear log/error.
+  # Valid AetherCommands: --protocol coreName (wg-over-masque->gool),
+  # gool=WARP-in-WARP adds gool-classic + --wiw-scan, mim adds --mim-scan.
+  exflag=""; [ "$exit_loc" = auto ] && exflag="!IR" || exflag="$exit_loc"
+  log_add INFO aether "protocol selected=$proto transport=$transport exit_loc=$exit_loc (strict, no cross-protocol fallback)"
+  case "$proto" in
+    masque) try_aether masque 60 --protocol masque --exit-loc "$exflag" && ok=1 ;;
+    wg) try_aether wg 60 --protocol wg --exit-loc "$exflag" && ok=1 ;;
+    gool) try_aether gool-classic 90 --protocol gool gool-classic --wiw-scan --exit-loc "$exflag" && ok=1 ;;
+    mim) try_aether mim 90 --protocol mim --mim-scan --exit-loc "$exflag" && ok=1 ;;
+    wg-over-masque|*)
+      case "$ae_nat64" in
+        off) try_aether wg-over-masque 90 --protocol gool --nat64 off --exit-loc "$exflag" && ok=1 ;;
+        NL|GB|FI|US) try_aether wg-over-masque 90 --protocol gool --nat64 "$ae_nat64" --exit-loc "$exflag" && ok=1 ;;
+        *) if [ "$exit_loc" = GB ] || [ "$exit_loc" = NL ] || [ "$exit_loc" = FI ] || [ "$exit_loc" = US ]; then
+             try_aether wg-over-masque 90 --protocol gool --nat64 "$exit_loc" --exit-loc "$exflag" && ok=1
+           else try_aether wg-over-masque 90 --protocol gool --nat64 GB,NL,FI,US --exit-loc "$exflag" && ok=1; fi ;;
+      esac ;;
   esac
-  if [ $ok != 1 ]; then
-    saved_loc=$exit_loc; exit_loc=auto
-    case "$proto" in
-      wg|wireguard) try_aether wg 45 --protocol wg && ok=1
-        [ $ok = 1 ] || { log_add WARN aether "WireGuard failed; falling back to gool foreign exit"; try_aether gool 60 --gool --exit-loc '!IR' --nat64 GB,NL,FI,US && ok=1; } ;;
-      gool) try_aether gool-classic 60 --protocol gool --gool-classic --exit-loc '!IR' && ok=1
-        [ $ok = 1 ] || { try_aether gool 60 --gool --exit-loc '!IR' --nat64 GB,NL,FI,US && ok=1; } ;;
-      mim) try_aether mim 60 --protocol mim --exit-loc '!IR' && ok=1
-        [ $ok = 1 ] || { try_aether gool 60 --gool --exit-loc '!IR' --nat64 GB,NL,FI,US && ok=1; } ;;
-      masque) try_aether gool 60 --gool --exit-loc '!IR' --nat64 GB,NL,FI,US && ok=1
-        [ $ok = 1 ] || { try_aether masque-exitloc 40 --masque --exit-loc '!IR' && ok=1; }
-        [ $ok = 1 ] || { log_add WARN aether "foreign-exit modes failed; falling back to plain MASQUE (exit may be Iran)"; try_aether masque-plain 30 --masque && ok=1; } ;;
-      *)
-        case "$ae_nat64" in
-          off) try_aether gool 60 --gool --exit-loc '!IR' && ok=1 ;;
-          NL|GB|FI|US) try_aether "gool-$ae_nat64" 60 --gool --exit-loc '!IR' --nat64 "$ae_nat64" && ok=1 ;;
-          *) try_aether gool 60 --gool --exit-loc '!IR' --nat64 GB,NL,FI,US && ok=1 ;;
-        esac
-        [ $ok = 1 ] || { try_aether masque-exitloc 40 --masque --exit-loc '!IR' && ok=1; }
-        [ $ok = 1 ] || { log_add WARN aether "foreign-exit modes failed; falling back to plain MASQUE (exit may be Iran, YouTube may stay blocked)"; try_aether masque-plain 30 --masque && ok=1; }
-        ;;
-    esac
-    exit_loc=$saved_loc
-  fi
-  if [ $ok != 1 ] && { [ "$psi_mode" != off ] || [ "$tor_mode" != off ]; }; then
-    log_add WARN chain "carrier chain failed (psiphon=$psi_mode tor=$tor_mode); falling back to Aether alone auto non-IR"
-    psi_mode=off; tor_mode=off; exit_loc=auto
-    try_aether gool-fallback 60 --gool --exit-loc '!IR' --nat64 GB,NL,FI,US && ok=1
-  fi
+  [ $ok = 1 ] || log_add ERROR aether "selected protocol $proto failed (transport=$transport exit_loc=$exit_loc); NOT falling back to another protocol - change protocol/exit or see log"
   if [ $ok = 1 ]; then
     ex=$(cat /tmp/narcic/exit_ip); exloc=$(cat /tmp/narcic/exit_loc 2>/dev/null)
     if ! routing_up; then
@@ -406,6 +387,11 @@ scan_aether(){
     | sed -E 's/^(candidate ok|best gateway|selected MASQUE gateway|using cloudflare edge) //' > /tmp/narcic/scan-cand.txt
   grep -Eo 'gool remembers [0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' /tmp/narcic/scan-raw.txt 2>/dev/null \
     | sed 's/gool remembers //' | while read -r ip; do echo "$ip:2408"; done >> /tmp/narcic/scan-cand.txt
+  # Valid AetherScanner.parse regexes (protocol-specific ready lines)
+  grep -Eo '(selected WireGuard endpoint|gool ready: masque|masque-in-masque ready:) [0-9]+\.[0-9]+\.[0-9]+\.[0-9]+:[0-9]+' /tmp/narcic/scan-raw.txt 2>/dev/null \
+    | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+:[0-9]+' >> /tmp/narcic/scan-cand.txt
+  grep -Eo 'using cloudflare edge [0-9.]+:[0-9]+ \(outer\)' /tmp/narcic/scan-raw.txt 2>/dev/null \
+    | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+:[0-9]+' >> /tmp/narcic/scan-cand.txt
   # best first, then unique candidates
   best=$(grep -Eo 'best gateway [0-9.]+:[0-9]+' /tmp/narcic/scan-raw.txt | tail -1 | awk '{print $3}')
   [ -n "$best" ] || best=$(grep -Eo 'selected MASQUE gateway [0-9.]+:[0-9]+' /tmp/narcic/scan-raw.txt | tail -1 | awk '{print $4}')
@@ -434,32 +420,41 @@ identity_mask(){ # file -> masked device id only, never key material
 }
 identity_lines(){
   mkdir -p "$BASE/aether-keys"
-  for kind in warp masque gool; do
-    f=""; case $kind in
-      warp) for x in "$BASE/aether-keys"/aether.toml "$BASE/aether-keys"/*warp*.toml "$BASE/aether-keys"/*.json; do [ -f "$x" ] && { f=$x; break; }; done;;
-      masque) [ -f "$BASE/aether-keys/aether-masque.toml" ] && f="$BASE/aether-keys/aether-masque.toml";;
-      gool) [ -f "$BASE/aether-keys/aether-masque-gool.toml" ] && f="$BASE/aether-keys/aether-masque-gool.toml";;
-    esac
-    if [ -n "$f" ]; then
+  st=$(cat /tmp/narcic/identity-status 2>/dev/null || echo idle)
+  printf 'state|%s|—|—|—
+' "$st"
+  for spec in "wg aether-wg.toml" "wg-inner aether-wg-secondary.toml" "masque aether-masque.toml" "mim-inner aether-masque-secondary.toml" "gool aether-masque-gool.toml"; do
+    set -- $spec; kind=$1; fn=$2; f="$BASE/aether-keys/$fn"
+    if [ -s "$f" ] && grep -q '^device_id' "$f" 2>/dev/null; then
       mt=$(date -r "$f" '+%Y-%m-%d %H:%M' 2>/dev/null || echo '?')
-      printf '%s|ok|%s|%s|%s\n' "$kind" "$(identity_mask "$f")" "$mt" "$(basename "$f")"
-    else printf '%s|missing|—|—|—\n' "$kind"; fi
+      printf '%s|ok|%s|%s|%s
+' "$kind" "$(identity_mask "$f")" "$mt" "$fn"
+    else printf '%s|missing|—|—|%s
+' "$kind" "$fn"; fi
   done
 }
 register_keys(){
-  [ -x /usr/bin/aether ] || { log_add ERROR identity "register keys failed: aether binary missing"; echo "$(msg 'Aether binary missing' 'باینری Aether نیست')"; return 1; }
+  [ -x /usr/bin/aether ] || { log_add ERROR identity "register keys failed: aether binary missing"; echo "باینری Aether نیست"; return 1; }
   mkdir -p "$BASE/aether-keys"; chmod 700 "$BASE/aether-keys"
-  log_add INFO identity "key/identity register start (WARP+MASQUE+gool together; private keys never shown/logged)"
+  echo registering >/tmp/narcic/identity-status
+  log_add INFO identity "key/identity register start kind=all (Valid keysArguments --register all; private keys never shown/logged)"
   cd "$BASE/aether-keys" || return 1
-  timeout 60 /usr/bin/aether --register all --log-level info >>"$LOGF" 2>&1; rc=$?
+  before=$(ls -la "$BASE/aether-keys"/*.toml 2>/dev/null | md5sum | cut -d' ' -f1)
+  mark=$(wc -l <"$LOGF" 2>/dev/null || echo 0)
+  timeout 240 /usr/bin/aether --register all --log-level info >>"$LOGF" 2>&1; rc=$?
+  ready=0; tail -n +$((mark+1)) "$LOGF" 2>/dev/null | grep -q 'identities ready:' && ready=1
   identity_lines > /tmp/narcic/identity.txt
-  while IFS='|' read -r k st mid mt fn; do log_add INFO identity "identity $k status=$st device=$mid time=$mt file=$fn"; done < /tmp/narcic/identity.txt
-  if grep -q '|ok|' /tmp/narcic/identity.txt; then
-    log_add INFO identity "key/identity register done rc=$rc"
-    echo "$(msg 'Keys/identities obtained; see dashboard' 'کلیدها/هویت‌ها گرفته شد؛ داشبورد را ببینید')"; return 0
+  while IFS='|' read -r k st mid mt fn; do [ "$k" = state ] || log_add INFO identity "identity $k status=$st device=$mid time=$mt file=$fn"; done < /tmp/narcic/identity.txt
+  after=$(ls -la "$BASE/aether-keys"/*.toml 2>/dev/null | md5sum | cut -d' ' -f1)
+  nok=$(grep -c '|ok|' /tmp/narcic/identity.txt)
+  if [ "$ready" = 1 ] && [ "$nok" -ge 3 ]; then
+    echo ok >/tmp/narcic/identity-status
+    log_add INFO identity "key/identity register DONE identities-ready ok_files=$nok changed=$([ "$before" = "$after" ] && echo no || echo yes) rc=$rc"
+    echo "کلیدها گرفته شد ($nok هویت)؛ داشبورد را ببینید"; return 0
   fi
-  log_add ERROR identity "key/identity register failed rc=$rc; no identity file obtained"
-  echo "$(msg 'Getting keys failed; see Log' 'گرفتن کلیدها نشد؛ لاگ را ببینید')"; return 1
+  echo error >/tmp/narcic/identity-status
+  log_add ERROR identity "key/identity register FAILED rc=$rc identities_ready=$ready ok_files=$nok; see core lines above"
+  echo "گرفتن کلیدها نشد؛ لاگ را ببینید"; return 1
 }
 
 # ---- WireGuard .conf import (genuine, via sing-box wireguard endpoint) ----
@@ -656,7 +651,8 @@ case "$1" in
  scan) scan_aether ;;
  scan-status) st=$(cat /tmp/narcic/scan-status 2>/dev/null); [ -n "$st" ] || st='idle:'; printf '%s\n' "$st"; cat "$BASE/scan-endpoints.txt" 2>/dev/null; exit 0 ;;
  identity-status) identity_lines ;;
- register-keys) register_keys ;;
+ register-keys) echo registering >/tmp/narcic/identity-status; nohup "$0" register-keys-run >/tmp/narcic/register.out 2>&1 & echo 'در حال گرفتن کلیدها در پس‌زمینه…' ;;
+ register-keys-run) register_keys ;;
  killswitch-toggle)
    if [ "$(uci_get kill_switch)" = 1 ]; then uci set narcic.main.kill_switch=0; uci commit narcic; killswitch_off; log_add INFO killswitch "kill switch toggle OFF by user; released"; echo "Kill Switch خاموش شد؛ اینترنت مستقیم آزاد است";
    else uci set narcic.main.kill_switch=1; uci commit narcic; log_add INFO killswitch "kill switch toggle ON by user"; if connected && [ -s /tmp/narcic/exit_ip ]; then log_add INFO killswitch "kill switch on, tunnel verified; will block LAN if tunnel drops"; echo "Kill Switch روشن شد؛ تونل وصل است، اگر قطع شود اینترنت LAN بسته می‌شود"; else killswitch_on; echo "Kill Switch روشن و مسدود شد؛ تا اتصال تونل اینترنت LAN بسته است (مودم باز است)"; fi; fi ;;
