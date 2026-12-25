@@ -163,13 +163,14 @@ table inet narcic_ks { chain forward { type filter hook forward priority -10; po
  ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } accept; ct state established,related accept } }
 NFT
   nft -c -f /tmp/narcic/ks.nft && { nft delete table inet narcic_ks 2>/dev/null; nft -f /tmp/narcic/ks.nft; }
-  log_add WARN killswitch "kill switch armed (LAN blocked until tunnel verified)"
+  log_add WARN killswitch "kill switch armed/blocked (LAN internet blocked until tunnel verified; modem/local bypass allowed)"
 }
-killswitch_off(){ nft delete table inet narcic_ks 2>/dev/null; }
+killswitch_off(){ if nft list table inet narcic_ks >/dev/null 2>&1; then nft delete table inet narcic_ks 2>/dev/null; log_add INFO killswitch "kill switch released (LAN direct allowed)"; fi; }
+killswitch_armed(){ nft list table inet narcic_ks >/dev/null 2>&1 && echo 1 || echo 0; }
 
 conn_status(){ mkdir -p /tmp/narcic; printf '%s' "$1" >/tmp/narcic/connect-status; }
 start_aether(){
-  conn_status 'connecting:در حال اتصال به Aether…'
+  if [ "$1" = scan-bg ]; then scan_status 'scanning:در حال اسکن Endpointها…'; log_add INFO scan "scan button clicked (background)"; else conn_status 'connecting:در حال اتصال به Aether…'; fi
   [ -x /usr/bin/aether ] || { log_add ERROR aether "aether binary missing"; echo "$(msg 'Aether binary missing' 'باینری Aether نیست')"; return 1; }
   mkdir -p "$BASE/aether-keys"; chmod 700 "$BASE/aether-keys"
   proto=$(uci_get aether_protocol); [ -n "$proto" ] || proto=wg-over-masque
@@ -338,7 +339,7 @@ start_aether(){
   if [ $ok = 1 ]; then
     ex=$(cat /tmp/narcic/exit_ip); exloc=$(cat /tmp/narcic/exit_loc 2>/dev/null)
     if ! routing_up; then
-      routing_down; killswitch_off; rm -f /tmp/narcic/exit_ip /tmp/narcic/exit_loc /tmp/narcic/since
+      routing_down; [ "$(uci_get kill_switch)" = 1 ] && log_add WARN killswitch "kill switch stays armed/blocked after routing failure" || killswitch_off; rm -f /tmp/narcic/exit_ip /tmp/narcic/exit_loc /tmp/narcic/since
       uci set narcic.main.enabled=0; uci commit narcic
       conn_status "error:Aether بالا آمد ولی مسیریابی LAN نشد؛ لاگ را ببینید"
       log_add ERROR routing "LAN routing failed; rolled back, LAN restored direct"
@@ -354,13 +355,90 @@ start_aether(){
     log_add INFO aether "connected, exit IP verified loc=${exloc:-unknown}"
     echo "$(msg "Aether connected (exit ${exloc:-?})" "Aether متصل شد (خروج ${exloc:-?})")"
   else
-    killswitch_off
+    [ "$(uci_get kill_switch)" = 1 ] && log_add WARN killswitch "kill switch stays armed/blocked: tunnel not verified" || killswitch_off
     conn_status "error:Aether وصل نشد؛ لاگ را ببینید"
     log_add ERROR aether "no Aether mode verified (gool/masque); see Log"
     echo "$(msg 'Aether did not connect; see Log' 'Aether وصل نشد؛ لاگ را ببینید')"; return 1
   fi
 }
-stop_all(){ conn_status 'idle:'; routing_down; killswitch_off; killall aether psiphon-tunnel-core lyrebird 2>/dev/null; rm -f /tmp/narcic/exit_ip /tmp/narcic/since /tmp/narcic/ping_ms; uci set narcic.main.enabled=0; uci commit narcic; log_add INFO narcic "stopped"; echo "$(msg 'Disconnected' 'قطع شد')"; }
+stop_all(){ conn_status 'idle:'; routing_down; [ "$(uci_get kill_switch)" = 1 ] && { killswitch_on; log_add WARN killswitch "kill switch armed/blocked after disconnect (toggle off to release)"; } || killswitch_off; killall aether psiphon-tunnel-core lyrebird 2>/dev/null; rm -f /tmp/narcic/exit_ip /tmp/narcic/since /tmp/narcic/ping_ms; uci set narcic.main.enabled=0; uci commit narcic; log_add INFO narcic "stopped"; echo "$(msg 'Disconnected' 'قطع شد')"; }
+
+scan_status(){ mkdir -p /tmp/narcic; printf '%s' "$1" >/tmp/narcic/scan-status; }
+scan_aether(){
+  # Narcic strategy: endpoint scan is part of Aether connect (prober
+  # candidate ok / best gateway in core log). Scan button runs it in
+  # background, extracts healthy endpoints, saves best to profile.
+  scan_mode=$(uci_get aether_scan); [ -n "$scan_mode" ] || scan_mode=balanced
+  proto=$(uci_get aether_protocol); [ -n "$proto" ] || proto=wg-over-masque
+  old_server=$(uci_get aether_server); old_port=$(uci_get aether_port)
+  scan_status "scanning:در حال اسکن Endpointها…"
+  log_add INFO scan "scan start mode=$scan_mode proto=$proto (Narcic prober strategy; saved endpoint cleared for fresh scan)"
+  mark=$(wc -l <"$LOGF" 2>/dev/null || echo 0)
+  uci set narcic.main.aether_server=""; uci set narcic.main.aether_port=""; uci commit narcic
+  stop_all >/dev/null 2>&1
+  # stop_all may arm killswitch; scan connect re-verifies tunnel.
+  if start_aether; then scan_ok=1; else scan_ok=0; fi
+  tail -n +$((mark+1)) "$LOGF" 2>/dev/null > /tmp/narcic/scan-raw.txt
+  # Healthy candidates + best/selected gateway from core prober lines.
+  grep -Eo '(candidate ok|best gateway|selected MASQUE gateway|using cloudflare edge) [0-9]+\.[0-9]+\.[0-9]+\.[0-9]+:[0-9]+( rtt=[0-9.]+s)?' /tmp/narcic/scan-raw.txt 2>/dev/null \
+    | sed -E 's/^(candidate ok|best gateway|selected MASQUE gateway|using cloudflare edge) //' > /tmp/narcic/scan-cand.txt
+  grep -Eo 'gool remembers [0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' /tmp/narcic/scan-raw.txt 2>/dev/null \
+    | sed 's/gool remembers //' | while read -r ip; do echo "$ip:2408"; done >> /tmp/narcic/scan-cand.txt
+  # best first, then unique candidates
+  best=$(grep -Eo 'best gateway [0-9.]+:[0-9]+' /tmp/narcic/scan-raw.txt | tail -1 | awk '{print $3}')
+  [ -n "$best" ] || best=$(grep -Eo 'selected MASQUE gateway [0-9.]+:[0-9]+' /tmp/narcic/scan-raw.txt | tail -1 | awk '{print $4}')
+  [ -n "$best" ] || best=$(head -1 /tmp/narcic/scan-cand.txt | awk '{print $1}')
+  { [ -n "$best" ] && echo "$best"; awk '{print $1}' /tmp/narcic/scan-cand.txt; } | awk 'NF && !seen[$0]++' > "$BASE/scan-endpoints.txt"
+  n=$(wc -l <"$BASE/scan-endpoints.txt" 2>/dev/null || echo 0)
+  while IFS= read -r ep; do [ -n "$ep" ] && log_add INFO scan "scan candidate healthy endpoint=$ep"; done < "$BASE/scan-endpoints.txt"
+  if [ -n "$best" ]; then
+    bip=${best%:*}; bport=${best##*:}
+    uci set narcic.main.aether_server="$bip"; uci set narcic.main.aether_port="$bport"; uci commit narcic
+    log_add INFO scan "scan best endpoint saved ip=$bip port=$bport candidates=$n connected=$scan_ok (Save-and-connect will use it)"
+    if [ $scan_ok = 1 ]; then scan_status "ok:اسکن تمام شد؛ بهترین Endpoint ذخیره و متصل شد: $best"
+    else scan_status "ok:اسکن تمام شد؛ بهترین Endpoint ذخیره شد: $best — ذخیره و اتصال را بزنید"; fi
+    echo "$(msg "Scan done, best endpoint saved: $best" "اسکن تمام شد؛ بهترین Endpoint ذخیره شد: $best")"
+    return 0
+  fi
+  # restore previous endpoint, clear Persian error + log
+  uci set narcic.main.aether_server="$old_server"; uci set narcic.main.aether_port="$old_port"; uci commit narcic
+  log_add ERROR scan "scan failed: no healthy endpoint found mode=$scan_mode proto=$proto; previous endpoint restored"
+  scan_status "error:اسکن نشد؛ Endpoint سالمی پیدا نشد، لاگ را ببینید"
+  echo "$(msg 'Scan failed: no healthy endpoint; see Log' 'اسکن نشد؛ Endpoint سالمی پیدا نشد، لاگ را ببینید')"; return 1
+}
+identity_mask(){ # file -> masked device id only, never key material
+  id=$(grep -Eio '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' "$1" 2>/dev/null | head -1)
+  [ -n "$id" ] && printf '%s…%s' "$(printf '%s' "$id" | cut -c1-8)" "$(printf '%s' "$id" | cut -c33-36)" || printf '—'
+}
+identity_lines(){
+  mkdir -p "$BASE/aether-keys"
+  for kind in warp masque gool; do
+    f=""; case $kind in
+      warp) for x in "$BASE/aether-keys"/aether.toml "$BASE/aether-keys"/*warp*.toml "$BASE/aether-keys"/*.json; do [ -f "$x" ] && { f=$x; break; }; done;;
+      masque) [ -f "$BASE/aether-keys/aether-masque.toml" ] && f="$BASE/aether-keys/aether-masque.toml";;
+      gool) [ -f "$BASE/aether-keys/aether-masque-gool.toml" ] && f="$BASE/aether-keys/aether-masque-gool.toml";;
+    esac
+    if [ -n "$f" ]; then
+      mt=$(date -r "$f" '+%Y-%m-%d %H:%M' 2>/dev/null || echo '?')
+      printf '%s|ok|%s|%s|%s\n' "$kind" "$(identity_mask "$f")" "$mt" "$(basename "$f")"
+    else printf '%s|missing|—|—|—\n' "$kind"; fi
+  done
+}
+register_keys(){
+  [ -x /usr/bin/aether ] || { log_add ERROR identity "register keys failed: aether binary missing"; echo "$(msg 'Aether binary missing' 'باینری Aether نیست')"; return 1; }
+  mkdir -p "$BASE/aether-keys"; chmod 700 "$BASE/aether-keys"
+  log_add INFO identity "key/identity register start (WARP+MASQUE+gool together; private keys never shown/logged)"
+  cd "$BASE/aether-keys" || return 1
+  timeout 60 /usr/bin/aether --register all --log-level info >>"$LOGF" 2>&1; rc=$?
+  identity_lines > /tmp/narcic/identity.txt
+  while IFS='|' read -r k st mid mt fn; do log_add INFO identity "identity $k status=$st device=$mid time=$mt file=$fn"; done < /tmp/narcic/identity.txt
+  if grep -q '|ok|' /tmp/narcic/identity.txt; then
+    log_add INFO identity "key/identity register done rc=$rc"
+    echo "$(msg 'Keys/identities obtained; see dashboard' 'کلیدها/هویت‌ها گرفته شد؛ داشبورد را ببینید')"; return 0
+  fi
+  log_add ERROR identity "key/identity register failed rc=$rc; no identity file obtained"
+  echo "$(msg 'Getting keys failed; see Log' 'گرفتن کلیدها نشد؛ لاگ را ببینید')"; return 1
+}
 
 update_check(){
   cur=$(cat $BASE/version 2>/dev/null || echo 0.0.0)
@@ -439,14 +517,21 @@ case "$1" in
  start-bg|engine-connect-bg|restart-bg|scan-bg)
    if [ -n "$2" ] && [ "$2" != aether ]; then echo "$(msg 'This engine comes in a later stage; Stage 1 is Aether only' 'این موتور در مرحله بعد می‌آید؛ مرحله ۱ فقط Aether است')"; exit 1; fi
    if [ -f /tmp/narcic/connect.pid ] && kill -0 "$(cat /tmp/narcic/connect.pid)" 2>/dev/null; then echo 'در حال اتصال…'; exit 0; fi
-   conn_status 'connecting:در حال اتصال به Aether…'
+   if [ "$1" = scan-bg ]; then scan_status 'scanning:در حال اسکن Endpointها…'; log_add INFO scan "scan button clicked (background)"; else conn_status 'connecting:در حال اتصال به Aether…'; fi
    case "$1" in restart-bg) act=restart;; scan-bg) act=scan;; *) act=start;; esac
    nohup "$0" "$act" >/tmp/narcic/connect.out 2>&1 & echo $! >/tmp/narcic/connect.pid
-   echo 'در حال اتصال…' ;;
+   if [ "$1" = scan-bg ]; then echo 'در حال اسکن…'; else echo 'در حال اتصال…'; fi ;;
  start|engine-connect) if [ -z "$2" ] || [ "$2" = aether ]; then start_aether; else echo "$(msg 'This engine comes in a later stage; Stage 1 is Aether only' 'این موتور در مرحله بعد می‌آید؛ مرحله ۱ فقط Aether است')"; log_add WARN engine "engine $2 requested before its stage"; exit 1; fi ;;
  stop) stop_all ;;
  restart) stop_all >/dev/null; start_aether ;;
- scan) log_add INFO aether "scan requested"; stop_all >/dev/null; start_aether ;;
+ scan) scan_aether ;;
+ scan-status) st=$(cat /tmp/narcic/scan-status 2>/dev/null || echo 'idle:'); printf '%s\n' "$st"; cat "$BASE/scan-endpoints.txt" 2>/dev/null ;;
+ identity-status) identity_lines ;;
+ register-keys) register_keys ;;
+ killswitch-toggle)
+   if [ "$(uci_get kill_switch)" = 1 ]; then uci set narcic.main.kill_switch=0; uci commit narcic; killswitch_off; log_add INFO killswitch "kill switch toggle OFF by user; released"; echo "Kill Switch خاموش شد؛ اینترنت مستقیم آزاد است";
+   else uci set narcic.main.kill_switch=1; uci commit narcic; log_add INFO killswitch "kill switch toggle ON by user"; if connected && [ -s /tmp/narcic/exit_ip ]; then log_add INFO killswitch "kill switch on, tunnel verified; will block LAN if tunnel drops"; echo "Kill Switch روشن شد؛ تونل وصل است، اگر قطع شود اینترنت LAN بسته می‌شود"; else killswitch_on; echo "Kill Switch روشن و مسدود شد؛ تا اتصال تونل اینترنت LAN بسته است (مودم باز است)"; fi; fi ;;
+ killswitch-status) echo "enabled=$(uci_get kill_switch) armed=$(killswitch_armed)" ;;
  status-json)
    ex=$(cat /tmp/narcic/exit_ip 2>/dev/null); exloc=$(cat /tmp/narcic/exit_loc 2>/dev/null); wan=$(wan_ip); en=0; connected && [ -n "$ex" ] && en=1
    since=$(cat /tmp/narcic/since 2>/dev/null || echo 0); now=$(date +%s); up=0; [ "$since" -gt 0 ] && up=$((now-since))
@@ -615,7 +700,7 @@ case "$1" in
    uci commit narcic
    log_add INFO aether "Aether profile saved proto=$ae_v2 transport=$ae_v3 scan=$ae_v9 exit=$ae_v17 nat64=$ae_v16 psiphon_tick=$ae_v19/$ae_v20/$ae_v21 tor_tick=$ae_v22/$ae_v23/$ae_v24"
    echo ok ;;
- set-main) case "$2" in aether_exit_loc) case "$3" in auto|[A-Z][A-Z]) uci set "narcic.main.$2=$3"; uci commit narcic; echo ok;; *) echo "$(msg 'Invalid exit location' 'کشور خروج درست نیست')"; exit 1;; esac;; kill_switch|lan_bypass|aether_default|run_all|auto_best|language) uci set "narcic.main.$2=$3"; uci commit narcic; echo ok;; *) echo "$(msg 'Unknown setting' 'تنظیم ناشناخته')"; exit 1;; esac ;;
+ set-main) case "$2" in aether_exit_loc) case "$3" in auto|[A-Z][A-Z]) uci set "narcic.main.$2=$3"; uci commit narcic; echo ok;; *) echo "$(msg 'Invalid exit location' 'کشور خروج درست نیست')"; exit 1;; esac;; kill_switch) [ "$(uci_get kill_switch)" = "$3" ] || "$0" killswitch-toggle >/dev/null; echo ok;; lan_bypass|aether_default|run_all|auto_best|language) uci set "narcic.main.$2=$3"; uci commit narcic; echo ok;; *) echo "$(msg 'Unknown setting' 'تنظیم ناشناخته')"; exit 1;; esac ;;
  set-language) uci set "narcic.main.language=$2"; uci commit narcic; echo ok ;;
  select|delete|set-aether|import-connect|ping-all|sub-update|save-provider|provider-connect|nord-fetch-all|firefox-login-start|firefox-login-verify|firefox-login-resend|windscribe-captcha|windscribe-fetch)
    log_add WARN stage "$1 requested; comes in a later stage (Stage 1 = Aether only)"
