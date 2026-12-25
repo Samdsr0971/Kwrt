@@ -161,10 +161,19 @@ killswitch_off(){ nft delete table inet narcic_ks 2>/dev/null; }
 start_aether(){
   [ -x /usr/bin/aether ] || { log_add ERROR aether "aether binary missing"; echo "$(msg 'Aether binary missing' 'باینری Aether نیست')"; return 1; }
   mkdir -p "$BASE/aether-keys"; chmod 700 "$BASE/aether-keys"
-  proto=$(uci_get aether_protocol); [ -n "$proto" ] || proto=masque
+  proto=$(uci_get aether_protocol); [ -n "$proto" ] || proto=wg-over-masque
   scan=$(uci_get aether_scan); [ -n "$scan" ] || scan=balanced
-  noize=$(uci_get aether_noize); [ -n "$noize" ] || noize=balanced
+  noize=$(uci_get aether_noize); [ -n "$noize" ] || noize=auto
   sni=$(uci_get aether_sni); [ -n "$sni" ] || sni=chatgpt.com
+  transport=$(uci_get aether_transport); [ -n "$transport" ] || transport=h3
+  opener=$(uci_get aether_opener); [ -n "$opener" ] || opener=auto
+  fingerprint=$(uci_get aether_fingerprint); [ -n "$fingerprint" ] || fingerprint=chrome
+  fragment=$(uci_get aether_fragment); fragment_size=$(uci_get aether_fragment_size); fragment_delay=$(uci_get aether_fragment_delay)
+  ech=$(uci_get aether_ech); ae_server=$(uci_get aether_server); ae_port=$(uci_get aether_port)
+  ae_ip=$(uci_get aether_ip); [ -n "$ae_ip" ] || ae_ip=v4
+  ae_nat64=$(uci_get aether_nat64); [ -n "$ae_nat64" ] || ae_nat64=auto
+  ae_dns=$(uci_get aether_dns)
+  log_add INFO aether "profile proto=$proto transport=$transport scan=$scan obf=$noize opener=$opener fp=$fingerprint nat64=$ae_nat64 ip=$ae_ip" 
   exit_loc=$(uci_get aether_exit_loc); [ -n "$exit_loc" ] || exit_loc=auto
   log_add INFO aether "chosen exit location=$exit_loc (auto=non-IR; GB/NL/FI/US via NAT64, others exit-loc attempt)" 
   # Identity: core registers/enrolls on first run into config in keys dir (AetherCommands --register strategy)
@@ -183,9 +192,31 @@ start_aether(){
     lbl=$1; wait_s=$2; shift 2
     killall aether 2>/dev/null; sleep 1; rm -f /tmp/narcic/exit_ip /tmp/narcic/exit_loc
     log_add INFO aether "starting Aether mode=$lbl scan=$scan sni=$sni bind=127.0.0.1:1819"
-    /usr/bin/aether --bind 127.0.0.1:1819 "$@" --scan "$scan" --ip v4 \
-      --masque-sni "$sni" --tls-ciphers 'ALL:!aPSK:!ECDSA+SHA1:!3DES' \
-      --tls-groups 'X25519MLKEM768:X25519:P-256:P-384' --disable-extension-permutation \
+    # Narcic AetherSheet options -> core flags (AetherCommands.kt).
+    # Valid defaults: shuffle off unless a *-shuffle fingerprint was
+    # explicitly chosen; MASQUE SNI chatgpt.com unless changed.
+    set -- "$@" --scan "$scan" --ip "$ae_ip" --masque-sni "$sni" \
+      --tls-ciphers 'ALL:!aPSK:!ECDSA+SHA1:!3DES' \
+      --tls-groups 'X25519MLKEM768:X25519:P-256:P-384'
+    case "$fingerprint" in *-shuffle) ;; *) set -- "$@" --disable-extension-permutation ;; esac
+    [ "$noize" != auto ] && [ "$transport" != h2 ] && set -- "$@" --noize "$noize"
+    case "$proto" in masque|mim|wg-over-masque)
+      if [ "$transport" = h2 ]; then
+        set -- "$@" --h2
+        if [ "$fragment" = 1 ]; then
+          set -- "$@" --fragment
+          [ -n "$fragment_size" ] && set -- "$@" --fragment-size "$fragment_size"
+          [ -n "$fragment_delay" ] && set -- "$@" --fragment-delay "$fragment_delay"
+        fi
+      elif [ "$opener" != auto ]; then set -- "$@" --opener "$opener"; fi
+      [ "$ech" = 1 ] && set -- "$@" --ech auto --ech-dns udp://1.1.1.1 --ech-domain cloudflare-ech.com
+      ;;
+    esac
+    [ -n "$ae_dns" ] && set -- "$@" --dns "$ae_dns"
+    if [ -n "$ae_server" ]; then
+      if [ -n "$ae_port" ]; then set -- "$@" --peer "$ae_server:$ae_port"; else set -- "$@" --peer "$ae_server"; fi
+    fi
+    /usr/bin/aether --bind 127.0.0.1:1819 "$@" \
       --quick-reconnect --log-level info >>"$LOGF" 2>&1 &
     echo $! >/tmp/narcic/aether.pid
     i=0; while [ $i -lt "$wait_s" ]; do port_open && break; sleep 1; i=$((i+1)); done
@@ -227,10 +258,21 @@ start_aether(){
   if [ $ok != 1 ]; then
     saved_loc=$exit_loc; exit_loc=auto
     case "$proto" in
-      wireguard|wg) try_aether wg 60 --wg && ok=1 ;;
-      mim) try_aether mim 90 --mim --exit-loc '!IR' && ok=1 ;;
+      wg|wireguard) try_aether wg 60 --protocol wg && ok=1
+        [ $ok = 1 ] || { log_add WARN aether "WireGuard failed; falling back to gool foreign exit"; try_aether gool 90 --gool --exit-loc '!IR' --nat64 GB,NL,FI,US && ok=1; } ;;
+      gool) try_aether gool-classic 90 --protocol gool --gool-classic --exit-loc '!IR' && ok=1
+        [ $ok = 1 ] || { try_aether gool 90 --gool --exit-loc '!IR' --nat64 GB,NL,FI,US && ok=1; } ;;
+      mim) try_aether mim 90 --protocol mim --exit-loc '!IR' && ok=1
+        [ $ok = 1 ] || { try_aether gool 90 --gool --exit-loc '!IR' --nat64 GB,NL,FI,US && ok=1; } ;;
+      masque) try_aether masque-exitloc 60 --masque --exit-loc '!IR' && ok=1
+        [ $ok = 1 ] || { try_aether gool 90 --gool --exit-loc '!IR' --nat64 GB,NL,FI,US && ok=1; }
+        [ $ok = 1 ] || { log_add WARN aether "foreign-exit modes failed; falling back to plain MASQUE (exit may be Iran)"; try_aether masque-plain 45 --masque && ok=1; } ;;
       *)
-        try_aether gool 90 --gool --exit-loc '!IR' --nat64 GB,NL,FI,US && ok=1
+        case "$ae_nat64" in
+          off) try_aether gool 90 --gool --exit-loc '!IR' && ok=1 ;;
+          NL|GB|FI|US) try_aether "gool-$ae_nat64" 90 --gool --exit-loc '!IR' --nat64 "$ae_nat64" && ok=1 ;;
+          *) try_aether gool 90 --gool --exit-loc '!IR' --nat64 GB,NL,FI,US && ok=1 ;;
+        esac
         [ $ok = 1 ] || { try_aether masque-exitloc 60 --masque --exit-loc '!IR' && ok=1; }
         [ $ok = 1 ] || { log_add WARN aether "foreign-exit modes failed; falling back to plain MASQUE (exit may be Iran, YouTube may stay blocked)"; try_aether masque-plain 45 --masque && ok=1; }
         ;;
@@ -449,6 +491,34 @@ case "$1" in
    log_add INFO wifi "dongle Wi-Fi saved ssid=$ssid enc=$rb_enc channel=$(uci -q get wireless.$dev.channel) on=$on (password not logged)"
    # Reload after replying, so the client gets feedback before Wi-Fi drops.
    ( sleep 2; wifi reload >>"$LOGF" 2>&1 || wifi up >>"$LOGF" 2>&1 ) >/dev/null 2>&1 &
+   echo ok ;;
+ set-aether-profile)
+   # Lines from Aether page (Narcic AetherSheet order). Validate enums;
+   # never log values that could be secrets (none here are).
+   n=0; while IFS= read -r line || [ -n "$line" ]; do n=$((n+1))
+     case $n in 1) ae_v1=$line;; 2) ae_v2=$line;; 3) ae_v3=$line;; 4) ae_v4=$line;; 5) ae_v5=$line;; 6) ae_v6=$line;; 7) ae_v7=$line;; 8) ae_v8=$line;; 9) ae_v9=$line;; 10) ae_v10=$line;; 11) ae_v11=$line;; 12) ae_v12=$line;; 13) ae_v13=$line;; 14) ae_v14=$line;; 15) ae_v15=$line;; 16) ae_v16=$line;; 17) ae_v17=$line;; 18) ae_v18=$line;; esac
+   done < /tmp/narcic-aether.txt
+   rm -f /tmp/narcic-aether.txt
+   case "$ae_v2" in masque|wg|gool|mim|wg-over-masque) ;; *) echo "$(msg 'Invalid Aether protocol' 'پروتکل Aether درست نیست')"; exit 1;; esac
+   case "$ae_v3" in h3|h2) ;; *) ae_v3=h3;; esac
+   case "$ae_v9" in turbo|balanced|thorough|verified|ironclad) ;; *) ae_v9=balanced;; esac
+   case "$ae_v10" in auto|off|light|firewall|balanced|gfw|aggressive) ;; *) ae_v10=auto;; esac
+   case "$ae_v11" in auto|stun|quic-v2|off) ;; *) ae_v11=auto;; esac
+   case "$ae_v15" in v4|v6|both) ;; *) ae_v15=v4;; esac
+   case "$ae_v16" in auto|off|NL|GB|FI|US) ;; *) ae_v16=auto;; esac
+   case "$ae_v17" in auto|[A-Z][A-Z]) ;; *) ae_v17=auto;; esac
+   case "$ae_v14" in ''|*[!0-9]*) ae_v14="";; esac
+   uci set narcic.main.aether_name="$ae_v1"; uci set narcic.main.aether_protocol="$ae_v2"
+   uci set narcic.main.aether_transport="$ae_v3"; uci set narcic.main.aether_sni="${ae_v4:-chatgpt.com}"
+   uci set narcic.main.aether_fragment="$ae_v5"; uci set narcic.main.aether_fragment_size="$ae_v6"
+   uci set narcic.main.aether_fragment_delay="$ae_v7"; uci set narcic.main.aether_ech="$ae_v8"
+   uci set narcic.main.aether_scan="$ae_v9"; uci set narcic.main.aether_noize="$ae_v10"
+   uci set narcic.main.aether_opener="$ae_v11"; uci set narcic.main.aether_fingerprint="$ae_v12"
+   uci set narcic.main.aether_server="$ae_v13"; uci set narcic.main.aether_port="$ae_v14"
+   uci set narcic.main.aether_ip="$ae_v15"; uci set narcic.main.aether_nat64="$ae_v16"
+   uci set narcic.main.aether_exit_loc="$ae_v17"; uci set narcic.main.aether_dns="$ae_v18"
+   uci commit narcic
+   log_add INFO aether "Aether profile saved proto=$ae_v2 transport=$ae_v3 scan=$ae_v9 exit=$ae_v17 nat64=$ae_v16"
    echo ok ;;
  set-main) case "$2" in aether_exit_loc) case "$3" in auto|[A-Z][A-Z]) uci set "narcic.main.$2=$3"; uci commit narcic; echo ok;; *) echo "$(msg 'Invalid exit location' 'کشور خروج درست نیست')"; exit 1;; esac;; kill_switch|lan_bypass|aether_default|run_all|auto_best|language) uci set "narcic.main.$2=$3"; uci commit narcic; echo ok;; *) echo "$(msg 'Unknown setting' 'تنظیم ناشناخته')"; exit 1;; esac ;;
  set-language) uci set "narcic.main.language=$2"; uci commit narcic; echo ok ;;
