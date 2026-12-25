@@ -24,29 +24,46 @@ exit_ip(){ curl -s --max-time 8 --socks5-hostname 127.0.0.1:1819 https://api.ipi
 connected(){ port_open && [ -n "$(aether_pid)" ]; }
 
 routing_up(){
-  # Transparent LAN -> sing-box tproxy -> Aether SOCKS 1819. DNS via tunnel.
-  cat >/tmp/narcic/singbox.json <<'JSON'
-{"log":{"level":"warn"},"dns":{"servers":[{"tag":"remote","address":"https://1.1.1.1/dns-query","detour":"aether"}],"final":"remote","strategy":"ipv4_only"},
-"inbounds":[{"type":"tproxy","tag":"in","listen":"127.0.0.1","listen_port":12345,"sniff":true}],
-"outbounds":[{"type":"socks","tag":"aether","server":"127.0.0.1","server_port":1819,"version":"5"},{"type":"direct","tag":"direct"},{"type":"dns","tag":"dns-out"}],
-"route":{"rules":[{"protocol":"dns","outbound":"dns-out"},{"ip_is_private":true,"outbound":"direct"}],"final":"aether","auto_detect_interface":true}}
+  # Transparent LAN -> sing-box tproxy -> Aether SOCKS 1819.
+  # sing-box 1.13 (OpenWrt 25.12): legacy DNS "address", inbound "sniff"
+  # and the dns outbound are removed; the old config failed `sing-box
+  # check`, routing never came up and the kill switch kept LAN blocked
+  # while the panel already showed Aether connected (v1.0.1 bug).
+  if [ -f /etc/narcic/singbox.json ]; then cp /etc/narcic/singbox.json /tmp/narcic/singbox.json
+  else cat >/tmp/narcic/singbox.json <<'JSON'
+{"log":{"level":"info"},"dns":{"servers":[{"type":"https","tag":"remote","server":"1.1.1.1","detour":"aether"}],"final":"remote","strategy":"ipv4_only"},
+"inbounds":[{"type":"tproxy","tag":"in","listen":"0.0.0.0","listen_port":12345,"network":["tcp","udp"]}],
+"outbounds":[{"type":"socks","tag":"aether","server":"127.0.0.1","server_port":1819,"version":"5"},{"type":"direct","tag":"direct"}],
+"route":{"rules":[{"action":"sniff"},{"protocol":"dns","action":"hijack-dns"},{"ip_is_private":true,"outbound":"direct"}],"final":"aether","auto_detect_interface":true,"default_domain_resolver":"remote"}}
 JSON
-  if command -v sing-box >/dev/null; then
-    sing-box check -c /tmp/narcic/singbox.json >>"$LOGF" 2>&1 || { log_add ERROR routing "sing-box config check failed"; return 1; }
-    pidof sing-box >/dev/null || sing-box run -c /tmp/narcic/singbox.json >>"$LOGF" 2>&1 &
-  else log_add ERROR routing "sing-box not found; transparent routing unavailable"; return 1; fi
+  fi
+  command -v sing-box >/dev/null || { log_add ERROR routing "sing-box not found; transparent routing unavailable"; return 1; }
+  sing-box check -c /tmp/narcic/singbox.json >>"$LOGF" 2>&1 || { log_add ERROR routing "sing-box config check failed"; return 1; }
+  killall sing-box 2>/dev/null; sleep 1
+  sing-box run -c /tmp/narcic/singbox.json >>"$LOGF" 2>&1 &
+  i=0; while [ $i -lt 10 ]; do
+    { netstat -lnt 2>/dev/null; ss -lnt 2>/dev/null; } | grep -q ':12345' && break
+    sleep 1; i=$((i+1)); done
+  { netstat -lnt 2>/dev/null; ss -lnt 2>/dev/null; } | grep -q ':12345' || { log_add ERROR routing "sing-box did not listen on 12345"; return 1; }
   ip rule del fwmark 1 table 100 2>/dev/null; ip route flush table 100 2>/dev/null
   ip rule add fwmark 1 table 100; ip route add local default dev lo table 100
   cat >/tmp/narcic/nft.conf <<'NFT'
 table inet narcic {
  chain prerouting { type filter hook prerouting priority mangle; policy accept;
+  iifname != "br-lan" return
+  udp dport 443 drop
+  tcp dport 53 tproxy ip to 127.0.0.1:12345 meta mark set 1 accept
+  udp dport 53 tproxy ip to 127.0.0.1:12345 meta mark set 1 accept
   ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 127.0.0.0/8 } return
-  meta l4proto { tcp, udp } tproxy ip to 127.0.0.1:12345 meta mark set 1 }
- chain forward { type filter hook forward priority 0; policy accept; }
+  meta l4proto { tcp, udp } tproxy ip to 127.0.0.1:12345 meta mark set 1 accept }
+ chain forward { type filter hook forward priority 0; policy accept;
+  meta nfproto ipv6 oifname != "br-lan" drop }
 }
 NFT
-  nft -c -f /tmp/narcic/nft.conf >>"$LOGF" 2>&1 && nft delete table inet narcic 2>/dev/null; nft -f /tmp/narcic/nft.conf || { log_add ERROR killswitch "nft apply failed"; return 1; }
-  log_add INFO routing "transparent LAN routing via Aether enabled"
+  nft -c -f /tmp/narcic/nft.conf >>"$LOGF" 2>&1 || { log_add ERROR routing "nft check failed"; return 1; }
+  nft delete table inet narcic 2>/dev/null
+  nft -f /tmp/narcic/nft.conf || { log_add ERROR killswitch "nft apply failed"; return 1; }
+  log_add INFO routing "transparent LAN routing via Aether enabled (DNS hijacked to tunnel, QUIC/IPv6 blocked)"
 }
 routing_down(){ nft delete table inet narcic 2>/dev/null; ip rule del fwmark 1 table 100 2>/dev/null; killall sing-box 2>/dev/null; }
 killswitch_on(){
@@ -84,8 +101,16 @@ start_aether(){
   if ! port_open; then log_add ERROR aether "did not listen on 1819 in 45s"; echo "$(msg 'Aether did not start; see Log' 'Aether راه نیفتاد؛ لاگ را ببینید')"; return 1; fi
   ex=$(exit_ip); wan=$(wan_ip)
   if [ -n "$ex" ] && [ "$ex" != "$wan" ]; then
+    if ! routing_up; then
+      routing_down; killswitch_off; rm -f /tmp/narcic/exit_ip /tmp/narcic/since
+      uci set narcic.main.enabled=0; uci commit narcic
+      log_add ERROR routing "LAN routing failed; rolled back, LAN restored direct"
+      echo "$(msg 'Aether up but LAN routing failed; see Log' 'Aether بالا آمد ولی مسیریابی LAN نشد؛ لاگ را ببینید')"; return 1
+    fi
     echo "$ex" >/tmp/narcic/exit_ip; date +%s >/tmp/narcic/since
-    routing_up || return 1; killswitch_off
+    t=$(curl -s -o /dev/null --max-time 8 --socks5-hostname 127.0.0.1:1819 -w '%{time_total}' https://www.youtube.com/generate_204 2>/dev/null)
+    [ -n "$t" ] && awk -v t="$t" 'BEGIN{printf "%d", t*1000}' >/tmp/narcic/ping_ms
+    killswitch_off
     uci set narcic.main.enabled=1; uci commit narcic
     log_add INFO aether "connected, exit IP verified"
     echo "$(msg 'Aether connected' 'Aether متصل شد')"
@@ -94,7 +119,7 @@ start_aether(){
     echo "$(msg 'Aether port up but tunnel not verified; see Log' 'پورت Aether بالا آمد ولی تونل تأیید نشد؛ لاگ را ببینید')"; return 1
   fi
 }
-stop_all(){ routing_down; killswitch_off; killall aether 2>/dev/null; rm -f /tmp/narcic/exit_ip /tmp/narcic/since; uci set narcic.main.enabled=0; uci commit narcic; log_add INFO narcic "stopped"; echo "$(msg 'Disconnected' 'قطع شد')"; }
+stop_all(){ routing_down; killswitch_off; killall aether 2>/dev/null; rm -f /tmp/narcic/exit_ip /tmp/narcic/since /tmp/narcic/ping_ms; uci set narcic.main.enabled=0; uci commit narcic; log_add INFO narcic "stopped"; echo "$(msg 'Disconnected' 'قطع شد')"; }
 
 update_check(){
   cur=$(cat $BASE/version 2>/dev/null || echo 1.0.0)
@@ -132,9 +157,10 @@ case "$1" in
    ex=$(cat /tmp/narcic/exit_ip 2>/dev/null); wan=$(wan_ip); en=0; connected && [ -n "$ex" ] && en=1
    since=$(cat /tmp/narcic/since 2>/dev/null || echo 0); now=$(date +%s); up=0; [ "$since" -gt 0 ] && up=$((now-since))
    temp=$(cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null); [ -n "$temp" ] && temp=$((temp/1000)) || temp=0
-   rx=$(awk '/br-lan/{print $2}' /proc/net/dev); tx=$(awk '/br-lan/{print $10}' /proc/net/dev)
-   printf '{"enabled":%s,"engine":"aether","profile":"aether","wan_ip":"%s","exit_ip":"%s","uptime_s":%s,"rx_mb":%s,"tx_mb":%s,"temp_c":%s,"version":"%s","language":"%s","engines":{"aether":%s},"profiles":[],"settings":{"kill_switch":%s,"lan_bypass":%s,"aether_default":%s}}\n' \
-     "$en" "$wan" "$ex" "$up" "$((${rx:-0}/1048576))" "$((${tx:-0}/1048576))" "$temp" "$(cat $BASE/version)" "$LANG_SEL" "$en" "$(uci_get kill_switch)" "$(uci_get lan_bypass)" "$(uci_get aether_default)" ;;
+   tx=$(awk '/br-lan/{print $2}' /proc/net/dev); rx=$(awk '/br-lan/{print $10}' /proc/net/dev)
+   ping=$(cat /tmp/narcic/ping_ms 2>/dev/null || echo 0)
+   printf '{"enabled":%s,"engine":"aether","profile":"aether","wan_ip":"%s","exit_ip":"%s","uptime_s":%s,"rx_mb":%s,"tx_mb":%s,"temp_c":%s,"version":"%s","language":"%s","engines":{"aether":%s},"profiles":[{"id":"aether","name":"aether","engine":"aether","ping":%s}],"settings":{"kill_switch":%s,"lan_bypass":%s,"aether_default":%s}}\n' \
+     "$en" "$wan" "$ex" "$up" "$((${rx:-0}/1048576))" "$((${tx:-0}/1048576))" "$temp" "$(cat $BASE/version)" "$LANG_SEL" "$en" "${ping:-0}" "$(uci_get kill_switch)" "$(uci_get lan_bypass)" "$(uci_get aether_default)" ;;
  log-add) shift; lvl=$1; src=$2; shift 2; log_add "$lvl" "$src" "$*" ;;
  log-json)
    # merge Narcic log + system log (OpenWrt errors) - full coverage
