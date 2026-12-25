@@ -175,7 +175,7 @@ start_aether(){
   ae_dns=$(uci_get aether_dns)
   log_add INFO aether "profile proto=$proto transport=$transport scan=$scan obf=$noize opener=$opener fp=$fingerprint nat64=$ae_nat64 ip=$ae_ip" 
   exit_loc=$(uci_get aether_exit_loc); [ -n "$exit_loc" ] || exit_loc=auto
-  log_add INFO aether "chosen exit location=$exit_loc (auto=non-IR; GB/NL/FI/US via NAT64, others exit-loc attempt)" 
+  log_add INFO aether "core=patterniha/Aether 2.5.4 shuffle=off(--disable-extension-permutation unless *-shuffle chosen) chosen exit location=$exit_loc (auto=non-IR; NAT64 only gool WireGuard-over-MASQUE inner hop GB/NL/FI/US, exit-loc separate filter)" 
   # Identity: core registers/enrolls on first run into config in keys dir (AetherCommands --register strategy)
   cd "$BASE/aether-keys" || return 1
   if ! ls "$BASE/aether-keys"/*.json >/dev/null 2>&1; then
@@ -198,7 +198,11 @@ start_aether(){
     set -- "$@" --scan "$scan" --ip "$ae_ip" --masque-sni "$sni" \
       --tls-ciphers 'ALL:!aPSK:!ECDSA+SHA1:!3DES' \
       --tls-groups 'X25519MLKEM768:X25519:P-256:P-384'
-    case "$fingerprint" in *-shuffle) ;; *) set -- "$@" --disable-extension-permutation ;; esac
+    # patterniha/Aether 2.5.4: --disable-extension-permutation is real
+    # (AETHER_DISABLE_EXTENSION_PERMUTATION); shuffle stays off unless a
+    # *-shuffle fingerprint was explicitly chosen. Core refuses it on
+    # --wg/--gool-classic, so only MASQUE-family modes get it.
+    case "$lbl" in wg|gool-classic) ;; *) case "$fingerprint" in *-shuffle) ;; *) set -- "$@" --disable-extension-permutation ;; esac;; esac
     [ "$noize" != auto ] && [ "$transport" != h2 ] && set -- "$@" --noize "$noize"
     case "$proto" in masque|mim|wg-over-masque)
       if [ "$transport" = h2 ]; then
