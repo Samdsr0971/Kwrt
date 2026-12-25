@@ -13,6 +13,8 @@
 				"/tmp/narcic-import.txt": [ "write" ],
 				"/tmp/narcic-provider.txt": [ "write" ],
 				"/tmp/narcic-wifi.txt": [ "write" ],
+				"/tmp/narcic-bridge-key.txt": [ "write" ],
+				"/tmp/narcic-gh-token.txt": [ "write" ],
 				"/tmp/narcic-windscribe.txt": [ "write" ],
 				"/usr/sbin/narcic-ctl *": [ "exec" ]
 			}

@@ -334,29 +334,51 @@ start_aether(){
       set -- "$@" --psiphon-mode auto --psiphon-bin /usr/bin/pt/psiphon-tunnel-core --psiphon-dir "$BASE/psiphon"
       [ "$psi_region" != auto ] && set -- "$@" --psiphon-region "$psi_region"
     fi
+    _logmark=$(wc -l <"$LOGF" 2>/dev/null || echo 0)
     progress 50 "در حال اتصال؛ هسته Aether شروع شد"
     log_add INFO chain "launch mode=$lbl own_bind=$_own tor=$tor_mode tor_bind=${_torbind:-none} psiphon=$psi_mode psiphon_bind=${_psibind:-none} listener=1819"
     mkdir -p "$BASE/tor" "$BASE/psiphon"
     AETHER_TOR_COUNTRY=$([ "$tor_region" = auto ] && echo "" || echo "$tor_region") /usr/bin/aether --bind "127.0.0.1:$_own" "$@" \
       --quick-reconnect --log-level info >>"$LOGF" 2>&1 &
     echo $! >/tmp/narcic/aether.pid
-    i=0; while [ $i -lt "$wait_s" ]; do port_open && break; sleep 1; i=$((i+1)); done
-    port_open || { log_add WARN aether "mode=$lbl did not listen on 1819 in ${wait_s}s"; return 1; }
-    trace=$(curl -s --max-time 6 --socks5-hostname 127.0.0.1:1819 https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null)
-    ex=$(printf '%s' "$trace" | sed -n 's/^ip=//p' | head -1)
-    exloc=$(printf '%s' "$trace" | sed -n 's/^loc=//p' | head -1)
-    [ -n "$ex" ] || ex=$(exit_ip)
+    # v1.0.24 bounded exit hunt: MASQUE from Iran validates tunnel but
+    # exit loc=IR is rejected by core (--exit-loc '!IR') and it then
+    # hunts gateways forever; SOCKS also opens briefly per attempt.
+    # Count IR rejections in core log since launch; after 3, stop core
+    # and fail clearly instead of looping. Poll exit within wait_s.
+    ex=""; exloc=""; ir_rejects=0; i=0
+    while [ $i -lt "$wait_s" ]; do
+      ir_rejects=$(tail -n +"$((_logmark+1))" "$LOGF" 2>/dev/null | grep -c 'exit location IR rejected' || true)
+      if [ "${ir_rejects:-0}" -ge 3 ]; then
+        log_add WARN aether "mode=$lbl exit IR rejected ${ir_rejects}x (bounded stop, no endless gateway hunt); MASQUE plain exits in Iran - choose gool/WireGuard-over-MASQUE for foreign exit"
+        conn_status "error:خروج MASQUE ایران است و متوقف شد؛ پروتکل gool را انتخاب کن"
+        killall aether psiphon-tunnel-core lyrebird 2>/dev/null; return 2
+      fi
+      if port_open; then
+        trace=$(curl -s --max-time 6 --socks5-hostname 127.0.0.1:1819 https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null)
+        ex=$(printf '%s' "$trace" | sed -n 's/^ip=//p' | head -1)
+        exloc=$(printf '%s' "$trace" | sed -n 's/^loc=//p' | head -1)
+        [ -n "$ex" ] && [ "$exloc" != IR ] && break
+        [ "$exloc" = IR ] && log_add WARN aether "mode=$lbl exit loc=IR seen, waiting bounded retry (${ir_rejects}/3)"
+        ex=""; exloc=""
+      fi
+      sleep 2; i=$((i+2))
+    done
+    if [ -z "$ex" ]; then
+      log_add WARN aether "mode=$lbl no verified non-IR exit in ${wait_s}s (ir_rejects=${ir_rejects:-0}); stopping core (no loop left running)"
+      killall aether psiphon-tunnel-core lyrebird 2>/dev/null; return 1
+    fi
     wan=$(wan_ip)
     progress 70 "در حال اتصال؛ خروج بررسی شد"
     log_add INFO aether "mode=$lbl exit_ip=$ex exit_loc=${exloc:-unknown} wan=$wan chain_psiphon=$psi_mode/$psi_region chain_tor=$tor_mode/$tor_region real_exit_loc=${exloc:-unknown}"
     if [ -z "$ex" ] || [ "$ex" = "$wan" ]; then
-      log_add WARN aether "mode=$lbl tunnel not verified (exit=$ex wan=$wan)"; return 1
+      log_add WARN aether "mode=$lbl tunnel not verified (exit=$ex wan=$wan)"; killall aether psiphon-tunnel-core lyrebird 2>/dev/null; return 1
     fi
     if [ "$psi_mode" != only ] && [ "$tor_mode" != only ] && [ "$exit_loc" != auto ] && [ "$lbl" != masque-plain ] && [ "$exloc" != "$exit_loc" ]; then
-      log_add WARN aether "mode=$lbl exit $exloc is not chosen $exit_loc; trying next"; return 1
+      log_add WARN aether "mode=$lbl exit $exloc is not chosen $exit_loc; stopping core"; killall aether psiphon-tunnel-core lyrebird 2>/dev/null; return 1
     fi
     if [ "$psi_mode" != only ] && [ "$tor_mode" != only ] && [ "$exloc" = IR ] && [ "$lbl" != masque-plain ]; then
-      log_add WARN aether "mode=$lbl exit is Iran (loc=IR); trying next mode for foreign exit"; return 1
+      log_add WARN aether "mode=$lbl exit is Iran (loc=IR); stopping core, choose gool for foreign exit"; killall aether psiphon-tunnel-core lyrebird 2>/dev/null; return 2
     fi
     echo "$ex" >/tmp/narcic/exit_ip; echo "${exloc:-}" >/tmp/narcic/exit_loc
     return 0
@@ -373,6 +395,14 @@ start_aether(){
   exflag=""; [ "$exit_loc" = auto ] && exflag="!IR" || exflag="$exit_loc"
   log_add INFO aether "protocol selected=$proto transport=$transport exit_loc=$exit_loc (strict, no cross-protocol fallback)"
   case "$proto" in
+    auto)
+      log_add INFO aether "protocol Auto: try MASQUE bounded first, then gool (logged fallback, Auto only)"
+      try_aether masque 45 --protocol masque --exit-loc "$exflag" && ok=1
+      if [ $ok != 1 ]; then
+        log_add WARN aether "Auto fallback: MASQUE did not give non-IR exit; switching to gool explicitly"
+        conn_status "connecting:MASQUE خروج ایران داد؛ خودکار رفت روی gool"
+        try_aether gool 90 --protocol gool --exit-loc "$exflag" && ok=1
+      fi ;;
     masque) try_aether masque 60 --protocol masque --exit-loc "$exflag" && ok=1 ;;
     wg) try_aether wg 60 --protocol wg --exit-loc "$exflag" && ok=1 ;;
     wiw) try_aether gool-classic 90 --protocol gool gool-classic --wiw-scan --exit-loc "$exflag" && ok=1 ;;
@@ -387,7 +417,7 @@ start_aether(){
            else try_aether wg-over-masque 90 --protocol gool --nat64 GB,NL,FI,US --exit-loc "$exflag" && ok=1; fi ;;
       esac ;;
   esac
-  [ $ok = 1 ] || log_add ERROR aether "selected protocol $proto failed (transport=$transport exit_loc=$exit_loc); NOT falling back to another protocol - change protocol/exit or see log"
+  [ $ok = 1 ] || { log_add ERROR aether "selected protocol $proto failed (transport=$transport exit_loc=$exit_loc); NOT falling back to another protocol - change protocol/exit or see log"; [ "$proto" = masque ] && conn_status "error:MASQUE خروج ایران می‌دهد؛ برای یوتیوب gool یا Auto را انتخاب کن"; killall aether psiphon-tunnel-core lyrebird 2>/dev/null; }
   if [ $ok = 1 ]; then
     ex=$(cat /tmp/narcic/exit_ip); exloc=$(cat /tmp/narcic/exit_loc 2>/dev/null)
     progress 85 "در حال اتصال؛ مسیریابی LAN و DNS"
@@ -898,7 +928,7 @@ case "$1" in
      case $n in 1) ae_v1=$line;; 2) ae_v2=$line;; 3) ae_v3=$line;; 4) ae_v4=$line;; 5) ae_v5=$line;; 6) ae_v6=$line;; 7) ae_v7=$line;; 8) ae_v8=$line;; 9) ae_v9=$line;; 10) ae_v10=$line;; 11) ae_v11=$line;; 12) ae_v12=$line;; 13) ae_v13=$line;; 14) ae_v14=$line;; 15) ae_v15=$line;; 16) ae_v16=$line;; 17) ae_v17=$line;; 18) ae_v18=$line;; 19) ae_v19=$line;; 20) ae_v20=$line;; 21) ae_v21=$line;; 22) ae_v22=$line;; 23) ae_v23=$line;; 24) ae_v24=$line;; esac
    done < /tmp/narcic-aether.txt
    rm -f /tmp/narcic-aether.txt
-   case "$ae_v2" in masque|wg|gool|mim|wg-over-masque) ;; *) echo "$(msg 'Invalid Aether protocol' 'پروتکل Aether درست نیست')"; exit 1;; esac
+   case "$ae_v2" in auto|masque|wg|gool|mim|wg-over-masque) ;; *) echo "$(msg 'Invalid Aether protocol' 'پروتکل Aether درست نیست')"; exit 1;; esac
    case "$ae_v3" in h3|h2) ;; *) ae_v3=h3;; esac
    case "$ae_v9" in turbo|balanced|thorough|verified|ironclad) ;; *) ae_v9=balanced;; esac
    case "$ae_v10" in auto|off|light|firewall|balanced|gfw|aggressive) ;; *) ae_v10=auto;; esac
@@ -953,7 +983,12 @@ case "$1" in
      tskey-auth-*) ;;
      *) log_add ERROR bridge "bridge key rejected: not a tskey-auth key / truncated paste (value not logged)"; echo 'کلید کامل نیست یا اشتباه کپی شده. در Tailscale: Settings → Keys → Generate auth key (Reusable روشن، Ephemeral خاموش)، کلید تازه بساز و کامل بچسبان'; exit 1;;
    esac
-   if [ ${#key} -lt 40 ]; then log_add ERROR bridge "bridge key rejected: truncated auth key len=${#key}"; echo 'کلید ناقص کپی شده (کوتاه است). کلید تازه بساز و با دکمه کپی، کامل بچسبان'; exit 1; fi
+   log_add INFO bridge "bridge key received len=${#key} format=checking (value not logged)"
+   # Real auth keys: tskey-auth-<id>CNTRL-<secret>, ~60 chars. A short
+   # paste passed the old >=40 check and server said invalid key.
+   case "$key" in tskey-auth-*CNTRL-*) ;; *) log_add ERROR bridge "bridge key rejected: auth key shape incomplete len=${#key} (missing CNTRL part, truncated paste)"; echo "کلید ناقص چسبیده (طول ${#key}، کلید کامل حدود ۶۰ حرف است). با دکمه کپی Tailscale کامل کپی کن و دوباره بچسبان"; exit 1;; esac
+   if [ ${#key} -lt 55 ]; then log_add ERROR bridge "bridge key rejected: truncated auth key len=${#key}"; echo "کلید ناقص کپی شده (طول ${#key}، کامل حدود ۶۰ حرف). کلید تازه بساز و با دکمه کپی، کامل بچسبان"; exit 1; fi
+   log_add INFO bridge "bridge key format ok len=${#key} (value not logged)"
    command -v tailscale >/dev/null || { log_add ERROR bridge "tailscale binary missing in image"; echo 'tailscale در ایمیج نیست'; exit 1; }
    mkdir -p "$BASE/tailscale"; chmod 700 "$BASE/tailscale"
    printf '%s' "$key" >"$BASE/tailscale/authkey"; chmod 600 "$BASE/tailscale/authkey"; key=""
@@ -975,6 +1010,14 @@ case "$1" in
    uci set narcic.main.bridge_enabled=0; uci commit narcic
    rm -f "$BASE/tailscale/authkey" "$BASE/tailscale/pairing"
    log_add ERROR bridge "tailscale up failed (invalid/expired auth key?); bridge stopped and cleared, no retry loop. Generate a NEW auth key: Settings, Keys, Generate auth key (not API access token)"
+   if grep -qi 'needs approval\|machine.*approval\|not authorized' /tmp/narcic/ts-up.log 2>/dev/null; then
+     log_add ERROR bridge "tailscale device needs approval in admin console (Machines page)"
+     echo 'دستگاه روتر در Tailscale نیاز به تأیید دارد: در پنل Tailscale صفحه Machines دستگاه narcic-r2s را Approve کن و دوباره فعال‌کردن پل را بزن'; exit 1
+   fi
+   if grep -qi 'tailnet lock\|locked out\|signing' /tmp/narcic/ts-up.log 2>/dev/null; then
+     log_add ERROR bridge "tailscale tailnet lock rejected device"
+     echo 'قفل Tailnet دستگاه را رد کرد؛ در پنل Tailscale بخش Tailnet Lock دستگاه روتر را امضا/تأیید کن'; exit 1
+   fi
    echo 'پل وصل نشد؛ کلید نامعتبر یا منقضی است و پل متوقف شد. یک Auth Key تازه بساز (Settings → Keys → Generate auth key، نه API access token) و دوباره بچسبان'; exit 1 ;;
  bridge-down)
    uci set narcic.main.bridge_enabled=0; uci commit narcic
@@ -985,22 +1028,29 @@ case "$1" in
 
  bridge-qr)
    ensure_time
+   ip=$(tailscale ip -4 2>/dev/null | head -1)
+   if [ -z "$ip" ]; then
+     log_add WARN bridge "QR requested while bridge off/not connected"
+     echo 'اول پل را فعال کن؛ بعد QR ساخته می‌شود'; exit 1
+   fi
    mkdir -p "$BASE/tailscale"; chmod 700 "$BASE/tailscale"
    code=$(head -c 6 /dev/urandom | od -An -tx1 | tr -d ' \n' | tr 'a-f' 'A-F')
    exp=$(( $(date +%s) + 600 ))
    printf '%s %s\n' "$code" "$exp" >"$BASE/tailscale/pairing"; chmod 600 "$BASE/tailscale/pairing"
-   ip=$(tailscale ip -4 2>/dev/null | head -1); [ -n "$ip" ] || ip=not-connected-yet
    payload="narcic-bridge://pair?host=narcic-r2s&ip=$ip&code=$code&exp=$exp"
-   log_add INFO bridge "pairing QR generated, expires in 10min, status=waiting (code not logged)"
-   b64=""
+   b64=""; qtype=""
    if command -v qrencode >/dev/null; then
-     # SVG (PNG support is not guaranteed in the OpenWrt qrencode build;
-     # that was the broken-image QR in v1.0.22). Verify real SVG content.
      b64=$(printf '%s' "$payload" | qrencode -t SVG -o - 2>/dev/null | base64 | tr -d '\n')
-     case "$(printf '%s' "$b64" | base64 -d 2>/dev/null | head -c 200)" in *"<svg"*) ;; *) b64="";; esac
+     case "$(printf '%s' "$b64" | base64 -d 2>/dev/null | head -c 200)" in *"<svg"*) qtype=svg;; *) b64="";; esac
+     if [ -z "$b64" ]; then
+       # Some OpenWrt qrencode builds lack SVG; PNG is the fallback.
+       b64=$(printf '%s' "$payload" | qrencode -t PNG -s 8 -m 2 -o - 2>/dev/null | base64 | tr -d '\n')
+       case "$(printf '%s' "$b64" | base64 -d 2>/dev/null | head -c 8 | od -An -tx1 | tr -d ' \n')" in 89504e47*) qtype=png;; *) b64="";; esac
+     fi
    fi
-   if [ -z "$b64" ]; then log_add ERROR bridge "QR SVG generation failed (qrencode)"; echo 'ERROR:qr-failed'; exit 1; fi
-   printf '%s|%s|%s\n' "$code" "$exp" "$b64" ;;
+   if [ -z "$b64" ]; then log_add ERROR bridge "QR generation failed (qrencode svg+png)"; echo 'ساخت QR نشد؛ لاگ را ببین'; exit 1; fi
+   log_add INFO bridge "pairing QR generated type=$qtype expires in 10min status=waiting (code not logged)"
+   printf '%s|%s|%s|%s\n' "$qtype" "$code" "$exp" "$b64" ;;
  bridge-revoke)
    rm -f "$BASE/tailscale/pairing"
    log_add INFO bridge "pairing QR revoked/invalidated"

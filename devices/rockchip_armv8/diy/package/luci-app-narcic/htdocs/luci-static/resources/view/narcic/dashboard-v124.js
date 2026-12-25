@@ -117,7 +117,7 @@ function ctl(args) {
 	return fs.exec('/usr/sbin/narcic-ctl', args).then(function(res) {
 		var out = (res.stdout || '').trim(), err = (res.stderr || '').trim();
 		if (res.code && res.code !== 0) {
-			/* v1.0.23: idle status polls must not spam the log */
+			/* v1.0.24: idle status polls must not spam the log */
 			if (['scan-status','status-json','log-text','update-status','identity-status','killswitch-status','bridge-up','bridge-down','bridge-qr','bridge-status'].indexOf(args[0]) < 0)
 				logPanel('ERROR', 'panel-ctl', args[0] + ' exit=' + res.code);
 			throw new Error((out || err || T.failed) + ' (exit=' + res.code + ')');
@@ -450,13 +450,13 @@ function bindUpload(root, btn, targetId, after) {
 }
 
 /* ============================ Init (modules) ============================ */
-var NRC_JS_VERSION = '1.0.23';
+var NRC_JS_VERSION = '1.0.24';
 function initPanel(root) {
 	var $ = function(s) { return root.querySelector(s); };
 	var $$ = function(s) { return Array.prototype.slice.call(root.querySelectorAll(s)); };
 	logPanel('INFO', 'panel-load', 'پنل Narcic باز شد');
 
-	/* v1.0.23 Aether page like NarcicGateway 4.3.9 (Valid source):
+	/* v1.0.24 Aether page like NarcicGateway 4.3.9 (Valid source):
 	   Servers -> Add Aether manually opens AetherSheet: remark, protocol
 	   picker, transport, MASQUE SNI, fragment/ECH toggles, scan mode,
 	   obfuscation, opener, fingerprint, Psiphon/Tor carrier pickers,
@@ -485,7 +485,7 @@ function initPanel(root) {
 		'<small>افزودن دستی تونل Aether روی شبکه WARP — مثل NarcicGateway</small></div></div>' +
 		'<div class="card-b">' +
 		'<label>نام پروفایل<input id="ae-name" class="input" value="' + get('aether_name', 'Aether') + '"></label>' +
-		'<label>پروتکل<select id="ae-protocol" class="input">' + opts([['masque','MASQUE'],['wg','WireGuard'],['gool','gool'],['wiw','WARP-in-WARP'],['mim','MASQUE-in-MASQUE'],['wg-over-masque','WireGuard over MASQUE']], proto) + '</select></label>' +
+		'<label>پروتکل<select id="ae-protocol" class="input">' + opts([['auto','Auto (MASQUE بعد gool)'],['masque','MASQUE'],['wg','WireGuard'],['gool','gool'],['wiw','WARP-in-WARP'],['mim','MASQUE-in-MASQUE'],['wg-over-masque','WireGuard over MASQUE']], proto) + '</select></label>' +
 		'<div id="ae-masque-box">' +
 		'<label>انتقال (Transport)<select id="ae-transport" class="input">' + opts([['h3','HTTP/3'],['h2','HTTP/2']], get('aether_transport', 'h3')) + '</select></label>' +
 		'<label>MASQUE SNI<input id="ae-sni" class="input" value="' + get('aether_sni', 'chatgpt.com') + '"></label>' +
@@ -986,7 +986,7 @@ function initPanel(root) {
 	});
 
 
-	/* v1.0.23 Kwrt-style sectioned log + Muse Bridge */
+	/* v1.0.24 Kwrt-style sectioned log + Muse Bridge */
 	(function(){
 		var pre=$('#nrc-log'); if(!pre||$('#nrc-log-ui'))return;
 		var ui=document.createElement('div'); ui.id='nrc-log-ui';
@@ -1082,7 +1082,9 @@ function initPanel(root) {
 		card.innerHTML='<div class="card-h"><div><h3>پل Muse (Muse Bridge)</h3><small>Tailscale — Muse خودش به روتر وصل می‌شود و بررسی می‌کند</small></div></div>'
 		+'<div class="card-b"><p class="note">پیش‌فرض خاموش است و هیچ پورت ورودی به اینترنت باز نمی‌شود؛ روتر خودش به شبکه خصوصی Tailscale وصل می‌شود. تنها کاری که تو می‌کنی: در Tailscale برو Settings → Keys → Generate auth key (نه API access token؛ Reusable روشن، Ephemeral خاموش) و کلید را اینجا بچسبان؛ از خود کلید عکس نفرست؛ کلید فقط روی روتر می‌ماند و در لاگ نوشته نمی‌شود.</p>'
 		+'<div class="log-btns"><input class="input" id="nrc-bridge-key" type="password" placeholder="Tailscale Auth Key (فقط روی روتر)" autocomplete="off">'
-		+'<button class="btn sm" id="nrc-bridge-up" type="button">فعال‌کردن پل</button>'
+		+'<button class="btn sm" id="nrc-bridge-eye" type="button">نمایش</button>'
+		+'<button class="btn sm" id="nrc-bridge-up" type="button">فعال‌کردن پل</button></div>'
+		+'<p class="note" id="nrc-bridge-keylen">طول کلید: ۰ (کلید کامل حدود ۶۰ حرف است)</p><div class="log-btns">'
 		+'<button class="btn sm" id="nrc-bridge-down" type="button">قطع پل</button></div>'
 		+'<p class="note" id="nrc-bridge-status">وضعیت پل: در حال بررسی…</p>'
 		+'<div class="log-btns"><button class="btn sm" id="nrc-bridge-qr-btn" type="button">ساخت QR اتصال Muse</button>'
@@ -1091,18 +1093,23 @@ function initPanel(root) {
 		page.appendChild(card);
 		function st(){ctl(['bridge-status']).then(function(o){$('#nrc-bridge-status').textContent='وضعیت پل: '+o;}).catch(function(){});}
 		st();
+		var keyIn=$('#nrc-bridge-key'),keyLen=$('#nrc-bridge-keylen');
+		function showLen(){var n=keyIn.value.replace(/\s+/g,'').length;keyLen.textContent='طول کلید: '+n+' (کلید کامل حدود ۶۰ حرف است)'+(n&&n<55?' — ناقص است، کامل کپی کن':'');}
+		keyIn.addEventListener('input',showLen);keyIn.addEventListener('paste',function(){setTimeout(showLen,50);});
+		$('#nrc-bridge-eye').onclick=function(){keyIn.type=keyIn.type==='password'?'text':'password';this.textContent=keyIn.type==='password'?'نمایش':'پنهان';};
 		$('#nrc-bridge-up').onclick=function(){var k=$('#nrc-bridge-key').value.replace(/\s+/g,'');
 			if(!k){Toast.show(root,'اول Auth Key را بچسبان',true);return;}
 			if(k.indexOf('tskey-api-')===0){Toast.show(root,'این API access token است، نه Auth Key. Settings → Keys → Generate auth key',true);return;}
-			if(k.indexOf('tskey-auth-')!==0||k.length<40){Toast.show(root,'کلید کامل نیست؛ Auth Key تازه بساز و کامل بچسبان',true);return;}
+			if(k.indexOf('tskey-auth-')!==0||k.indexOf('CNTRL-')<0||k.length<55){Toast.show(root,'کلید ناقص است (طول '+k.length+'، کامل حدود ۶۰ حرف)؛ با دکمه کپی Tailscale کامل بچسبان',true);return;}
 			fs.write('/tmp/narcic-bridge-key.txt',k).then(function(){return ctl(['bridge-up']);})
-			.then(function(o){$('#nrc-bridge-key').value='';Toast.show(root,o);st();})
+			.then(function(o){$('#nrc-bridge-key').value='';showLen();Toast.show(root,o);st();})
 			.catch(function(e){Toast.show(root,e.message,true);st();});};
 		$('#nrc-bridge-qr-btn').onclick=function(){ctl(['bridge-qr']).then(function(o){
 			var p=o.split('|');
-			if(!p[2]||p[2].length<200){$('#nrc-bridge-qr').innerHTML='<p class="note">ساخت QR نشد؛ لاگ را ببین</p>';return;}
-			$('#nrc-bridge-qr').innerHTML='<div dir="ltr" style="text-align:center;max-width:100%;overflow:hidden"><img alt="QR پل Muse" style="width:220px;max-width:90%;height:auto;background:#fff;padding:8px" src="data:image/svg+xml;base64,'+p[2]+'"></div>'
-			+'<p class="note" style="word-break:break-word">کد جفت‌سازی (۱۰ دقیقه معتبر): <b dir="ltr" style="unicode-bidi:isolate">'+esc(p[0])+'</b> · وضعیت: در انتظار اتصال Muse · فقط عکس QR را در چت برای Muse بفرست</p>';st();})
+			if(!p[3]||p[3].length<200){$('#nrc-bridge-qr').innerHTML='<p class="note">ساخت QR نشد؛ لاگ را ببین</p>';return;}
+			var mime=p[0]==='png'?'image/png':'image/svg+xml';
+			$('#nrc-bridge-qr').innerHTML='<div dir="ltr" style="text-align:center;max-width:100%;overflow:hidden"><img alt="QR پل Muse" style="width:220px;max-width:90%;height:auto;background:#fff;padding:8px" src="data:'+mime+';base64,'+p[3]+'"></div>'
+			+'<p class="note" style="word-break:break-word;overflow-wrap:anywhere">کد جفت‌سازی (۱۰ دقیقه معتبر): <b dir="ltr" style="unicode-bidi:isolate">'+esc(p[1])+'</b> · وضعیت: در انتظار اتصال Muse · فقط عکس QR را در چت برای Muse بفرست</p>';st();})
 			.catch(function(e){Toast.show(root,e.message,true);});};
 		$('#nrc-bridge-revoke').onclick=function(){ctl(['bridge-revoke']).then(function(o){$('#nrc-bridge-qr').innerHTML='';Toast.show(root,o);st();});};
 		$('#nrc-bridge-down').onclick=function(){ctl(['bridge-down']).then(function(o){Toast.show(root,o);st();});};
@@ -1683,7 +1690,7 @@ function initPanel(root) {
 					.replace(/\b10\.\d+\.\d+\.\d+\b/g, '[private-ip]')
 					.replace(/\b192\.168\.\d+\.\d+\b/g, '[private-ip]')
 					.replace(/\b172\.(1[6-9]|2\d|3[01])\.\d+\.\d+\b/g, '[private-ip]'); };
-				/* v1.0.23: NO file download from this http LAN page - Chrome
+				/* v1.0.24: NO file download from this http LAN page - Chrome
 				   blocks blob downloads from insecure pages ("Insecure
 				   download blocked", Reza hardware photo). Only open the
 				   short GitHub Issue URL (<1900 chars, last 80 lines,
@@ -1809,7 +1816,7 @@ return view.extend({
 			'data-theme': 'dark' });
 		root.innerHTML = MARKUP;
 		var link = E('link', { 'rel': 'stylesheet', 'type': 'text/css',
-			'href': L.resource('narcic/narcic-v123.css') + '?v=1.0.23' });
+			'href': L.resource('narcic/narcic-v124.css') + '?v=1.0.24' });
 		var wrap = E('div', {}, [link, root]);
 		setTimeout(function() { initPanel(root); }, 0);
 		return wrap;
