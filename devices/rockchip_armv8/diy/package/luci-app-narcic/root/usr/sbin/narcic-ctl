@@ -367,7 +367,8 @@ start_aether(){
   case "$proto" in
     masque) try_aether masque 60 --protocol masque --exit-loc "$exflag" && ok=1 ;;
     wg) try_aether wg 60 --protocol wg --exit-loc "$exflag" && ok=1 ;;
-    gool) try_aether gool-classic 90 --protocol gool gool-classic --wiw-scan --exit-loc "$exflag" && ok=1 ;;
+    wiw) try_aether gool-classic 90 --protocol gool gool-classic --wiw-scan --exit-loc "$exflag" && ok=1 ;;
+    gool) try_aether gool 90 --protocol gool --exit-loc "$exflag" && ok=1 ;;
     mim) try_aether mim 90 --protocol mim --mim-scan --exit-loc "$exflag" && ok=1 ;;
     wg-over-masque|*)
       case "$ae_nat64" in
@@ -913,7 +914,8 @@ case "$1" in
    if tailscale status >/tmp/narcic/ts-status.txt 2>&1; then
      ip=$(tailscale ip -4 2>/dev/null | head -1)
      if [ -n "$ip" ]; then echo "متصل — IP خصوصی پل: $ip (hostname: narcic-r2s)"; else echo 'در حال اتصال به Tailscale…'; fi
-   else echo 'خاموش — Auth Key بچسبان و فعال‌کردن پل را بزن'; fi ;;
+   else echo 'خاموش — Auth Key بچسبان و فعال‌کردن پل را بزن'; fi
+   if [ -f "$BASE/tailscale/pairing" ]; then set -- $(cat "$BASE/tailscale/pairing"); if [ "$(date +%s)" -lt "${2:-0}" ]; then echo 'QR: در انتظار اتصال Muse'; else echo 'QR: منقضی شده، دوباره بساز'; rm -f "$BASE/tailscale/pairing"; fi; fi ;;
  bridge-up)
    ensure_time
    command -v tailscale >/dev/null || { log_add ERROR bridge "tailscale binary missing in image"; echo 'tailscale در ایمیج نیست'; exit 1; }
@@ -933,5 +935,23 @@ case "$1" in
    tailscale down >>"$LOGF" 2>&1; /etc/init.d/tailscale stop >/dev/null 2>&1
    log_add INFO bridge "Muse Bridge disconnected by user"
    echo 'پل Muse قطع شد' ;;
+
+ bridge-qr)
+   ensure_time
+   mkdir -p "$BASE/tailscale"; chmod 700 "$BASE/tailscale"
+   code=$(head -c 6 /dev/urandom | od -An -tx1 | tr -d ' \n' | tr 'a-f' 'A-F')
+   exp=$(( $(date +%s) + 600 ))
+   printf '%s %s\n' "$code" "$exp" >"$BASE/tailscale/pairing"; chmod 600 "$BASE/tailscale/pairing"
+   ip=$(tailscale ip -4 2>/dev/null | head -1); [ -n "$ip" ] || ip=not-connected-yet
+   payload="narcic-bridge://pair?host=narcic-r2s&ip=$ip&code=$code&exp=$exp"
+   log_add INFO bridge "pairing QR generated, expires in 10min, status=waiting (code not logged)"
+   if command -v qrencode >/dev/null; then
+     b64=$(printf '%s' "$payload" | qrencode -t PNG -s 8 -o - 2>/dev/null | base64 | tr -d '\n')
+   else b64=""; log_add ERROR bridge "qrencode missing in image"; fi
+   printf '%s|%s|%s\n' "$code" "$exp" "$b64" ;;
+ bridge-revoke)
+   rm -f "$BASE/tailscale/pairing"
+   log_add INFO bridge "pairing QR revoked/invalidated"
+   echo 'QR باطل شد' ;;
  *) echo "usage: narcic-ctl start|stop|restart|scan|status-json|log-json|log-clear|wifi-json|wifi-set|update-check|update-apply|update-status|log-text"; exit 1 ;;
 esac
