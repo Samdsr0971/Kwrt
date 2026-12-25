@@ -58,8 +58,8 @@ jobs:
           chmod +x overlay/usr/sbin/narcic-ctl overlay/usr/sbin/narcic-dongle-setup \
             overlay/etc/init.d/narcic overlay/etc/init.d/narcic-ap \
             overlay/etc/uci-defaults/* overlay/etc/hotplug.d/ieee80211/* 2>/dev/null || true
-          grep -qx '1.0.3' overlay/etc/narcic/version
-          grep -q 'Narcic Gateway 1.0.3' overlay/www/luci-static/resources/view/narcic/dashboard.js
+          grep -qx '1.0.4' overlay/etc/narcic/version
+          grep -q 'Narcic Gateway 1.0.4' overlay/www/luci-static/resources/view/narcic/dashboard.js
           ! grep -q 'Narcic Gateway 1.0.0' overlay/www/luci-static/resources/view/narcic/dashboard.js
           grep -q 'sysupgrade /tmp/narcic/fw.img.gz' overlay/usr/sbin/narcic-ctl
           ! grep -q 'sysupgrade -k' overlay/usr/sbin/narcic-ctl
@@ -124,7 +124,7 @@ jobs:
           echo "PROFILE=$profile"; test -n "$profile"
           make image PROFILE="$profile" FILES="$GITHUB_WORKSPACE/overlay" PACKAGES="\
             rpcd luci luci-theme-vantage luci-app-vantage luci-app-store \
-            luci-i18n-base-fa curl ca-bundle jq nftables kmod-nft-tproxy ip-full \
+            luci-i18n-base-fa curl ca-bundle jq nftables kmod-nft-nat ip-full \
             kmod-ath9k-htc ath9k-htc-firmware kmod-carl9170 carl9170-firmware \
             kmod-rtl8192cu rtl8192cu-firmware kmod-rtl8xxxu rtl8192eu-firmware \
             wpad-basic-mbedtls iw wireless-regdb usbutils \
@@ -142,23 +142,22 @@ jobs:
           img=$(find ib/bin/targets -name '*friendlyarm_nanopi-r2s*squashfs-sysupgrade.img.gz' | head -1)
           test -n "$img"; echo "IMG=$img"; ls -lh "$img"
           mkdir -p out
-          cp "$img" out/narcic-kwrt-v1.0.3-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz
-          cd out && sha256sum *.img.gz > SHA256SUMS-v1.0.3.txt && ls -l && cat SHA256SUMS-v1.0.3.txt
+          cp "$img" out/narcic-kwrt-v1.0.4-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz
+          cd out && sha256sum *.img.gz > SHA256SUMS-v1.0.4.txt && ls -l && cat SHA256SUMS-v1.0.4.txt
           echo PREFLIGHT_OK
       - uses: actions/upload-artifact@v4
         with:
-          name: narcic-v1.0.3-r2s-fast
+          name: narcic-v1.0.4-r2s-fast
           path: out/
-      - name: Publish Release v1.0.3
+      - name: Publish Release v1.0.4
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.3
-          name: Narcic Kwrt v1.0.3 - fast in-menu update fix (ready to test)
+          tag_name: v1.0.4
+          name: Narcic Kwrt v1.0.4 - LAN routing fix (ready to test)
           body: |
-            In-menu update fix: download was fast but applying took very long and the footer stayed 1.0.0. Causes: sysupgrade ran with engines/routing still up and with -k package-restore, all of /etc/narcic was preserved (restoring the old version file over the new image), the footer version was hardcoded, and there was no progress/timeout/error status.
-            Fix: engines stopped before install, no -k, only config + Aether identity preserved, version stamps synced to 1.0.3 and checked in this workflow, staged status (downloading %/checking/installing/error) with elapsed time, download timeouts, size + SHA-256 verification against the GitHub release digest, single-flight lock.
-            Note: updating FROM v1.0.1/v1.0.2 still uses the old slow installer once; this fast installer applies to updates after v1.0.3 is installed.
-            Test: update from menu, watch staged status, router reboots, footer/version show 1.0.3, update check says latest, Aether connects and YouTube opens.
+            LAN routing fix: on Reza R2S Aether came up but LAN routing failed (exit=1) and YouTube did not open; the toast also appended the later-stage engine message due to a shell operator-precedence bug.
+            Fix: transparent routing switched from nft tproxy to sing-box REDIRECT (TCP) + DNS redirect (UDP/53 to sing-box direct inbound via Aether SOCKS), QUIC/IPv6 blocked, YouTube generate_204 verified through SOCKS before claiming connected, every routing stage logs its failure and the Persian error names the stage. sing-box config preflighted with sing-box 1.13.21 check in this workflow.
+            Test: update from menu to v1.0.4, connect Aether, ping shows a number, YouTube opens on the computer, exit IP differs from WAN, counters move, disconnect restores direct internet, update check says v1.0.4 is latest.
             Assembled with Kwrt ImageBuilder (prebuilt Kwrt) + Narcic overlay only; ready to test, not hardware-confirmed.
             Aether core rev: ${{ env.AETHER_REV }}
           files: out/*
