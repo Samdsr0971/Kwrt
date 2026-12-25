@@ -79,6 +79,7 @@ table inet narcic {
  }
  chain forward {
   type filter hook forward priority -10; policy accept;
+  iifname "br-lan" tcp flags syn tcp option maxseg size set 1240
   iifname "br-lan" udp dport 443 counter reject with icmp type port-unreachable
   meta nfproto ipv6 iifname "br-lan" oifname != "br-lan" counter reject with icmpv6 type admin-prohibited
  }
@@ -112,17 +113,35 @@ NFT
   # SOCKS outbound, so name resolution could fail while Aether itself
   # showed connected and YouTube never opened on LAN clients.
   # Probe the sing-box DNS port with a real A query for youtube.com.
-  dns_len=$(printf '\022\064\001\000\000\001\000\000\000\000\000\000\007youtube\003com\000\000\001\000\001' | nc -u -w 4 127.0.0.1 5353 2>/dev/null | wc -c)
-  if [ "${dns_len:-0}" -gt 12 ] 2>/dev/null; then
-    log_add INFO routing "DNS hijack probe OK (youtube.com answer $dns_len bytes via DoH/Aether)"
-  else
-    log_add WARN routing "DNS hijack probe gave no answer (len=${dns_len:-0}); check sing-box lines above"
-  fi
-  if ! curl -s --max-time 8 --socks5-hostname 127.0.0.1:1819 -o /dev/null https://www.youtube.com/generate_204; then
-    log_add ERROR routing "YouTube check through Aether SOCKS failed"
+  # v1.0.9 acceptance: real DNS answers through the tunnel for the
+  # YouTube domains, not only a SOCKS fetch. v1.0.8 probe gave no
+  # answer yet routing was declared OK and YouTube did not open.
+  dns_probe(){
+    _name=$1; _q=$2; _try=0; dns_len=0
+    while [ $_try -lt 3 ]; do
+      dns_len=$(printf "$_q" | nc -u -w 4 127.0.0.1 5353 2>/dev/null | wc -c)
+      [ "${dns_len:-0}" -gt 12 ] 2>/dev/null && break
+      _try=$((_try+1)); sleep 1
+    done
+    if [ "${dns_len:-0}" -gt 12 ] 2>/dev/null; then
+      log_add INFO routing "DNS probe OK $_name answer $dns_len bytes via tunnel"
+      return 0
+    fi
+    log_add ERROR routing "DNS probe FAILED $_name (len=${dns_len:-0}) - LAN DNS not resolving through tunnel"
+    return 1
+  }
+  dns_ok=1
+  dns_probe youtube.com '\022\064\001\000\000\001\000\000\000\000\000\000\007\171\157\165\164\165\142\145\003\143\157\155\000\000\001\000\001' || dns_ok=0
+  dns_probe www.youtube.com '\022\064\001\000\000\001\000\000\000\000\000\000\003\167\167\167\007\171\157\165\164\165\142\145\003\143\157\155\000\000\001\000\001' || dns_ok=0
+  dns_probe redirector.googlevideo.com '\022\064\001\000\000\001\000\000\000\000\000\000\012\162\145\144\151\162\145\143\164\157\162\013\147\157\157\147\154\145\166\151\144\145\157\003\143\157\155\000\000\001\000\001' || dns_ok=0
+  if [ $dns_ok != 1 ]; then
+    log_add ERROR routing "DNS acceptance failed; not declaring connected"
     return 1
   fi
-  log_add INFO routing "transparent LAN routing via Aether enabled (TCP redirect + SNI domain, DNS hijack DoH via tunnel, QUIC/IPv6 rejected for fast TCP fallback, YouTube reachable via SOCKS)"
+  yt_code=$(curl -s --max-time 10 --socks5-hostname 127.0.0.1:1819 -o /dev/null -w '%{http_code}' https://www.youtube.com/generate_204 2>/dev/null)
+  log_add INFO routing "YouTube HTTP fetch via tunnel: generate_204 code=${yt_code:-none}"
+  case "$yt_code" in 200|204|301|302) ;; *) log_add ERROR routing "YouTube HTTP fetch failed code=${yt_code:-none}"; return 1;; esac
+  log_add INFO routing "transparent LAN routing via Aether enabled (TCP redirect + SNI domain, DNS hijack DoH via tunnel, QUIC/IPv6 rejected for fast TCP fallback, DNS+YouTube HTTP verified via tunnel)"
 }
 routing_down(){
   # Log redirect counters so the Log proves whether LAN traffic hit us.
