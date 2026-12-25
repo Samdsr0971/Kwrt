@@ -79,6 +79,11 @@ jobs:
           print('UI_CONTRACT_OK update button only in Settings, v1.0.9 visible')
           PY
           grep -q 'hijack-dns' overlay/etc/narcic/singbox.json
+          grep -q '"type": "tcp"' overlay/etc/narcic/singbox.json
+          grep -q 'cloudflare-dns.com' overlay/etc/narcic/singbox.json
+          grep -q 'override_destination' overlay/etc/narcic/singbox.json
+          grep -q 'DNS probe OK' overlay/usr/sbin/narcic-ctl
+          grep -q 'maxseg size set 1240' overlay/usr/sbin/narcic-ctl
           ! grep -q '"inbound": \["dns-in"\], "outbound": "aether"' overlay/etc/narcic/singbox.json
           grep -q 'DNS hijack probe' overlay/usr/sbin/narcic-ctl
           grep -q -- '--gool' overlay/usr/sbin/narcic-ctl
@@ -200,7 +205,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v1.0.9
-          name: Narcic Kwrt v1.0.9 - GitHub log button 404 fix (short issue URL) (ready to test)
+          name: Narcic Kwrt v1.0.9 - YouTube DNS fix + GitHub log 404 fix (ready to test)
           body: |
             v1.0.8 log button opened GitHub 404: the whole sanitized log was packed into the Issue URL. Now the Issue URL carries only the last 80 sanitized lines, trimmed until the URL is under 1900 chars with truncation noted; the full sanitized log downloads synchronously inside the click so Chrome does not block it. No embedded token; direct send only with a token entered on the router. Preserved: Aether foreign exit (gool, exit-loc !IR), DNS hijack/DoH, log copy, eye password, dongle save/apply, Settings-only update with green bars, modem bypass. Test: update from Settings, green v1.0.9 badge, press Send log to GitHub - Issue page must open (no 404) and narcic-log-sanitized.txt must download; connect Aether, YouTube, modem page.
             Assembled with Kwrt ImageBuilder (prebuilt Kwrt) + Narcic overlay only; ready to test, not hardware-confirmed.
