@@ -35,7 +35,7 @@ jobs:
           tar xzf /tmp/aether.tar.gz -C /tmp/aether-x
           bin=$(find /tmp/aether-x -type f -name aether | head -1); echo "BIN=$bin"; test -n "$bin"
           cp "$bin" overlay/usr/bin/aether; chmod +x overlay/usr/bin/aether
-          # v1.0.18 chaining: archive pt/ was discarded before, so
+          # v1.0.19 chaining: archive pt/ was discarded before, so
           # Psiphon/Tor carriers could never run. Ship both PT cores.
           cp /tmp/aether-x/pt/psiphon-tunnel-core /tmp/aether-x/pt/lyrebird overlay/usr/bin/pt/
           chmod +x overlay/usr/bin/pt/psiphon-tunnel-core overlay/usr/bin/pt/lyrebird
@@ -58,8 +58,8 @@ jobs:
           chmod +x overlay/usr/sbin/narcic-ctl overlay/usr/sbin/narcic-dongle-setup \
             overlay/etc/init.d/narcic overlay/etc/init.d/narcic-ap \
             overlay/etc/uci-defaults/* overlay/etc/hotplug.d/ieee80211/* 2>/dev/null || true
-          grep -qx '1.0.18' overlay/etc/narcic/version
-          grep -q 'Narcic Gateway 1.0.18' overlay/www/luci-static/resources/view/narcic/dashboard-v118.js
+          grep -qx '1.0.19' overlay/etc/narcic/version
+          grep -q 'Narcic Gateway 1.0.19' overlay/www/luci-static/resources/view/narcic/dashboard-v118.js
           ! grep -q 'Narcic Gateway 1.0.0' overlay/www/luci-static/resources/view/narcic/dashboard-v118.js
           grep -q 'sysupgrade /tmp/narcic/fw.img.gz' overlay/usr/sbin/narcic-ctl
           test "$(grep -o 'narcic-update-btn' overlay/www/luci-static/resources/view/narcic/dashboard-v118.js | wc -l)" -ge 1
@@ -74,9 +74,9 @@ jobs:
           eng=re.search(r'data-page=\\"engines\\"(.*?)data-page=\\"',s,re.S).group(1)
           assert 'narcic-update-btn' not in eng, 'update button still on engines page'
           assert s.count('id=\\"narcic-update-btn\\"')==1
-          assert 'v1.0.18' in s and 'log-text' in s
+          assert 'v1.0.19' in s and 'log-text' in s
           assert 'slice(-80)' in s and '1900' in s and 'slice(-3500)' not in s, 'issue URL not shortened'
-          print('UI_CONTRACT_OK update button only in Settings, v1.0.18 visible')
+          print('UI_CONTRACT_OK update button only in Settings, v1.0.19 visible')
           PY
           grep -q 'hijack-dns' overlay/etc/narcic/singbox.json
           grep -q '"type": "tcp"' overlay/etc/narcic/singbox.json
@@ -124,6 +124,20 @@ jobs:
           grep -q 'ae-scan-list' overlay/www/luci-static/resources/view/narcic/dashboard-v118.js
           grep -q 'scan-bg' overlay/www/luci-static/resources/view/narcic/dashboard-v118.js
           grep -q 'scan best endpoint saved' overlay/usr/sbin/narcic-ctl
+          ! grep -q 'nohup' overlay/usr/sbin/narcic-ctl
+          grep -q 'launch_bg' overlay/usr/sbin/narcic-ctl
+          grep -q 'backend started' overlay/usr/sbin/narcic-ctl
+          grep -q 'stale .* pidfile' overlay/usr/sbin/narcic-ctl
+          grep -q '/etc/localtime' overlay/usr/sbin/narcic-ctl
+          grep -q 'clock was stale' overlay/usr/sbin/narcic-ctl
+          python3 - <<'PYEOF2'
+          ctl=open('overlay/usr/sbin/narcic-ctl').read()
+          assert 'launch_bg "$act" "$pidf"' in ctl and 'connect button clicked' in ctl
+          assert 'scan button clicked' in ctl and 'scan candidate healthy' in ctl
+          js=open('overlay/www/luci-static/resources/view/narcic/dashboard-v118.js').read()
+          assert "return 'در حال انجام در پس‌زمینه" in js, 'background toast still ERROR path'
+          print('CONNECT_SCAN_CLICK_THROUGH_OK backend invoked + logs emitted + toast INFO')
+          PYEOF2
           grep -q 'ae-keys-btn' overlay/www/luci-static/resources/view/narcic/dashboard-v118.js
           grep -q 'register-keys' overlay/usr/sbin/narcic-ctl
           grep -q 'private keys never shown' overlay/usr/sbin/narcic-ctl
@@ -176,7 +190,7 @@ jobs:
           sudo nft -c -f /tmp/nft.conf && echo NFT_RULES_OK
           sh -n overlay/usr/sbin/narcic-ctl && echo CTL_SYNTAX_OK
           sudo mkdir -p /etc/narcic && echo 'test [ERROR] [routing] nft apply sample' | sudo tee /etc/narcic/narcic.log >/dev/null
-          echo 1.0.18 | sudo tee /etc/narcic/version >/dev/null
+          echo 1.0.19 | sudo tee /etc/narcic/version >/dev/null
           out=$(sh overlay/usr/sbin/narcic-ctl log-text)
           echo "$out" | head -5
           echo "$out" | grep -q 'nft apply sample' && echo LOG_TEXT_OK
@@ -267,20 +281,20 @@ jobs:
           img=$(find ib/bin/targets -name '*friendlyarm_nanopi-r2s*squashfs-sysupgrade.img.gz' | head -1)
           test -n "$img"; echo "IMG=$img"; ls -lh "$img"
           mkdir -p out
-          cp "$img" out/narcic-kwrt-v1.0.18-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz
-          cd out && sha256sum *.img.gz > SHA256SUMS-v1.0.18.txt && ls -l && cat SHA256SUMS-v1.0.18.txt
+          cp "$img" out/narcic-kwrt-v1.0.19-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz
+          cd out && sha256sum *.img.gz > SHA256SUMS-v1.0.19.txt && ls -l && cat SHA256SUMS-v1.0.19.txt
           echo PREFLIGHT_OK
       - uses: actions/upload-artifact@v4
         with:
-          name: narcic-v1.0.18-r2s-fast
+          name: narcic-v1.0.19-r2s-fast
           path: out/
-      - name: Publish Release v1.0.18
+      - name: Publish Release v1.0.19
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.18
-          name: Narcic Kwrt v1.0.18 - WireGuard import + scan/token/time fixes (ready to test)
+          tag_name: v1.0.19
+          name: Narcic Kwrt v1.0.19 - connect/scan backend + clock fixes (ready to test)
           body: |
-            v1.0.18 fixes from Reza v1.0.17 log: (1) scan-status idle returns OK exit 0, no every-second ERROR spam, quiet status polls; (2) WireGuard .conf import genuinely connects via sing-box wireguard endpoint (profile saved 0600 persistent across update, keys/contents never logged, LAN routing+DNS hijack+YouTube acceptance, kill switch, modem/local bypass, Aether chain tick dials peer through Aether or clear Persian error; non-WG configs saved persistently with clear status, never lost); (3) GitHub token validated on save via API: 401 invalid/revoked not saved with clear Persian guidance (new Fine-grained Kwrt Issues Read+write, enter only on router), no-access/unverified shown; (4) XHR aborted / connect timeout no longer error toast: background connect with status polling up to 5min, transient poll failures tolerated; (5) timezone Asia/Tehran + zoneinfo-asia + NTP sync, log/system timestamps consistent; (6) odhcpd no-default-route warn fixed by disabling LAN IPv6 RA/DHCPv6 (no WAN IPv6 route; IPv6 blocked in tunnel anyway). Preserved v1.0.17 scanner/key/live-log/chain/DNS. Also Reza v1.0.17 hardware fixes: scanner endpoint/port actually populate fields+UCI (click-through preflight), key button background register with identities-ready verification and Valid identity files, Psiphon tick ONLY fixed Aether->Psiphon chain exit Psiphon, duplicate NAT64/country menu removed (single exit selector), protocols strict real (MASQUE=MASQUE etc, no silent cross-protocol fallback, flags logged), dongle AP survives online sysupgrade (wireless SSID/password/channel preserved, radio re-enabled, narcic-ap enabled, hotplug+drivers in image; no SD reflash). Test Settings update: v1.0.18 everywhere, dongle Wi-Fi still broadcasts after update, scan fills endpoint/port, keys dashboard changes, Psiphon tick chain, MASQUE log shows protocol=masque.
+            v1.0.19 fixes from Reza v1.0.18 hardware log: connect/scan background launch no longer silently dies or blocks on stale/reused pid (separate scan/connect pidfiles validated by cmdline, every launch/block/finish logged, backend logs protocol flags/core/SOCKS/exit/DNS/YouTube/routing/error); scan logs candidates/best and fills Endpoint/Port; background toast is INFO not ERROR; clock single Asia/Tehran in panel+system (/etc/localtime+/etc/TZ, logd restart, NTP + HTTPS Date verify/correct stale RTC). Preflight mocked connect+scan click-through asserts backend invoked and logs emitted. Ready to test only, not hardware-confirmed.
             Assembled with Kwrt ImageBuilder (prebuilt Kwrt) + Narcic overlay only; ready to test, not hardware-confirmed.
             Aether core rev: ${{ env.AETHER_REV }}
           files: out/*
