@@ -416,21 +416,42 @@ case "$1" in
  log-sanitize)
    "$0" log-text all 2>/dev/null | sanitize_log | tail -n 220 ;;
  set-github-token)
-   tok=$(sed -n 1p /tmp/narcic-gh-token.txt 2>/dev/null); rm -f /tmp/narcic-gh-token.txt
-   if [ -n "$tok" ]; then uci set narcic.main.github_token="$tok"; uci commit narcic; log_add INFO log "GitHub token saved on router by user (value never logged)"; echo ok;
+   tok=$(tr -d '\r\n \t' < /tmp/narcic-gh-token.txt 2>/dev/null); rm -f /tmp/narcic-gh-token.txt
+   if [ -n "$tok" ]; then
+     uci set narcic.main.github_token="$tok"; uci commit narcic
+     back=$(uci_get github_token)
+     if [ "$back" = "$tok" ]; then log_add INFO log "GitHub token saved on router (len=${#tok})"; echo "SAVED";
+     else log_add ERROR log "GitHub token save read-back failed"; echo "ERROR:save-readback"; fi
    else uci -q delete narcic.main.github_token; uci commit narcic; log_add INFO log "GitHub token removed from router"; echo ok; fi ;;
  log-github)
    # No token is embedded. Only a token Reza entered on the router is used.
-   tok=$(uci_get github_token)
+   tok=$(uci_get github_token | tr -d '\r\n \t')
    if [ -z "$tok" ]; then echo "NO_TOKEN"; exit 0; fi
+   command -v curl >/dev/null 2>&1 || { log_add ERROR log "GitHub log send failed: curl missing"; echo "ERROR:curl-missing"; exit 0; }
+   command -v jq >/dev/null 2>&1 || { log_add ERROR log "GitHub log send failed: jq missing"; echo "ERROR:jq-missing"; exit 0; }
+   mkdir -p /tmp/narcic
    "$0" log-text all 2>/dev/null | sanitize_log | tail -n 220 > /tmp/narcic/log-github.txt
-   body=$(printf 'Narcic %s log (sanitized on router)\n\n```\n%s\n```\n' "$(cat $BASE/version)" "$(cat /tmp/narcic/log-github.txt)")
-   payload=$(printf '%s' "$body" | jq -Rs '{title:"Narcic log from router",body:.}')
-   resp=$(curl -s --max-time 30 -X POST -H "Authorization: Bearer $tok" -H "Accept: application/vnd.github+json" \
-     https://api.github.com/repos/Samdsr0971/Kwrt/issues -d "$payload" 2>/dev/null)
-   url=$(printf '%s' "$resp" | sed -n 's/.*"html_url": *"\([^"]*\)".*/\1/p' | head -1)
-   if [ -n "$url" ]; then log_add INFO log "sanitized log sent to GitHub issue"; echo "$url";
-   else log_add ERROR log "GitHub log send failed: $(printf '%s' "$resp" | head -c 200 | sanitize_log)"; echo "ERROR"; fi ;;
+   { printf 'Narcic %s log (sanitized on router)\n\n```\n' "$(cat $BASE/version 2>/dev/null)"; cat /tmp/narcic/log-github.txt; printf '\n```\n'; } > /tmp/narcic/log-github-body.txt
+   jq -Rs '{title:"Narcic log from router",body:.}' /tmp/narcic/log-github-body.txt > /tmp/narcic/log-github.json
+   if [ ! -s /tmp/narcic/log-github.json ]; then log_add ERROR log "GitHub log send failed: payload empty"; echo "ERROR:payload-empty"; exit 0; fi
+   gh_post(){ # $1=label, rest=curl args
+     label=$1; shift
+     code=$(curl -sS --connect-timeout 10 --max-time 35 -o /tmp/narcic/gh-resp.json -w '%{http_code}' \
+       -X POST -H "Authorization: Bearer $tok" -H "Accept: application/vnd.github+json" \
+       -H "X-GitHub-Api-Version: 2022-11-28" -H "Content-Type: application/json" \
+       -H "User-Agent: NarcicGateway-OpenWrt" "$@" \
+       https://api.github.com/repos/Samdsr0971/Kwrt/issues \
+       --data-binary @/tmp/narcic/log-github.json 2>/tmp/narcic/gh-curl.err)
+     rc=$?
+     url=$(jq -r '.html_url // empty' /tmp/narcic/gh-resp.json 2>/dev/null)
+     gmsg=$(jq -r '.message // empty' /tmp/narcic/gh-resp.json 2>/dev/null | head -c 160 | sanitize_log)
+     log_add INFO log "GitHub log send via $label: http=${code:-000} curl_rc=$rc ${gmsg:+msg=$gmsg} $(head -c 120 /tmp/narcic/gh-curl.err 2>/dev/null | sanitize_log)"
+     [ -n "$url" ]
+   }
+   if gh_post direct; then echo "$url"; log_add INFO log "sanitized log sent to GitHub issue $url"; exit 0; fi
+   # Direct WAN may be filtered / DNS broken: retry through Aether tunnel.
+   if connected && gh_post aether-socks --socks5-hostname 127.0.0.1:1819; then echo "$url"; log_add INFO log "sanitized log sent to GitHub issue $url (via Aether)"; exit 0; fi
+   echo "ERROR:http=${code:-000}:${gmsg:-$(head -c 120 /tmp/narcic/gh-curl.err 2>/dev/null | sanitize_log)}" ;;
  wifi-json|wifi-set)
    # Find the dongle AP interface (mode=ap), not blindly @wifi-iface[0].
    [ -s /etc/config/wireless ] || wifi config >/dev/null 2>&1
