@@ -55,7 +55,10 @@ routing_up(){
   ROUTE_STAGE=nft-check
   # v1.0.6: explicit tcp/udp matches (meta l4proto + redirect was rejected
   # at nft-apply on Reza's R2S), priority -110 so this NAT decision runs
-  # before fw4 dstnat (-100), and the exact nft error is kept in
+  # before fw4 dstnat (-100); private/modem destinations bypass the
+  # tunnel and are masqueraded in postrouting so the modem page (e.g.
+  # 192.168.1.1) stays reachable while VPN is on, like TFI60/X28.
+  # The exact nft error is kept in
   # /tmp/narcic/nft-error.txt and shown to the user, not only in the log.
   cat >/tmp/narcic/nft.conf <<'NFT'
 table inet narcic {
@@ -70,6 +73,10 @@ table inet narcic {
   type filter hook forward priority -10; policy accept;
   iifname "br-lan" udp dport 443 drop
   meta nfproto ipv6 iifname "br-lan" oifname != "br-lan" drop
+ }
+ chain postrouting {
+  type nat hook postrouting priority 110; policy accept;
+  ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } oifname != "br-lan" masquerade
  }
 }
 NFT
