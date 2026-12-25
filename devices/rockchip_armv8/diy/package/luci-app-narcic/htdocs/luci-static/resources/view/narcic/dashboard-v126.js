@@ -117,7 +117,7 @@ function ctl(args) {
 	return fs.exec('/usr/sbin/narcic-ctl', args).then(function(res) {
 		var out = (res.stdout || '').trim(), err = (res.stderr || '').trim();
 		if (res.code && res.code !== 0) {
-			/* v1.0.25: idle status polls must not spam the log */
+			/* v1.0.26: idle status polls must not spam the log */
 			if (['scan-status','status-json','log-text','update-status','identity-status','killswitch-status','bridge-up','bridge-down','bridge-qr','bridge-status'].indexOf(args[0]) < 0)
 				logPanel('ERROR', 'panel-ctl', args[0] + ' exit=' + res.code);
 			throw new Error((out || err || T.failed) + ' (exit=' + res.code + ')');
@@ -450,13 +450,13 @@ function bindUpload(root, btn, targetId, after) {
 }
 
 /* ============================ Init (modules) ============================ */
-var NRC_JS_VERSION = '1.0.25';
+var NRC_JS_VERSION = '1.0.26';
 function initPanel(root) {
 	var $ = function(s) { return root.querySelector(s); };
 	var $$ = function(s) { return Array.prototype.slice.call(root.querySelectorAll(s)); };
 	logPanel('INFO', 'panel-load', 'پنل Narcic باز شد');
 
-	/* v1.0.25 Aether page like NarcicGateway 4.3.9 (Valid source):
+	/* v1.0.26 Aether page like NarcicGateway 4.3.9 (Valid source):
 	   Servers -> Add Aether manually opens AetherSheet: remark, protocol
 	   picker, transport, MASQUE SNI, fragment/ECH toggles, scan mode,
 	   obfuscation, opener, fingerprint, Psiphon/Tor carrier pickers,
@@ -1031,7 +1031,7 @@ function initPanel(root) {
 	});
 
 
-	/* v1.0.25 Kwrt-style sectioned log + Muse Bridge */
+	/* v1.0.26 Kwrt-style sectioned log + Muse Bridge */
 	(function(){
 		var pre=$('#nrc-log'); if(!pre||$('#nrc-log-ui'))return;
 		var ui=document.createElement('div'); ui.id='nrc-log-ui';
@@ -1735,7 +1735,7 @@ function initPanel(root) {
 					.replace(/\b10\.\d+\.\d+\.\d+\b/g, '[private-ip]')
 					.replace(/\b192\.168\.\d+\.\d+\b/g, '[private-ip]')
 					.replace(/\b172\.(1[6-9]|2\d|3[01])\.\d+\.\d+\b/g, '[private-ip]'); };
-				/* v1.0.25: NO file download from this http LAN page - Chrome
+				/* v1.0.26: NO file download from this http LAN page - Chrome
 				   blocks blob downloads from insecure pages ("Insecure
 				   download blocked", Reza hardware photo). Only open the
 				   short GitHub Issue URL (<1900 chars, last 80 lines,
@@ -1861,7 +1861,7 @@ return view.extend({
 			'data-theme': 'dark' });
 		root.innerHTML = MARKUP;
 		var link = E('link', { 'rel': 'stylesheet', 'type': 'text/css',
-			'href': L.resource('narcic/narcic-v125.css') + '?v=1.0.25' });
+			'href': L.resource('narcic/narcic-v126.css') + '?v=1.0.26' });
 		var wrap = E('div', {}, [link, root]);
 		setTimeout(function() { initPanel(root); }, 0);
 		return wrap;

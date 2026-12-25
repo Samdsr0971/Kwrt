@@ -470,7 +470,7 @@ connect_flow(){
   else log_add INFO identity "connect flow: keys already present ok_files=$nok"; fi
   progress 25 "در حال اتصال؛ اسکن Endpoint و Port"
   if scan_aether && [ -s /tmp/narcic/exit_ip ] && port_open; then progress 100 "متصل شد"; return 0; fi
-  # v1.0.25 truthfulness: scan finding an endpoint is NOT connected.
+  # v1.0.26 truthfulness: scan finding an endpoint is NOT connected.
   if [ -s "$BASE/scan-endpoints.txt" ]; then
     log_add WARN scan "connect flow: endpoint found but tunnel not verified; connecting with saved endpoint (no false connected)"
   else
@@ -701,7 +701,7 @@ update_check(){
   # JSON can belong to SHA256SUMS and made updates abort/mismatch).
   printf '%s' "$api" >/tmp/narcic/update-api.json
   tag=$(jq -r '.tag_name // empty' /tmp/narcic/update-api.json 2>/dev/null)
-  # v1.0.25: NO jq regex test() here - on Reza's v1.0.23 router the
+  # v1.0.26: NO jq regex test() here - on Reza's v1.0.23 router the
   # asset select returned empty (tag parsed, url empty) and update
   # aborted with asset/tag mismatch. contains/endswith need no
   # regex engine; grep fallback if jq itself fails.
