@@ -1,0 +1,20 @@
+#!/bin/sh
+# v1.0.18 first boot: timezone Asia/Tehran + NTP, odhcpd RA off (no WAN
+# IPv6 default route), preserve profiles, clear LuCI caches.
+uci set system.@system[0].zonename='Asia/Tehran'
+uci set system.@system[0].timezone='<+0330>-3:30'
+uci set system.ntp.enabled='1'; uci set system.ntp.enable_server='0'
+uci commit system
+uci set dhcp.lan.ra='disabled'; uci set dhcp.lan.dhcpv6='disabled'; uci commit dhcp
+/etc/init.d/sysntpd restart 2>/dev/null
+/etc/init.d/odhcpd restart 2>/dev/null
+rm -rf /tmp/luci-* /var/run/luci-* 2>/dev/null
+sed -i '\#^/etc/narcic/$#d' /etc/sysupgrade.conf 2>/dev/null
+mkdir -p /etc/narcic/profiles; chmod 700 /etc/narcic/profiles
+for p in /etc/config/narcic /etc/narcic/aether-keys/ /etc/narcic/profiles/ /etc/config/wireless; do
+  grep -qx "$p" /etc/sysupgrade.conf 2>/dev/null || echo "$p" >>/etc/sysupgrade.conf
+done
+printf '%s [INFO] [update] Narcic 1.0.18 first boot, timezone Asia/Tehran, NTP on, LuCI cache cleared\n' "$(TZ='Asia/Tehran' date '+%Y-%m-%d %H:%M:%S')" >>/etc/narcic/narcic.log
+/etc/init.d/rpcd restart 2>/dev/null
+for d in /sys/bus/usb/devices/*; do echo -1 >"$d/power/autosuspend" 2>/dev/null; echo on >"$d/power/control" 2>/dev/null; done
+exit 0
