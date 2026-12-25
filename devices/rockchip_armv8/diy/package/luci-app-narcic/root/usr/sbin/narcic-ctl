@@ -170,6 +170,7 @@ killswitch_off(){ if nft list table inet narcic_ks >/dev/null 2>&1; then nft del
 killswitch_armed(){ nft list table inet narcic_ks >/dev/null 2>&1 && echo 1 || echo 0; }
 
 conn_status(){ mkdir -p /tmp/narcic; printf '%s' "$1" >/tmp/narcic/connect-status; }
+progress(){ conn_status "connecting:$1:$2"; log_add INFO progress "connect progress $1% stage=$2"; }
 ensure_time(){
   # v1.0.19: system logger stayed Shanghai (+8) while panel log was
   # Tehran, and RTC was stale Dec23 until NTP jumped to Dec26.
@@ -193,6 +194,19 @@ ensure_time(){
         else log_add INFO time "NTP/clock verified against HTTPS Date, Tehran time $(TZ='<+0330>-3:30' date '+%Y-%m-%d %H:%M:%S')"; fi
       else log_add WARN time "NTP kicked, HTTPS clock verify unavailable; Tehran time $(TZ='<+0330>-3:30' date '+%Y-%m-%d %H:%M:%S')"; fi
     ) >/dev/null 2>&1 &
+  fi
+  # sysfixtime/RTC: CST (+8) persisted in saved timestamp; after Tehran
+  # TZ is set, refresh sysfixtime file + RTC so next boot is Tehran.
+  if [ ! -f /tmp/narcic/sysfix-applied ]; then
+    touch /tmp/narcic/sysfix-applied
+    touch /etc/narcic/version 2>/dev/null; /etc/init.d/sysfixtime restart >/dev/null 2>&1
+    hwclock -w >/dev/null 2>&1 || true
+    log_add INFO time "sysfixtime/RTC refreshed under Asia/Tehran, zone now $(date '+%Z %z') (was CST)"
+    # rtl8xxxu beacon spam: longer beacon interval, AP stays up.
+    for sec in $(uci -q show wireless 2>/dev/null | sed -n "s/^wireless\.\([^.=]*\)=wifi-iface$/\1/p"); do
+      uci set "wireless.$sec.beacon_int=200"; uci set "wireless.$sec.dtim_period=2"
+    done; uci commit wireless 2>/dev/null
+    log_add INFO wifi "dongle beacon_int=200 dtim=2 (rtl8xxxu beacon spam reduction, AP unchanged)"
   fi
   if [ "$(uci -q get dhcp.lan.ra)" != "disabled" ]; then
     uci set dhcp.lan.ra='disabled'; uci set dhcp.lan.dhcpv6='disabled'; uci commit dhcp
@@ -312,6 +326,7 @@ start_aether(){
       set -- "$@" --psiphon-mode auto --psiphon-bin /usr/bin/pt/psiphon-tunnel-core --psiphon-dir "$BASE/psiphon"
       [ "$psi_region" != auto ] && set -- "$@" --psiphon-region "$psi_region"
     fi
+    progress 50 "در حال اتصال؛ هسته Aether شروع شد"
     log_add INFO chain "launch mode=$lbl own_bind=$_own tor=$tor_mode tor_bind=${_torbind:-none} psiphon=$psi_mode psiphon_bind=${_psibind:-none} listener=1819"
     mkdir -p "$BASE/tor" "$BASE/psiphon"
     AETHER_TOR_COUNTRY=$([ "$tor_region" = auto ] && echo "" || echo "$tor_region") /usr/bin/aether --bind "127.0.0.1:$_own" "$@" \
@@ -324,6 +339,7 @@ start_aether(){
     exloc=$(printf '%s' "$trace" | sed -n 's/^loc=//p' | head -1)
     [ -n "$ex" ] || ex=$(exit_ip)
     wan=$(wan_ip)
+    progress 70 "در حال اتصال؛ خروج بررسی شد"
     log_add INFO aether "mode=$lbl exit_ip=$ex exit_loc=${exloc:-unknown} wan=$wan chain_psiphon=$psi_mode/$psi_region chain_tor=$tor_mode/$tor_region real_exit_loc=${exloc:-unknown}"
     if [ -z "$ex" ] || [ "$ex" = "$wan" ]; then
       log_add WARN aether "mode=$lbl tunnel not verified (exit=$ex wan=$wan)"; return 1
@@ -365,6 +381,7 @@ start_aether(){
   [ $ok = 1 ] || log_add ERROR aether "selected protocol $proto failed (transport=$transport exit_loc=$exit_loc); NOT falling back to another protocol - change protocol/exit or see log"
   if [ $ok = 1 ]; then
     ex=$(cat /tmp/narcic/exit_ip); exloc=$(cat /tmp/narcic/exit_loc 2>/dev/null)
+    progress 85 "در حال اتصال؛ مسیریابی LAN و DNS"
     if ! routing_up; then
       routing_down; [ "$(uci_get kill_switch)" = 1 ] && log_add WARN killswitch "kill switch stays armed/blocked after routing failure" || killswitch_off; rm -f /tmp/narcic/exit_ip /tmp/narcic/exit_loc /tmp/narcic/since
       uci set narcic.main.enabled=0; uci commit narcic
@@ -378,7 +395,7 @@ start_aether(){
     [ -n "$t" ] && awk -v t="$t" 'BEGIN{printf "%d", t*1000}' >/tmp/narcic/ping_ms
     killswitch_off
     uci set narcic.main.enabled=1; uci commit narcic
-    conn_status "ok:Aether متصل شد (خروج ${exloc:-?})"
+    conn_status "ok:100:Aether متصل شد (خروج ${exloc:-?})"
     log_add INFO aether "connected, exit IP verified loc=${exloc:-unknown}"
     echo "$(msg "Aether connected (exit ${exloc:-?})" "Aether متصل شد (خروج ${exloc:-?})")"
   else
@@ -389,6 +406,22 @@ start_aether(){
   fi
 }
 stop_all(){ conn_status 'idle:'; routing_down; [ "$(uci_get kill_switch)" = 1 ] && { killswitch_on; log_add WARN killswitch "kill switch armed/blocked after disconnect (toggle off to release)"; } || killswitch_off; killall aether psiphon-tunnel-core lyrebird 2>/dev/null; rm -f /tmp/narcic/exit_ip /tmp/narcic/exit_loc /tmp/narcic/since /tmp/narcic/ping_ms /tmp/narcic/wg-active; uci set narcic.main.enabled=0; uci commit narcic; log_add INFO narcic "stopped"; echo "$(msg 'Disconnected' 'قطع شد')"; }
+
+connect_flow(){
+  # Reza approved Hermione suggestion: Connect = keys + scan + connect
+  # together, button shows real stage progress %.
+  progress 5 "در حال اتصال؛ گرفتن/بررسی کلیدها"
+  nok=$(identity_lines 2>/dev/null | grep -c '|ok|')
+  if [ "${nok:-0}" -lt 3 ]; then
+    log_add INFO identity "connect flow: registering keys first (ok_files=$nok)"
+    register_keys || log_add WARN identity "connect flow: key register failed, core will enroll on start"
+  else log_add INFO identity "connect flow: keys already present ok_files=$nok"; fi
+  progress 25 "در حال اتصال؛ اسکن Endpoint و Port"
+  if scan_aether; then progress 100 "متصل شد"; return 0; fi
+  log_add WARN scan "connect flow: scan found no endpoint, connecting with saved endpoint"
+  progress 40 "در حال اتصال؛ اتصال با Endpoint ذخیره‌شده"
+  start_aether
+}
 
 scan_status(){ mkdir -p /tmp/narcic; printf '%s' "$1" >/tmp/narcic/scan-status; }
 scan_aether(){
@@ -668,13 +701,13 @@ case "$1" in
    if [ "$1" = scan-bg ]; then scan_status 'scanning:در حال اسکن Endpointها…'; log_add INFO scan "scan button clicked (background)"; else conn_status 'connecting:در حال اتصال به Aether…'; log_add INFO backend "connect button clicked proto=$(uci_get aether_protocol) (background)"; fi
    launch_bg "$act" "$pidf" || true
    if [ "$1" = scan-bg ]; then echo 'در حال اسکن…'; else echo 'در حال اتصال…'; fi ;;
- start|engine-connect) if [ -z "$2" ] || [ "$2" = aether ]; then start_aether; else echo "$(msg 'This engine comes in a later stage; Stage 1 is Aether only' 'این موتور در مرحله بعد می‌آید؛ مرحله ۱ فقط Aether است')"; log_add WARN engine "engine $2 requested before its stage"; exit 1; fi ;;
+ start|engine-connect) if [ -z "$2" ] || [ "$2" = aether ]; then connect_flow; else echo "$(msg 'This engine comes in a later stage; Stage 1 is Aether only' 'این موتور در مرحله بعد می‌آید؛ مرحله ۱ فقط Aether است')"; log_add WARN engine "engine $2 requested before its stage"; exit 1; fi ;;
  stop) stop_all ;;
  restart) stop_all >/dev/null; start_aether ;;
  scan) scan_aether ;;
  scan-status) st=$(cat /tmp/narcic/scan-status 2>/dev/null); [ -n "$st" ] || st='idle:'; printf '%s\n' "$st"; cat "$BASE/scan-endpoints.txt" 2>/dev/null; exit 0 ;;
  identity-status) identity_lines ;;
- register-keys) echo registering >/tmp/narcic/identity-status; launch_bg register-keys-run /tmp/narcic/register.pid || true echo 'در حال گرفتن کلیدها در پس‌زمینه…' ;;
+ register-keys) echo registering >/tmp/narcic/identity-status; launch_bg register-keys-run /tmp/narcic/register.pid || true; echo 'در حال گرفتن کلیدها در پس‌زمینه…' ;;
  register-keys-run) register_keys ;;
  killswitch-toggle)
    if [ "$(uci_get kill_switch)" = 1 ]; then uci set narcic.main.kill_switch=0; uci commit narcic; killswitch_off; log_add INFO killswitch "kill switch toggle OFF by user; released"; echo "Kill Switch خاموش شد؛ اینترنت مستقیم آزاد است";
@@ -686,9 +719,9 @@ case "$1" in
    temp=$(cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null); [ -n "$temp" ] && temp=$((temp/1000)) || temp=0
    tx=$(awk '/br-lan/{print $2}' /proc/net/dev); rx=$(awk '/br-lan/{print $10}' /proc/net/dev)
    ping=$(cat /tmp/narcic/ping_ms 2>/dev/null || echo 0)
-   cs=$(cat /tmp/narcic/connect-status 2>/dev/null); cstate=${cs%%:*}; cmsg=${cs#*:}; [ "$cstate" = "$cs" ] && cmsg=""; cmsg=$(printf '%s' "$cmsg" | tr -d '"\\')
-   printf '{"enabled":%s,"connect_state":"%s","connect_msg":"%s","engine":"%s","profile":"%s","wan_ip":"%s","exit_ip":"%s","exit_loc":"%s","uptime_s":%s,"rx_mb":%s,"tx_mb":%s,"temp_c":%s,"version":"%s","language":"%s","engines":{"aether":%s},"profiles":[{"id":"aether","name":"aether","engine":"aether","ping":%s}],"settings":{"kill_switch":%s,"lan_bypass":%s,"aether_default":%s}}\n' \
-     "$en" "${cstate:-idle}" "$cmsg" "$eng" "$prof" "$wan" "$ex" "$exloc" "$up" "$((${rx:-0}/1048576))" "$((${tx:-0}/1048576))" "$temp" "$(cat $BASE/version)" "$LANG_SEL" "$en" "${ping:-0}" "$(uci_get kill_switch)" "$(uci_get lan_bypass)" "$(uci_get aether_default)" ;;
+   cs=$(cat /tmp/narcic/connect-status 2>/dev/null); cstate=${cs%%:*}; crest=${cs#*:}; cpct=0; case "$crest" in [0-9]*:*) cpct=${crest%%:*}; cmsg=${crest#*:};; *) cmsg=$crest;; esac; [ "$cstate" = "$cs" ] && cmsg=""; [ "$cstate" = ok ] && cpct=100; cmsg=$(printf '%s' "$cmsg" | tr -d '"\\')
+   printf '{"enabled":%s,"connect_state":"%s","connect_msg":"%s","connect_pct":%s,"engine":"%s","profile":"%s","wan_ip":"%s","exit_ip":"%s","exit_loc":"%s","uptime_s":%s,"rx_mb":%s,"tx_mb":%s,"temp_c":%s,"version":"%s","language":"%s","engines":{"aether":%s},"profiles":[{"id":"aether","name":"aether","engine":"aether","ping":%s}],"settings":{"kill_switch":%s,"lan_bypass":%s,"aether_default":%s}}\n' \
+     "$en" "${cstate:-idle}" "$cmsg" "${cpct:-0}" "$eng" "$prof" "$wan" "$ex" "$exloc" "$up" "$((${rx:-0}/1048576))" "$((${tx:-0}/1048576))" "$temp" "$(cat $BASE/version)" "$LANG_SEL" "$en" "${ping:-0}" "$(uci_get kill_switch)" "$(uci_get lan_bypass)" "$(uci_get aether_default)" ;;
  log-add) shift; lvl=$1; src=$2; shift 2; log_add "$lvl" "$src" "$*" ;;
  log-text|log-json)
    # v1.0.6 log fix: plain text first (no JSON to break), capped at 220
