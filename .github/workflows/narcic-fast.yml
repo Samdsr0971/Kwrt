@@ -58,13 +58,20 @@ jobs:
           chmod +x overlay/usr/sbin/narcic-ctl overlay/usr/sbin/narcic-dongle-setup \
             overlay/etc/init.d/narcic overlay/etc/init.d/narcic-ap \
             overlay/etc/uci-defaults/* overlay/etc/hotplug.d/ieee80211/* 2>/dev/null || true
-          grep -qx '1.0.1' overlay/etc/narcic/version
+          grep -qx '1.0.2' overlay/etc/narcic/version
           test -x overlay/usr/bin/aether
           test -f overlay/usr/share/luci/menu.d/luci-app-narcic.json
           test -f overlay/www/luci-static/resources/view/narcic/dashboard.js
           test -f overlay/etc/uci-defaults/99-narcic-webui
           find overlay -type f | sort
 
+      - name: Preflight sing-box config (1.13 schema)
+        run: |
+          set -e
+          curl -fsSL -o /tmp/sb.tar.gz https://github.com/SagerNet/sing-box/releases/download/v1.13.21/sing-box-1.13.21-linux-amd64.tar.gz
+          tar xzf /tmp/sb.tar.gz -C /tmp
+          /tmp/sing-box-1.13.21-linux-amd64/sing-box check -c overlay/etc/narcic/singbox.json
+          echo SINGBOX_CONFIG_OK
       - name: Fetch uhttpd and sing-box (Kwrt feeds lack them)
         run: |
           set -e
@@ -131,23 +138,24 @@ jobs:
           img=$(find ib/bin/targets -name '*friendlyarm_nanopi-r2s*squashfs-sysupgrade.img.gz' | head -1)
           test -n "$img"; echo "IMG=$img"; ls -lh "$img"
           mkdir -p out
-          cp "$img" out/narcic-kwrt-v1.0.1-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz
-          cd out && sha256sum *.img.gz > SHA256SUMS-v1.0.1.txt && ls -l && cat SHA256SUMS-v1.0.1.txt
+          cp "$img" out/narcic-kwrt-v1.0.2-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz
+          cd out && sha256sum *.img.gz > SHA256SUMS-v1.0.2.txt && ls -l && cat SHA256SUMS-v1.0.2.txt
           echo PREFLIGHT_OK
       - uses: actions/upload-artifact@v4
         with:
-          name: narcic-v1.0.1-r2s-fast
+          name: narcic-v1.0.2-r2s-fast
           path: out/
-      - name: Publish Release v1.0.1
+      - name: Publish Release v1.0.2
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.1
-          name: Narcic Kwrt v1.0.1 - menu fix (ready to test)
+          tag_name: v1.0.2
+          name: Narcic Kwrt v1.0.2 - LAN routing fix (ready to test)
           body: |
-            Menu fix: LuCI served by uhttpd (v1.0.0 refused connection at 10.0.0.1 while dongle internet worked).
+            LAN routing fix: v1.0.1 showed Aether connected with a real exit IP, but client traffic (e.g. YouTube) did not answer. Cause: the sing-box config used legacy DNS/sniff/dns-outbound fields removed in sing-box 1.13, so `sing-box check` failed, transparent routing never came up and the kill switch kept LAN blocked.
+            Fix: sing-box 1.13 config shipped and checked in this workflow, tproxy on 0.0.0.0:12345, client DNS hijacked into the tunnel (DoH via Aether), QUIC and IPv6 blocked while connected so YouTube uses TCP through Aether, connected state only after routing is verified, full rollback to direct LAN on failure.
+            Update from inside the menu (v1.0.1 menu works); no SD reflash needed.
+            Test: connect Aether, open YouTube on the LAN client, check exit IP differs from WAN, counters move, ping shows, disconnect restores direct internet, update check says v1.0.2 is latest.
             Assembled with Kwrt ImageBuilder (prebuilt Kwrt) + Narcic overlay only; ready to test, not hardware-confirmed.
             Services -> Narcic Gateway. English default, Persian selectable. Log page covers OpenWrt + Narcic errors.
-            One manual flash from v1.0.0 is needed because its menu could not open; after that, online update from inside the menu.
             Aether core rev: ${{ env.AETHER_REV }}
-            Test: 10.0.0.1 opens, Services -> Narcic Gateway, connect Aether, real exit IP differs from WAN, LAN client online without proxy, kill switch, update check says v1.0.1 is latest.
           files: out/*
