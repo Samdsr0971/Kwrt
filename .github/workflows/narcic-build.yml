@@ -62,8 +62,8 @@ jobs:
           test -f package/luci-app-narcic/Makefile
           chmod +x package/luci-app-narcic/root/usr/sbin/narcic-ctl package/luci-app-narcic/root/etc/init.d/narcic
           # Force ONLY NanoPi R2S (common config enables multi/all profiles)
-          printf '%s\n' 'CONFIG_TARGET_rockchip=y' 'CONFIG_TARGET_rockchip_armv8=y' 'CONFIG_TARGET_rockchip_armv8_DEVICE_friendlyarm_nanopi-r2s=y' '# CONFIG_TARGET_MULTI_PROFILE is not set' '# CONFIG_TARGET_ALL_PROFILES is not set' >> .config
-          sed -i 's/^CONFIG_TARGET_mediatek=.*/CONFIG_TARGET_mediatek=n/' .config || true
+          grep -vE '^#? ?CONFIG_TARGET_(mediatek|rockchip|MULTI_PROFILE|ALL_PROFILES|DEVICE_)' .config > .config.tmp && mv .config.tmp .config
+          printf '%s\n' 'CONFIG_TARGET_rockchip=y' 'CONFIG_TARGET_rockchip_armv8=y' 'CONFIG_TARGET_DEVICE_rockchip_armv8_DEVICE_friendlyarm_nanopi-r2s=y' '# CONFIG_TARGET_MULTI_PROFILE is not set' '# CONFIG_TARGET_ALL_PROFILES is not set' >> .config
           make defconfig
           grep -E 'CONFIG_TARGET_(rockchip|mediatek|.*nanopi-r2s)' .config | head -20
           grep -E 'CONFIG_PACKAGE_(luci-app-narcic|sing-box|curl|luci-theme-vantage|luci-app-store|kmod-ath9k-htc)=' .config || true
