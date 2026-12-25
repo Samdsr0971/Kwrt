@@ -36,7 +36,9 @@
    "type": "redirect",
    "tag": "in",
    "listen": "0.0.0.0",
-   "listen_port": 12345
+   "listen_port": 12345,
+   "sniff": true,
+   "sniff_override_destination": true
   },
   {
    "type": "direct",
@@ -71,8 +73,7 @@
     "action": "hijack-dns"
    },
    {
-    "action": "sniff",
-    "override_destination": true
+    "action": "sniff"
    },
    {
     "protocol": "dns",
