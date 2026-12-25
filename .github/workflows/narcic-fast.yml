@@ -239,7 +239,7 @@ jobs:
           grep -q 'طول کلید' overlay/www/luci-static/resources/view/narcic/dashboard-v124.js
           printf 'tskey-auth-FAKEID123CNTRL-FAKESECRETFAKESECRETFAKESECRET12' > /tmp/narcic-bridge-key.txt
           printf '#!/bin/sh\nif [ "$1" = up ]; then for a in "$@"; do case "$a" in --auth-key=file:*) f=${a#--auth-key=file:}; wc -c < "$f" > /tmp/mock-key-len;; esac; done; exit 0; fi\n[ "$1" = ip ] && echo 100.64.0.9\nexit 0\n' | sudo tee /usr/bin/tailscale >/dev/null; sudo chmod +x /usr/bin/tailscale
-          sudo mkdir -p /etc/narcic/tailscale
+          sudo mkdir -p /etc/narcic/tailscale && sudo chown -R "$(id -u):$(id -g)" /etc/narcic
           sh overlay/usr/sbin/narcic-ctl bridge-up > /tmp/bridge-ok.txt 2>&1 || true
           cat /tmp/bridge-ok.txt; test "$(cat /tmp/mock-key-len)" = "58" && echo BRIDGE_FULL_KEY_OK len=58
           ! grep -q 'FAKESECRET' /tmp/bridge-ok.txt && echo BRIDGE_KEY_NOT_LOGGED_OK
