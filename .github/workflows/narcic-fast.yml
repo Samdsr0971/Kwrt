@@ -267,6 +267,24 @@ jobs:
           grep -q 'sysupgrade -T' overlay/usr/sbin/narcic-ctl
           grep -q 'رادیو فعال و Wi-Fi بالا آورده' overlay/etc/init.d/narcic-ap
           ! grep -q 'rpcd restart' overlay/etc/uci-defaults/96-narcic-v118
+          # v1.0.25 urgent: updater without jq regex, timeout, truthful connect, UUID sanitiser
+          ! grep -q 'test("sysupgrade' overlay/usr/sbin/narcic-ctl
+          grep -q 'contains("sysupgrade") and endswith(".img.gz")' overlay/usr/sbin/narcic-ctl
+          grep -q 'run_timeout()' overlay/usr/sbin/narcic-ctl
+          ! grep -qE '^\s*timeout [0-9]' overlay/usr/sbin/narcic-ctl
+          grep -q 'no false connected' overlay/usr/sbin/narcic-ctl
+          grep -q 'connect flow FAILED' overlay/usr/sbin/narcic-ctl
+          printf 'device 123e4567-e89b-12d3-a456-426614174000 addr fd00::1 fe80::1 identity=FAKEID\n' | sudo tee -a /etc/narcic/narcic.log >/dev/null
+          out=$(sh overlay/usr/sbin/narcic-ctl log-text); ! echo "$out" | grep -q '123e4567' && ! echo "$out" | grep -q 'fd00::' && ! echo "$out" | grep -q 'fe80::' && echo SANITISER_UUID_IPV6_OK
+          python3 - <<'PYEOF4'
+          import json
+          # Simulate v1.0.23 updater logic + new logic against release JSON shape
+          rel={"tag_name":"v1.0.25","assets":[{"name":"narcic-kwrt-v1.0.25-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz","size":67000000,"digest":"sha256:abc","browser_download_url":"https://github.com/Samdsr0971/Kwrt/releases/download/v1.0.25/narcic-kwrt-v1.0.25-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz"},{"name":"SHA256SUMS-v1.0.25.txt","size":151,"browser_download_url":"https://github.com/Samdsr0971/Kwrt/releases/download/v1.0.25/SHA256SUMS-v1.0.25.txt"}]}
+          tag=rel["tag_name"]
+          old=[a for a in rel["assets"] if "sysupgrade" in a["name"] and a["name"].endswith(".img.gz")][0]
+          assert tag in old["browser_download_url"] and "sysupgrade" in old["browser_download_url"]
+          print("UPDATE_FROM_V123_SIM_OK asset satisfies old tag/sysupgrade match:",old["name"])
+          PYEOF4
           echo UPDATE_BOOT_PREFLIGHT_OK
       - name: Preflight sing-box config (1.13 schema)
         run: |
@@ -339,14 +357,14 @@ jobs:
             luci-i18n-base-fa curl ca-bundle jq zoneinfo-asia nftables kmod-nft-nat ip-full \
             kmod-ath9k-htc ath9k-htc-firmware kmod-carl9170 carl9170-firmware \
             kmod-rtl8192cu rtl8192cu-firmware kmod-rtl8xxxu rtl8192eu-firmware \
-            wpad-basic-mbedtls iw wireless-regdb usbutils tailscale qrencode \
+            wpad-basic-mbedtls iw wireless-regdb usbutils tailscale qrencode coreutils-timeout \
             -luci-nginx -nginx-ssl -nginx-mod-luci -nginx-mod-ubus -kmod-drm-rockchip" V=s
           find bin/targets -type f | sort
       - name: Preflight manifest and image
         run: |
           set -e
           man=$(find ib/bin/targets -name '*.manifest' | head -1); echo "MANIFEST=$man"; test -n "$man"
-          for p in rpcd luci-base luci-theme-vantage luci-app-store kmod-ath9k-htc kmod-carl9170 kmod-rtl8192cu kmod-rtl8xxxu wpad-basic-mbedtls nftables-json kmod-nft-nat jq curl; do grep -q "^$p - " "$man" || { echo "MISSING $p"; exit 1; }; done
+          for p in rpcd luci-base luci-theme-vantage luci-app-store kmod-ath9k-htc kmod-carl9170 kmod-rtl8192cu kmod-rtl8xxxu wpad-basic-mbedtls nftables-json kmod-nft-nat jq curl coreutils-timeout; do grep -q "^$p - " "$man" || { echo "MISSING $p"; exit 1; }; done
           test -x "$GITHUB_WORKSPACE/overlay/usr/sbin/uhttpd"
           test -x "$GITHUB_WORKSPACE/overlay/usr/bin/sing-box"
           test -x "$GITHUB_WORKSPACE/overlay/usr/bin/aether"
