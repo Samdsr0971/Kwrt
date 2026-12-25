@@ -86,7 +86,8 @@ jobs:
             [ -d "$d" ] && cp -rf "$d/." overlay/ && rm -rf "$d"
           done
           find overlay -name '*uhttpd*' -o -name '*sing-box*' | head -20
-          sudo chmod -R a+rX overlay
+          sudo chown -R "$(id -u):$(id -g)" overlay
+          chmod -R a+rX overlay
           rm -rf overlay/lib/apk
           rm -f overlay/.PKGINFO overlay/.SIGN.* overlay/.pre-install overlay/.post-install 2>/dev/null || true
           chmod +x overlay/usr/sbin/uhttpd overlay/usr/bin/sing-box overlay/etc/init.d/uhttpd overlay/etc/init.d/sing-box 2>/dev/null || true
