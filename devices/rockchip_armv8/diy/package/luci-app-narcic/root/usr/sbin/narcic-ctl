@@ -119,7 +119,11 @@ NFT
   dns_probe(){
     _name=$1; _q=$2; _try=0; dns_len=0
     while [ $_try -lt 3 ]; do
-      dns_len=$(printf "$_q" | nc -u -w 4 127.0.0.1 5353 2>/dev/null | wc -c)
+      # v1.0.14: BusyBox nc closes the UDP socket on stdin EOF before
+      # the DNS reply arrives (Reza v1.0.13: LAN DNS exchanged fine
+      # for clients, probe len=0 in ~1s). Keep stdin open while
+      # waiting for the real answer from sing-box dns-in.
+      dns_len=$({ printf "$_q"; sleep 4; } | nc -u -w 5 127.0.0.1 5353 2>/dev/null | head -c 512 | wc -c)
       [ "${dns_len:-0}" -gt 12 ] 2>/dev/null && break
       _try=$((_try+1)); sleep 1
     done
@@ -131,9 +135,14 @@ NFT
     return 1
   }
   dns_ok=1
-  dns_probe youtube.com '\022\064\001\000\000\001\000\000\000\000\000\000\007\171\157\165\164\165\142\145\003\143\157\155\000\000\001\000\001' || dns_ok=0
-  dns_probe www.youtube.com '\022\064\001\000\000\001\000\000\000\000\000\000\003\167\167\167\007\171\157\165\164\165\142\145\003\143\157\155\000\000\001\000\001' || dns_ok=0
-  dns_probe redirector.googlevideo.com '\022\064\001\000\000\001\000\000\000\000\000\000\012\162\145\144\151\162\145\143\164\157\162\013\147\157\157\147\154\145\166\151\144\145\157\003\143\157\155\000\000\001\000\001' || dns_ok=0
+  # Probe the three YouTube domains in parallel (each waits for its
+  # real DNS answer); status via files, logs stay in order-ish.
+  rm -f /tmp/narcic/dns1 /tmp/narcic/dns2 /tmp/narcic/dns3
+  ( dns_probe youtube.com '\022\064\001\000\000\001\000\000\000\000\000\000\007\171\157\165\164\165\142\145\003\143\157\155\000\000\001\000\001'; echo $? >/tmp/narcic/dns1 ) &
+  ( dns_probe www.youtube.com '\022\064\001\000\000\001\000\000\000\000\000\000\003\167\167\167\007\171\157\165\164\165\142\145\003\143\157\155\000\000\001\000\001'; echo $? >/tmp/narcic/dns2 ) &
+  ( dns_probe redirector.googlevideo.com '\022\064\001\000\000\001\000\000\000\000\000\000\012\162\145\144\151\162\145\143\164\157\162\013\147\157\157\147\154\145\166\151\144\145\157\003\143\157\155\000\000\001\000\001'; echo $? >/tmp/narcic/dns3 ) &
+  wait
+  [ "$(cat /tmp/narcic/dns1 2>/dev/null)" = 0 ] && [ "$(cat /tmp/narcic/dns2 2>/dev/null)" = 0 ] && [ "$(cat /tmp/narcic/dns3 2>/dev/null)" = 0 ] || dns_ok=0
   if [ $dns_ok != 1 ]; then
     log_add ERROR routing "DNS acceptance failed; not declaring connected"
     return 1
