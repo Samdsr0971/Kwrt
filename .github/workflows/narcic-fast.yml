@@ -43,25 +43,25 @@ jobs:
           chmod +x overlay/usr/sbin/narcic-ctl overlay/usr/sbin/narcic-dongle-setup \
             overlay/etc/init.d/narcic overlay/etc/init.d/narcic-ap \
             overlay/etc/uci-defaults/* overlay/etc/hotplug.d/ieee80211/* 2>/dev/null || true
-          grep -qx '1.0.10' overlay/etc/narcic/version
-          grep -q 'Narcic Gateway 1.0.10' overlay/www/luci-static/resources/view/narcic/dashboard-v110.js
-          ! grep -q 'Narcic Gateway 1.0.0' overlay/www/luci-static/resources/view/narcic/dashboard-v110.js
+          grep -qx '1.0.11' overlay/etc/narcic/version
+          grep -q 'Narcic Gateway 1.0.11' overlay/www/luci-static/resources/view/narcic/dashboard-v111.js
+          ! grep -q 'Narcic Gateway 1.0.0' overlay/www/luci-static/resources/view/narcic/dashboard-v111.js
           grep -q 'sysupgrade /tmp/narcic/fw.img.gz' overlay/usr/sbin/narcic-ctl
-          test "$(grep -o 'narcic-update-btn' overlay/www/luci-static/resources/view/narcic/dashboard-v110.js | wc -l)" -ge 1
-          grep -q 'narcic-update-progress' overlay/www/luci-static/resources/view/narcic/dashboard-v110.js
-          grep -q 'update-progress-track' overlay/www/luci-static/resources/narcic/narcic-v110.css
-          grep -q 'log-text' overlay/www/luci-static/resources/view/narcic/dashboard-v110.js
-          grep -q 'dashboard-v110' overlay/usr/share/luci/menu.d/luci-app-narcic.json
+          test "$(grep -o 'narcic-update-btn' overlay/www/luci-static/resources/view/narcic/dashboard-v111.js | wc -l)" -ge 1
+          grep -q 'narcic-update-progress' overlay/www/luci-static/resources/view/narcic/dashboard-v111.js
+          grep -q 'update-progress-track' overlay/www/luci-static/resources/narcic/narcic-v111.css
+          grep -q 'log-text' overlay/www/luci-static/resources/view/narcic/dashboard-v111.js
+          grep -q 'dashboard-v111' overlay/usr/share/luci/menu.d/luci-app-narcic.json
           test ! -e overlay/www/luci-static/resources/view/narcic/dashboard.js
           python3 - <<'PY'
           import re
-          s=open('overlay/www/luci-static/resources/view/narcic/dashboard-v110.js').read()
+          s=open('overlay/www/luci-static/resources/view/narcic/dashboard-v111.js').read()
           eng=re.search(r'data-page=\\"engines\\"(.*?)data-page=\\"',s,re.S).group(1)
           assert 'narcic-update-btn' not in eng, 'update button still on engines page'
           assert s.count('id=\\"narcic-update-btn\\"')==1
-          assert 'v1.0.10' in s and 'log-text' in s
+          assert 'v1.0.11' in s and 'log-text' in s
           assert 'slice(-80)' in s and '1900' in s and 'slice(-3500)' not in s, 'issue URL not shortened'
-          print('UI_CONTRACT_OK update button only in Settings, v1.0.10 visible')
+          print('UI_CONTRACT_OK update button only in Settings, v1.0.11 visible')
           PY
           grep -q 'hijack-dns' overlay/etc/narcic/singbox.json
           grep -q '"type": "tcp"' overlay/etc/narcic/singbox.json
@@ -69,9 +69,9 @@ jobs:
                     grep -q 'DNS probe OK' overlay/usr/sbin/narcic-ctl
           grep -q 'maxseg size set 1240' overlay/usr/sbin/narcic-ctl
           grep -q 'aether_exit_loc' overlay/usr/sbin/narcic-ctl
-          grep -q 'nrc-exit-list' overlay/www/luci-static/resources/view/narcic/dashboard-v110.js
-          grep -q 'nrc-aether-page' overlay/www/luci-static/resources/view/narcic/dashboard-v110.js
-          grep -q 'ae-protocol' overlay/www/luci-static/resources/view/narcic/dashboard-v110.js
+          grep -q 'nrc-exit-list' overlay/www/luci-static/resources/view/narcic/dashboard-v111.js
+          grep -q 'nrc-aether-page' overlay/www/luci-static/resources/view/narcic/dashboard-v111.js
+          grep -q 'ae-protocol' overlay/www/luci-static/resources/view/narcic/dashboard-v111.js
           grep -q 'set-aether-profile' overlay/usr/sbin/narcic-ctl
           grep -q 'wg-over-masque' overlay/usr/sbin/narcic-ctl
           grep -q 'rtl8xxxu_send_beacon_frame' overlay/usr/sbin/narcic-ctl
@@ -83,18 +83,20 @@ jobs:
           grep -q 'sanitize_log' overlay/usr/sbin/narcic-ctl
           grep -q 'strip_ansi' overlay/usr/sbin/narcic-ctl
           grep -q 'Wi-Fi read-back' overlay/usr/sbin/narcic-ctl
-          grep -q 'wifiSaved' overlay/www/luci-static/resources/view/narcic/dashboard-v110.js
-          grep -q 'wifi-pass-eye' overlay/www/luci-static/resources/view/narcic/dashboard-v110.js
-          grep -q 'nrc-log-github' overlay/www/luci-static/resources/view/narcic/dashboard-v110.js
-          grep -q "execCommand('copy')" overlay/www/luci-static/resources/view/narcic/dashboard-v110.js
-          ! grep -qE 'ghp_[A-Za-z0-9]|github_pat_' overlay/usr/sbin/narcic-ctl overlay/www/luci-static/resources/view/narcic/dashboard-v110.js
+          grep -q 'wifiSaved' overlay/www/luci-static/resources/view/narcic/dashboard-v111.js
+          grep -q 'wifi-pass-eye' overlay/www/luci-static/resources/view/narcic/dashboard-v111.js
+          grep -q 'nrc-log-github' overlay/www/luci-static/resources/view/narcic/dashboard-v111.js
+          ! grep -q 'createObjectURL' overlay/www/luci-static/resources/view/narcic/dashboard-v111.js
+          ! grep -q 'narcic-log-sanitized' overlay/www/luci-static/resources/view/narcic/dashboard-v111.js
+          grep -q "execCommand('copy')" overlay/www/luci-static/resources/view/narcic/dashboard-v111.js
+          ! grep -qE 'ghp_[A-Za-z0-9]|github_pat_' overlay/usr/sbin/narcic-ctl overlay/www/luci-static/resources/view/narcic/dashboard-v111.js
           grep -q 'counter redirect' overlay/usr/sbin/narcic-ctl
           grep -q 'port-unreachable' overlay/usr/sbin/narcic-ctl
           grep -q 'installing:$tag:' overlay/usr/sbin/narcic-ctl || grep -q 'installing:' overlay/usr/sbin/narcic-ctl
           ! grep -q 'sysupgrade -k' overlay/usr/sbin/narcic-ctl
           test -x overlay/usr/bin/aether
           test -f overlay/usr/share/luci/menu.d/luci-app-narcic.json
-          test -f overlay/www/luci-static/resources/view/narcic/dashboard-v110.js
+          test -f overlay/www/luci-static/resources/view/narcic/dashboard-v111.js
           test -f overlay/etc/uci-defaults/99-narcic-webui
           find overlay -type f | sort
 
@@ -107,7 +109,7 @@ jobs:
           sudo nft -c -f /tmp/nft.conf && echo NFT_RULES_OK
           sh -n overlay/usr/sbin/narcic-ctl && echo CTL_SYNTAX_OK
           sudo mkdir -p /etc/narcic && echo 'test [ERROR] [routing] nft apply sample' | sudo tee /etc/narcic/narcic.log >/dev/null
-          echo 1.0.10 | sudo tee /etc/narcic/version >/dev/null
+          echo 1.0.11 | sudo tee /etc/narcic/version >/dev/null
           out=$(sh overlay/usr/sbin/narcic-ctl log-text)
           echo "$out" | head -5
           echo "$out" | grep -q 'nft apply sample' && echo LOG_TEXT_OK
@@ -185,20 +187,20 @@ jobs:
           img=$(find ib/bin/targets -name '*friendlyarm_nanopi-r2s*squashfs-sysupgrade.img.gz' | head -1)
           test -n "$img"; echo "IMG=$img"; ls -lh "$img"
           mkdir -p out
-          cp "$img" out/narcic-kwrt-v1.0.10-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz
-          cd out && sha256sum *.img.gz > SHA256SUMS-v1.0.10.txt && ls -l && cat SHA256SUMS-v1.0.10.txt
+          cp "$img" out/narcic-kwrt-v1.0.11-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz
+          cd out && sha256sum *.img.gz > SHA256SUMS-v1.0.11.txt && ls -l && cat SHA256SUMS-v1.0.11.txt
           echo PREFLIGHT_OK
       - uses: actions/upload-artifact@v4
         with:
-          name: narcic-v1.0.10-r2s-fast
+          name: narcic-v1.0.11-r2s-fast
           path: out/
-      - name: Publish Release v1.0.10
+      - name: Publish Release v1.0.11
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.10
-          name: Narcic Kwrt v1.0.10 - Aether page like NarcicGateway (ready to test)
+          tag_name: v1.0.11
+          name: Narcic Kwrt v1.0.11 - Log to GitHub without download (ready to test)
           body: |
-            Aether page now follows NarcicGateway 4.3.9 flow (Valid source AetherSheet): profile name, protocol picker (MASQUE/WireGuard/WARP-in-WARP/MASQUE-in-MASQUE/WireGuard over MASQUE), transport HTTP/3-HTTP/2, MASQUE SNI, fragment/ECH ticks, scan mode, obfuscation, opener, TLS fingerprint, endpoint+port, IP version, NAT64 picker, searchable radio country list (Auto first), other-settings tick, scan/save/connect. Psiphon/Tor carriers shown disabled until their stages (no fake locations). Preserved v1.0.9: foreign exit, DNS/YouTube acceptance, GitHub log short URL, log copy, eye password, dongle save/apply, Settings-only update with green bars, modem bypass. Test: update from Settings, green v1.0.10 badge, open Aether page, save profile, connect, YouTube + modem page, log shows profile proto/exit.
+            Log-to-GitHub fixed: no auto file download from the http LAN page (Chrome blocked it as insecure download). Button only opens the short GitHub Issue URL (sanitized, last 80 lines); separate Copy log button copies the sanitized full log. Download-log button removed. Preserved v1.0.10: Aether page like NarcicGateway, foreign exit, DNS/YouTube acceptance, eye password, dongle save/apply, Settings-only update with green bars, modem bypass. Test: update from Settings, green v1.0.11 badge, press Send log to GitHub (Issue page opens, no download blocked), Copy log, Aether connect, YouTube + modem page.
             Assembled with Kwrt ImageBuilder (prebuilt Kwrt) + Narcic overlay only; ready to test, not hardware-confirmed.
             Aether core rev: ${{ env.AETHER_REV }}
           files: out/*
