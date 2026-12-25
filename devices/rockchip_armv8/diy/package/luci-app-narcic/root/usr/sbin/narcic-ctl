@@ -32,13 +32,14 @@ exit_ip(){ curl -s --max-time 8 --socks5-hostname 127.0.0.1:1819 https://api.ipi
 connected(){ port_open && [ -n "$(aether_pid)" ]; }
 
 routing_up(){
+  ROUTE_CFG=${ROUTE_CFG:-/etc/narcic/singbox.json}; ROUTE_SOCKS=${ROUTE_SOCKS:-1819}; ROUTE_NAME=${ROUTE_NAME:-Aether}
   # Transparent LAN -> sing-box REDIRECT (TCP) + DNS redirect (UDP/53)
   # -> Aether SOCKS 1819. v1.0.3 used nft tproxy; on Reza's R2S Aether
   # came up but LAN routing failed (exit=1) with no stage in the log.
   # REDIRECT needs only nft nat (firewall4), no tproxy kernel path, and
   # every stage below logs its own failure in Persian + English.
   ROUTE_STAGE=singbox-config
-  if [ -f /etc/narcic/singbox.json ]; then cp /etc/narcic/singbox.json /tmp/narcic/singbox.json
+  if [ -f "$ROUTE_CFG" ]; then cp "$ROUTE_CFG" /tmp/narcic/singbox.json
   else log_add ERROR routing "singbox.json missing in image"; return 1; fi
   command -v sing-box >/dev/null || { log_add ERROR routing "sing-box binary not found"; return 1; }
   if ! sing-box check -c /tmp/narcic/singbox.json >/tmp/narcic/sb-check.log 2>&1; then
@@ -147,10 +148,10 @@ NFT
     log_add ERROR routing "DNS acceptance failed; not declaring connected"
     return 1
   fi
-  yt_code=$(curl -s --max-time 6 --socks5-hostname 127.0.0.1:1819 -o /dev/null -w '%{http_code}' https://www.youtube.com/generate_204 2>/dev/null)
+  yt_code=$(curl -s --max-time 6 --socks5-hostname 127.0.0.1:$ROUTE_SOCKS -o /dev/null -w '%{http_code}' https://www.youtube.com/generate_204 2>/dev/null)
   log_add INFO routing "YouTube HTTP fetch via tunnel: generate_204 code=${yt_code:-none}"
   case "$yt_code" in 200|204|301|302) ;; *) log_add ERROR routing "YouTube HTTP fetch failed code=${yt_code:-none}"; return 1;; esac
-  log_add INFO routing "transparent LAN routing via Aether enabled (TCP redirect + SNI domain, DNS hijack DoH via tunnel, QUIC/IPv6 rejected for fast TCP fallback, DNS+YouTube HTTP verified via tunnel)"
+  log_add INFO routing "transparent LAN routing via $ROUTE_NAME enabled (TCP redirect + SNI domain, DNS hijack DoH via tunnel, QUIC/IPv6 rejected for fast TCP fallback, DNS+YouTube HTTP verified via tunnel)"
 }
 routing_down(){
   # Log redirect counters so the Log proves whether LAN traffic hit us.
@@ -169,6 +170,27 @@ killswitch_off(){ if nft list table inet narcic_ks >/dev/null 2>&1; then nft del
 killswitch_armed(){ nft list table inet narcic_ks >/dev/null 2>&1 && echo 1 || echo 0; }
 
 conn_status(){ mkdir -p /tmp/narcic; printf '%s' "$1" >/tmp/narcic/connect-status; }
+ensure_time(){
+  # v1.0.18: router clock was UTC/Shanghai (log Dec23 vs system Dec26,
+  # 8h offset; no tzdata). Force Asia/Tehran + NTP; zoneinfo-asia shipped.
+  if [ "$(uci -q get system.@system[0].zonename)" != "Asia/Tehran" ]; then
+    uci set system.@system[0].zonename='Asia/Tehran'; uci set system.@system[0].timezone='<+0330>-3:30'; uci commit system
+    log_add INFO time "timezone set to Asia/Tehran (was wrong; log timestamps now consistent)"
+  fi
+  if [ ! -f /tmp/narcic/ntp-kicked ]; then
+    touch /tmp/narcic/ntp-kicked
+    uci set system.ntp.enabled='1'; uci set system.ntp.enable_server='0'; uci commit system 2>/dev/null
+    ( /etc/init.d/sysntpd restart >/dev/null 2>&1; sleep 2; log_add INFO time "NTP sync kicked (sysntpd), router time now $(TZ='Asia/Tehran' date '+%Y-%m-%d %H:%M:%S %Z' 2>/dev/null)" ) >/dev/null 2>&1 &
+  fi
+  # odhcpd 'No default route present, ra_lifetime=0': WAN has no IPv6
+  # default route while LAN RA was on. IPv6 is blocked in tunnel routing
+  # anyway, so stop advertising RA/DHCPv6 on LAN (warn disappears).
+  if [ "$(uci -q get dhcp.lan.ra)" != "disabled" ]; then
+    uci set dhcp.lan.ra='disabled'; uci set dhcp.lan.dhcpv6='disabled'; uci commit dhcp
+    /etc/init.d/odhcpd restart >/dev/null 2>&1
+    log_add INFO time "odhcpd: LAN IPv6 RA/DHCPv6 disabled (no WAN IPv6 default route caused ra_lifetime warn)"
+  fi
+}
 start_aether(){
   if [ "$1" = scan-bg ]; then scan_status 'scanning:در حال اسکن Endpointها…'; log_add INFO scan "scan button clicked (background)"; else conn_status 'connecting:در حال اتصال به Aether…'; fi
   [ -x /usr/bin/aether ] || { log_add ERROR aether "aether binary missing"; echo "$(msg 'Aether binary missing' 'باینری Aether نیست')"; return 1; }
@@ -361,7 +383,7 @@ start_aether(){
     echo "$(msg 'Aether did not connect; see Log' 'Aether وصل نشد؛ لاگ را ببینید')"; return 1
   fi
 }
-stop_all(){ conn_status 'idle:'; routing_down; [ "$(uci_get kill_switch)" = 1 ] && { killswitch_on; log_add WARN killswitch "kill switch armed/blocked after disconnect (toggle off to release)"; } || killswitch_off; killall aether psiphon-tunnel-core lyrebird 2>/dev/null; rm -f /tmp/narcic/exit_ip /tmp/narcic/since /tmp/narcic/ping_ms; uci set narcic.main.enabled=0; uci commit narcic; log_add INFO narcic "stopped"; echo "$(msg 'Disconnected' 'قطع شد')"; }
+stop_all(){ conn_status 'idle:'; routing_down; [ "$(uci_get kill_switch)" = 1 ] && { killswitch_on; log_add WARN killswitch "kill switch armed/blocked after disconnect (toggle off to release)"; } || killswitch_off; killall aether psiphon-tunnel-core lyrebird 2>/dev/null; rm -f /tmp/narcic/exit_ip /tmp/narcic/exit_loc /tmp/narcic/since /tmp/narcic/ping_ms /tmp/narcic/wg-active; uci set narcic.main.enabled=0; uci commit narcic; log_add INFO narcic "stopped"; echo "$(msg 'Disconnected' 'قطع شد')"; }
 
 scan_status(){ mkdir -p /tmp/narcic; printf '%s' "$1" >/tmp/narcic/scan-status; }
 scan_aether(){
@@ -440,6 +462,112 @@ register_keys(){
   echo "$(msg 'Getting keys failed; see Log' 'گرفتن کلیدها نشد؛ لاگ را ببینید')"; return 1
 }
 
+# ---- WireGuard .conf import (genuine, via sing-box wireguard endpoint) ----
+# Contents/keys are NEVER logged. Profile saved 0600 under profiles/.
+wg_field(){ sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" "$2" | head -1 | tr -d '\r'; }
+wg_import_connect(){ # name aether_tick provider ; text in /tmp/narcic-import.txt
+  name=$1; tick=$2; provider=${3:-auto}
+  src=/tmp/narcic-import.txt
+  [ -s "$src" ] || { echo "کانفیگ خالی است"; return 1; }
+  if ! grep -qi '^\[Interface\]' "$src" || ! grep -qi '^\[Peer\]' "$src"; then
+    mkdir -p "$BASE/profiles"; chmod 700 "$BASE/profiles"
+    safe=$(printf '%s' "${name:-imported}" | tr -c 'A-Za-z0-9._-' '_' | cut -c1-48); [ -n "$safe" ] || safe=imported
+    cp "$src" "$BASE/profiles/$safe.saved"; chmod 600 "$BASE/profiles/$safe.saved"; rm -f "$src"
+    log_add WARN import "non-WireGuard config saved persistently profile=$safe provider=$provider aether_tick=$tick (contents not logged); its engine stage will use it"
+    conn_status "ok:کانفیگ ذخیره شد؛ موتور این کانفیگ در مرحله خودش وصل می‌شود و چیزی گم نمی‌شود"
+    echo "کانفیگ ذخیره شد؛ موتور این نوع کانفیگ در مرحله خودش وصل می‌شود"
+    return 0
+  fi
+  priv=$(wg_field PrivateKey "$src"); addr=$(wg_field Address "$src"); dns=$(wg_field DNS "$src")
+  mtu=$(wg_field MTU "$src"); pub=$(wg_field PublicKey "$src"); psk=$(wg_field PresharedKey "$src")
+  ep=$(wg_field Endpoint "$src"); allowed=$(wg_field AllowedIPs "$src"); keep=$(wg_field PersistentKeepalive "$src")
+  case "$priv" in ???????????????????????????????????????????=) ;; *) log_add ERROR wireguard "import rejected: PrivateKey format invalid (value not logged)"; echo "کلید خصوصی WireGuard درست نیست؛ کانفیگ را بررسی کنید"; rm -f "$src"; return 1;; esac
+  case "$pub" in ???????????????????????????????????????????=) ;; *) log_add ERROR wireguard "import rejected: PublicKey format invalid"; echo "کلید عمومی WireGuard درست نیست"; rm -f "$src"; return 1;; esac
+  case "$ep" in *:*) ;; *) echo "Endpoint در کانفیگ نیست"; rm -f "$src"; return 1;; esac
+  ephost=${ep%:*}; epport=${ep##*:}
+  case "$epport" in ''|*[!0-9]*) echo "پورت Endpoint درست نیست"; rm -f "$src"; return 1;; esac
+  [ -n "$addr" ] || { echo "Address در کانفیگ نیست"; rm -f "$src"; return 1; }
+  case "$mtu" in ''|*[!0-9]*) mtu=1280;; esac
+  case "$keep" in ''|*[!0-9]*) keep=25;; esac
+  [ -n "$allowed" ] || allowed='0.0.0.0/0, ::/0'
+  mkdir -p "$BASE/profiles"; chmod 700 "$BASE/profiles"
+  safe=$(printf '%s' "${name:-wireguard}" | tr -c 'A-Za-z0-9._-' '_' | cut -c1-48); [ -n "$safe" ] || safe=wireguard
+  cp "$src" "$BASE/profiles/$safe.conf"; chmod 600 "$BASE/profiles/$safe.conf"; rm -f "$src"
+  uci set narcic.main.wg_profile="$safe"; uci set narcic.main.wg_aether_tick="$tick"; uci set narcic.main.wg_provider="$provider"; uci commit narcic
+  grep -qx '/etc/narcic/profiles/' /etc/sysupgrade.conf 2>/dev/null || echo '/etc/narcic/profiles/' >>/etc/sysupgrade.conf
+  log_add INFO wireguard "WireGuard profile saved profile=$safe provider=$provider endpoint_host=$ephost endpoint_port=$epport aether_tick=$tick (keys/contents not logged); connecting in background"
+  conn_status "connecting:کانفیگ WireGuard ذخیره شد؛ در حال اتصال در پس‌زمینه…"
+  nohup "$0" wg-connect >/tmp/narcic/wg-connect.out 2>&1 & echo $! >/tmp/narcic/connect.pid
+  echo "کانفیگ WireGuard ذخیره شد و اتصال در پس‌زمینه شروع شد؛ وضعیت و لاگ زنده را ببینید"
+}
+wg_connect(){
+  safe=$(uci_get wg_profile); tick=$(uci_get wg_aether_tick); conf="$BASE/profiles/$safe.conf"
+  [ -s "$conf" ] || { conn_status "error:پروفایل WireGuard پیدا نشد"; log_add ERROR wireguard "saved profile missing"; return 1; }
+  priv=$(wg_field PrivateKey "$conf"); addr=$(wg_field Address "$conf"); dns=$(wg_field DNS "$conf")
+  mtu=$(wg_field MTU "$conf"); pub=$(wg_field PublicKey "$conf"); psk=$(wg_field PresharedKey "$conf")
+  ep=$(wg_field Endpoint "$conf"); allowed=$(wg_field AllowedIPs "$conf"); keep=$(wg_field PersistentKeepalive "$conf")
+  ephost=${ep%:*}; epport=${ep##*:}
+  case "$mtu" in ''|*[!0-9]*) mtu=1280;; esac
+  case "$keep" in ''|*[!0-9]*) keep=25;; esac
+  [ -n "$allowed" ] || allowed='0.0.0.0/0, ::/0'
+  dns1=$(printf '%s' "$dns" | cut -d, -f1 | tr -d ' '); case "$dns1" in *[!0-9.]*) dns1=1.1.1.1;; esac; [ -n "$dns1" ] || dns1=1.1.1.1
+  if [ "$tick" = 1 ]; then
+    log_add INFO wireguard "Aether chain tick ON: WireGuard peer dials through Aether SOCKS (chain); ensuring Aether first"
+    if ! connected; then start_aether || { conn_status "error:زنجیره Aether برای WireGuard وصل نشد؛ پروفایل ذخیره است، لاگ را ببینید"; log_add ERROR wireguard "Aether chain prerequisite failed; profile kept"; return 1; }; fi
+    routing_down
+  else
+    log_add INFO wireguard "Aether chain tick OFF: WireGuard direct"
+    killall aether psiphon-tunnel-core lyrebird 2>/dev/null; routing_down
+  fi
+  killswitch_on
+  # Build sing-box config with jq (keys passed via env, never argv/log).
+  addr_json=$(printf '%s' "$addr" | tr ',' '\n' | sed 's/^ *//;s/ *$//' | grep -v '^$' | jq -R . | jq -sc .)
+  allowed_json=$(printf '%s' "$allowed" | tr ',' '\n' | sed 's/^ *//;s/ *$//' | grep -v '^$' | jq -R . | jq -sc .)
+  WG_PRIV=$priv WG_PUB=$pub WG_PSK=$psk jq -n \
+    --argjson addr "$addr_json" --argjson allowed "$allowed_json" \
+    --arg host "$ephost" --argjson port "$epport" --argjson mtu "$mtu" --argjson keep "$keep" \
+    --arg dns "$dns1" --arg tick "$tick" '
+    {log:{level:"info",timestamp:true},
+     dns:{servers:[{type:"tcp",tag:"remote",server:$dns,server_port:53,detour:"wg"},
+                   {type:"https",tag:"backup",server:"1.1.1.1",detour:"wg",tls:{enabled:true,server_name:"cloudflare-dns.com"}}],
+          final:"remote",strategy:"ipv4_only",independent_cache:true},
+     inbounds:[{type:"redirect",tag:"in",listen:"0.0.0.0",listen_port:12345},
+               {type:"direct",tag:"dns-in",listen:"0.0.0.0",listen_port:5353,network:"udp",override_address:"1.1.1.1",override_port:53},
+               {type:"direct",tag:"dns-in-tcp",listen:"127.0.0.1",listen_port:5354,network:"tcp",override_address:"1.1.1.1",override_port:53},
+               {type:"socks",tag:"probe",listen:"127.0.0.1",listen_port:1818}],
+     outbounds:[{type:"socks",tag:"aether",server:"127.0.0.1",server_port:1819,version:"5"},
+                {type:"direct",tag:"direct"}],
+     endpoints:[{type:"wireguard",tag:"wg",mtu:$mtu,address:$addr,
+                 private_key:$ENV.WG_PRIV,
+                 peers:[{address:$host,port:$port,public_key:$ENV.WG_PUB,
+                         pre_shared_key:(if $ENV.WG_PSK=="" then null else $ENV.WG_PSK end),
+                         allowed_ips:$allowed,persistent_keepalive_interval:$keep}]}
+                + (if $tick=="1" then {detour:"aether"} else {} end)],
+     route:{rules:[{inbound:["dns-in","dns-in-tcp"],action:"hijack-dns"},{action:"sniff"},
+                   {protocol:"dns",action:"hijack-dns"},{ip_is_private:true,outbound:"direct"}],
+            final:"wg",auto_detect_interface:true,default_domain_resolver:"remote"}}' \
+    > /tmp/narcic/singbox-wg.json
+  chmod 600 /tmp/narcic/singbox-wg.json
+  if ! sing-box check -c /tmp/narcic/singbox-wg.json >/tmp/narcic/sb-wg-check.log 2>&1; then
+    log_add ERROR wireguard "sing-box WireGuard config check failed: $(tail -n 2 /tmp/narcic/sb-wg-check.log | tr '\n' ' ' | cut -c1-200)"
+    conn_status "error:کانفیگ WireGuard پذیرفته نشد؛ لاگ را ببینید (پروفایل ذخیره است)"; return 1
+  fi
+  ROUTE_CFG=/tmp/narcic/singbox-wg.json ROUTE_SOCKS=1818 ROUTE_NAME=WireGuard routing_up
+  rc=$?
+  if [ $rc != 0 ]; then
+    routing_down; [ "$(uci_get kill_switch)" = 1 ] || killswitch_off
+    conn_status "error:WireGuard وصل نشد یا DNS/یوتیوب از تونل تأیید نشد؛ لاگ را ببینید (پروفایل ذخیره است)"
+    log_add ERROR wireguard "WireGuard routing/DNS/YouTube acceptance failed stage=$ROUTE_STAGE; rolled back direct, profile kept"
+    return 1
+  fi
+  ex=$(curl -s --max-time 8 --socks5-hostname 127.0.0.1:1818 https://api.ipify.org 2>/dev/null)
+  printf '%s' "$ex" >/tmp/narcic/exit_ip; echo "WG" >/tmp/narcic/exit_loc; date +%s >/tmp/narcic/since; echo "$safe" >/tmp/narcic/wg-active
+  killswitch_off; uci set narcic.main.enabled=1; uci commit narcic
+  conn_status "ok:WireGuard متصل شد (پروفایل $safe)"
+  log_add INFO wireguard "WireGuard connected profile=$safe exit_ip=${ex:-unknown} dns+YouTube verified via tunnel modem/local bypass on"
+  echo "WireGuard متصل شد"
+}
+
 update_check(){
   cur=$(cat $BASE/version 2>/dev/null || echo 0.0.0)
   api=$(curl -fsSL --connect-timeout 10 --max-time 25 https://api.github.com/repos/Samdsr0971/Kwrt/releases/latest) || api=""
@@ -503,8 +631,8 @@ update_apply(){
       done ) &
     log_add INFO update "installing $tag (config+identity kept)"
     stop_all >/dev/null 2>&1
-    sed -i '\#^/etc/narcic/$#d; \#^/etc/config/narcic$#d; \#^/etc/narcic/aether-keys/$#d' /etc/sysupgrade.conf 2>/dev/null
-    printf '/etc/config/narcic\n/etc/narcic/aether-keys/\n/etc/config/wireless\n' >>/etc/sysupgrade.conf
+    sed -i '\#^/etc/narcic/$#d; \#^/etc/config/narcic$#d; \#^/etc/narcic/aether-keys/$#d; \#^/etc/narcic/profiles/$#d' /etc/sysupgrade.conf 2>/dev/null
+    printf '/etc/config/narcic\n/etc/narcic/aether-keys/\n/etc/narcic/profiles/\n/etc/config/wireless\n' >>/etc/sysupgrade.conf
     sync
     sysupgrade /tmp/narcic/fw.img.gz >>"$LOGF" 2>&1
     # sysupgrade reboots on success; reaching here means it failed.
@@ -515,6 +643,7 @@ update_apply(){
 
 case "$1" in
  start-bg|engine-connect-bg|restart-bg|scan-bg)
+   ensure_time
    if [ -n "$2" ] && [ "$2" != aether ]; then echo "$(msg 'This engine comes in a later stage; Stage 1 is Aether only' 'این موتور در مرحله بعد می‌آید؛ مرحله ۱ فقط Aether است')"; exit 1; fi
    if [ -f /tmp/narcic/connect.pid ] && kill -0 "$(cat /tmp/narcic/connect.pid)" 2>/dev/null; then echo 'در حال اتصال…'; exit 0; fi
    if [ "$1" = scan-bg ]; then scan_status 'scanning:در حال اسکن Endpointها…'; log_add INFO scan "scan button clicked (background)"; else conn_status 'connecting:در حال اتصال به Aether…'; fi
@@ -525,7 +654,7 @@ case "$1" in
  stop) stop_all ;;
  restart) stop_all >/dev/null; start_aether ;;
  scan) scan_aether ;;
- scan-status) st=$(cat /tmp/narcic/scan-status 2>/dev/null || echo 'idle:'); printf '%s\n' "$st"; cat "$BASE/scan-endpoints.txt" 2>/dev/null ;;
+ scan-status) st=$(cat /tmp/narcic/scan-status 2>/dev/null); [ -n "$st" ] || st='idle:'; printf '%s\n' "$st"; cat "$BASE/scan-endpoints.txt" 2>/dev/null; exit 0 ;;
  identity-status) identity_lines ;;
  register-keys) register_keys ;;
  killswitch-toggle)
@@ -533,14 +662,14 @@ case "$1" in
    else uci set narcic.main.kill_switch=1; uci commit narcic; log_add INFO killswitch "kill switch toggle ON by user"; if connected && [ -s /tmp/narcic/exit_ip ]; then log_add INFO killswitch "kill switch on, tunnel verified; will block LAN if tunnel drops"; echo "Kill Switch روشن شد؛ تونل وصل است، اگر قطع شود اینترنت LAN بسته می‌شود"; else killswitch_on; echo "Kill Switch روشن و مسدود شد؛ تا اتصال تونل اینترنت LAN بسته است (مودم باز است)"; fi; fi ;;
  killswitch-status) echo "enabled=$(uci_get kill_switch) armed=$(killswitch_armed)" ;;
  status-json)
-   ex=$(cat /tmp/narcic/exit_ip 2>/dev/null); exloc=$(cat /tmp/narcic/exit_loc 2>/dev/null); wan=$(wan_ip); en=0; connected && [ -n "$ex" ] && en=1
+   ex=$(cat /tmp/narcic/exit_ip 2>/dev/null); exloc=$(cat /tmp/narcic/exit_loc 2>/dev/null); wan=$(wan_ip); en=0; connected && [ -n "$ex" ] && en=1; eng=aether; prof=aether; if [ -s /tmp/narcic/wg-active ]; then eng=wireguard; prof=$(cat /tmp/narcic/wg-active); [ -n "$ex" ] && en=1; fi
    since=$(cat /tmp/narcic/since 2>/dev/null || echo 0); now=$(date +%s); up=0; [ "$since" -gt 0 ] && up=$((now-since))
    temp=$(cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null); [ -n "$temp" ] && temp=$((temp/1000)) || temp=0
    tx=$(awk '/br-lan/{print $2}' /proc/net/dev); rx=$(awk '/br-lan/{print $10}' /proc/net/dev)
    ping=$(cat /tmp/narcic/ping_ms 2>/dev/null || echo 0)
    cs=$(cat /tmp/narcic/connect-status 2>/dev/null); cstate=${cs%%:*}; cmsg=${cs#*:}; [ "$cstate" = "$cs" ] && cmsg=""; cmsg=$(printf '%s' "$cmsg" | tr -d '"\\')
-   printf '{"enabled":%s,"connect_state":"%s","connect_msg":"%s","engine":"aether","profile":"aether","wan_ip":"%s","exit_ip":"%s","exit_loc":"%s","uptime_s":%s,"rx_mb":%s,"tx_mb":%s,"temp_c":%s,"version":"%s","language":"%s","engines":{"aether":%s},"profiles":[{"id":"aether","name":"aether","engine":"aether","ping":%s}],"settings":{"kill_switch":%s,"lan_bypass":%s,"aether_default":%s}}\n' \
-     "$en" "${cstate:-idle}" "$cmsg" "$wan" "$ex" "$exloc" "$up" "$((${rx:-0}/1048576))" "$((${tx:-0}/1048576))" "$temp" "$(cat $BASE/version)" "$LANG_SEL" "$en" "${ping:-0}" "$(uci_get kill_switch)" "$(uci_get lan_bypass)" "$(uci_get aether_default)" ;;
+   printf '{"enabled":%s,"connect_state":"%s","connect_msg":"%s","engine":"%s","profile":"%s","wan_ip":"%s","exit_ip":"%s","exit_loc":"%s","uptime_s":%s,"rx_mb":%s,"tx_mb":%s,"temp_c":%s,"version":"%s","language":"%s","engines":{"aether":%s},"profiles":[{"id":"aether","name":"aether","engine":"aether","ping":%s}],"settings":{"kill_switch":%s,"lan_bypass":%s,"aether_default":%s}}\n' \
+     "$en" "${cstate:-idle}" "$cmsg" "$eng" "$prof" "$wan" "$ex" "$exloc" "$up" "$((${rx:-0}/1048576))" "$((${tx:-0}/1048576))" "$temp" "$(cat $BASE/version)" "$LANG_SEL" "$en" "${ping:-0}" "$(uci_get kill_switch)" "$(uci_get lan_bypass)" "$(uci_get aether_default)" ;;
  log-add) shift; lvl=$1; src=$2; shift 2; log_add "$lvl" "$src" "$*" ;;
  log-text|log-json)
    # v1.0.6 log fix: plain text first (no JSON to break), capped at 220
@@ -564,13 +693,29 @@ case "$1" in
  log-sanitize)
    "$0" log-text all 2>/dev/null | sanitize_log | tail -n 220 ;;
  set-github-token)
-   tok=$(tr -d '\r\n \t' < /tmp/narcic-gh-token.txt 2>/dev/null); rm -f /tmp/narcic-gh-token.txt
-   if [ -n "$tok" ]; then
-     uci set narcic.main.github_token="$tok"; uci commit narcic
-     back=$(uci_get github_token)
-     if [ "$back" = "$tok" ]; then log_add INFO log "GitHub token saved on router (len=${#tok})"; echo "SAVED";
-     else log_add ERROR log "GitHub token save read-back failed"; echo "ERROR:save-readback"; fi
-   else uci -q delete narcic.main.github_token; uci commit narcic; log_add INFO log "GitHub token removed from router"; echo ok; fi ;;
+   ensure_time
+   tok=$(tr -d '
+ 	' < /tmp/narcic-gh-token.txt 2>/dev/null); rm -f /tmp/narcic-gh-token.txt
+   if [ -z "$tok" ]; then uci -q delete narcic.main.github_token; uci commit narcic; log_add INFO log "GitHub token removed from router"; echo ok; exit 0; fi
+   # Validate on save via GitHub API (token never logged/echoed).
+   code=$(curl -sS --connect-timeout 8 --max-time 20 -o /tmp/narcic/gh-user.json -w '%{http_code}' -H "Authorization: Bearer $tok" -H "Accept: application/vnd.github+json" -H "User-Agent: NarcicGateway-OpenWrt" https://api.github.com/user 2>/dev/null)
+   if [ "$code" = 401 ]; then
+     log_add ERROR log "GitHub token validation FAILED http=401 Bad credentials: token invalid/revoked; NOT saved. Create a new Fine-grained token for Kwrt repo with Issues: Read and write and enter it only in the router box"
+     echo "INVALID_401"; exit 0
+   fi
+   verdict=SAVED_UNVERIFIED
+   if [ "$code" = 200 ]; then
+     login=$(jq -r '.login // empty' /tmp/narcic/gh-user.json 2>/dev/null)
+     icode=$(curl -sS --connect-timeout 8 --max-time 20 -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $tok" -H "Accept: application/vnd.github+json" -H "User-Agent: NarcicGateway-OpenWrt" "https://api.github.com/repos/Samdsr0971/Kwrt/issues?per_page=1" 2>/dev/null)
+     if [ "$icode" = 200 ]; then verdict=SAVED_VALID; log_add INFO log "GitHub token validated OK user=$login Kwrt Issues read OK (write checked on send)"
+     else verdict=SAVED_NO_ACCESS; log_add WARN log "GitHub token valid user=$login but Kwrt Issues access http=$icode; need Fine-grained token scoped to Kwrt with Issues: Read and write"; fi
+   else
+     log_add WARN log "GitHub token validation unverified http=${code:-000} (network?); saved, will be checked on send"
+   fi
+   uci set narcic.main.github_token="$tok"; uci commit narcic
+   back=$(uci_get github_token)
+   if [ "$back" = "$tok" ]; then log_add INFO log "GitHub token saved on router (len=${#tok}) verdict=$verdict"; echo "$verdict";
+   else log_add ERROR log "GitHub token save read-back failed"; echo "ERROR:save-readback"; fi ;;
  log-github)
    # No token is embedded. Only a token Reza entered on the router is used.
    tok=$(uci_get github_token | tr -d '\r\n \t')
@@ -702,7 +847,9 @@ case "$1" in
    echo ok ;;
  set-main) case "$2" in aether_exit_loc) case "$3" in auto|[A-Z][A-Z]) uci set "narcic.main.$2=$3"; uci commit narcic; echo ok;; *) echo "$(msg 'Invalid exit location' 'کشور خروج درست نیست')"; exit 1;; esac;; kill_switch) [ "$(uci_get kill_switch)" = "$3" ] || "$0" killswitch-toggle >/dev/null; echo ok;; lan_bypass|aether_default|run_all|auto_best|language) uci set "narcic.main.$2=$3"; uci commit narcic; echo ok;; *) echo "$(msg 'Unknown setting' 'تنظیم ناشناخته')"; exit 1;; esac ;;
  set-language) uci set "narcic.main.language=$2"; uci commit narcic; echo ok ;;
- select|delete|set-aether|import-connect|ping-all|sub-update|save-provider|provider-connect|nord-fetch-all|firefox-login-start|firefox-login-verify|firefox-login-resend|windscribe-captcha|windscribe-fetch)
+ import-connect) ensure_time; wg_import_connect "$2" "$3" "$4" ;;
+ wg-connect) wg_connect ;;
+ select|delete|set-aether|ping-all|sub-update|save-provider|provider-connect|nord-fetch-all|firefox-login-start|firefox-login-verify|firefox-login-resend|windscribe-captcha|windscribe-fetch)
    log_add WARN stage "$1 requested; comes in a later stage (Stage 1 = Aether only)"
    echo "$(msg 'This comes in a later stage; Stage 1 is Aether only' 'این در مرحله بعد می‌آید؛ مرحله ۱ فقط Aether است')"; exit 1 ;;
  update-check) update_check ;;
