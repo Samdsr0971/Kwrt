@@ -35,7 +35,7 @@ jobs:
           tar xzf /tmp/aether.tar.gz -C /tmp/aether-x
           bin=$(find /tmp/aether-x -type f -name aether | head -1); echo "BIN=$bin"; test -n "$bin"
           cp "$bin" overlay/usr/bin/aether; chmod +x overlay/usr/bin/aether
-          # v1.0.22 chaining: archive pt/ was discarded before, so
+          # v1.0.23 chaining: archive pt/ was discarded before, so
           # Psiphon/Tor carriers could never run. Ship both PT cores.
           cp /tmp/aether-x/pt/psiphon-tunnel-core /tmp/aether-x/pt/lyrebird overlay/usr/bin/pt/
           chmod +x overlay/usr/bin/pt/psiphon-tunnel-core overlay/usr/bin/pt/lyrebird
@@ -58,8 +58,8 @@ jobs:
           chmod +x overlay/usr/sbin/narcic-ctl overlay/usr/sbin/narcic-dongle-setup \
             overlay/etc/init.d/narcic overlay/etc/init.d/narcic-ap \
             overlay/etc/uci-defaults/* overlay/etc/hotplug.d/ieee80211/* 2>/dev/null || true
-          grep -qx '1.0.22' overlay/etc/narcic/version
-          grep -q 'Narcic Gateway 1.0.22' overlay/www/luci-static/resources/view/narcic/dashboard-v118.js
+          grep -qx '1.0.23' overlay/etc/narcic/version
+          grep -q 'Narcic Gateway 1.0.23' overlay/www/luci-static/resources/view/narcic/dashboard-v118.js
           ! grep -q 'Narcic Gateway 1.0.0' overlay/www/luci-static/resources/view/narcic/dashboard-v118.js
           grep -q 'sysupgrade /tmp/narcic/fw.img.gz' overlay/usr/sbin/narcic-ctl
           test "$(grep -o 'narcic-update-btn' overlay/www/luci-static/resources/view/narcic/dashboard-v118.js | wc -l)" -ge 1
@@ -74,9 +74,9 @@ jobs:
           eng=re.search(r'data-page=\\"engines\\"(.*?)data-page=\\"',s,re.S).group(1)
           assert 'narcic-update-btn' not in eng, 'update button still on engines page'
           assert s.count('id=\\"narcic-update-btn\\"')==1
-          assert 'v1.0.22' in s and 'log-text' in s
+          assert 'v1.0.23' in s and 'log-text' in s
           assert 'slice(-80)' in s and '1900' in s and 'slice(-3500)' not in s, 'issue URL not shortened'
-          print('UI_CONTRACT_OK update button only in Settings, v1.0.22 visible')
+          print('UI_CONTRACT_OK update button only in Settings, v1.0.23 visible')
           PY
           grep -q 'hijack-dns' overlay/etc/narcic/singbox.json
           grep -q '"type": "tcp"' overlay/etc/narcic/singbox.json
@@ -207,11 +207,30 @@ jobs:
           sudo nft -c -f /tmp/nft.conf && echo NFT_RULES_OK
           sh -n overlay/usr/sbin/narcic-ctl && echo CTL_SYNTAX_OK
           sudo mkdir -p /etc/narcic && echo 'test [ERROR] [routing] nft apply sample' | sudo tee /etc/narcic/narcic.log >/dev/null
-          echo 1.0.22 | sudo tee /etc/narcic/version >/dev/null
+          echo 1.0.23 | sudo tee /etc/narcic/version >/dev/null
           out=$(sh overlay/usr/sbin/narcic-ctl log-text)
           echo "$out" | head -5
           echo "$out" | grep -q 'nft apply sample' && echo LOG_TEXT_OK
           sh overlay/usr/sbin/narcic-ctl log-json | jq -e '.data.log | length > 0' >/dev/null && echo LOG_JSON_OK
+          # v1.0.23 sanitiser + bridge invalid-key + QR + update preflight
+          printf 'backend error: invalid key: API key FAKEID123456 not valid tskey-auth-FAKEFAKEFAKEFAKE\n' | sudo tee -a /etc/narcic/narcic.log >/dev/null
+          out=$(sh overlay/usr/sbin/narcic-ctl log-text); echo "$out" | grep -q 'tskey-redacted' && ! echo "$out" | grep -q 'FAKEID123456' && ! echo "$out" | grep -q 'tskey-auth-FAKE' && echo SANITISER_OK
+          printf 'tskey-api-FAKEFAKEFAKEFAKEFAKEFAKE' > /tmp/narcic-bridge-key.txt
+          if sh overlay/usr/sbin/narcic-ctl bridge-up > /tmp/bridge-out.txt 2>&1; then echo BRIDGE_API_TOKEN_ACCEPTED_BAD; exit 1; fi
+          grep -q 'API access token' /tmp/bridge-out.txt && ! grep -q 'FAKEFAKE' /tmp/bridge-out.txt && echo BRIDGE_INVALID_KEY_OK
+          printf 'tskey-auth-short' > /tmp/narcic-bridge-key.txt
+          if sh overlay/usr/sbin/narcic-ctl bridge-up > /tmp/bridge-out2.txt 2>&1; then echo BRIDGE_TRUNCATED_ACCEPTED_BAD; exit 1; fi
+          grep -q 'ناقص' /tmp/bridge-out2.txt && echo BRIDGE_TRUNCATED_OK
+          sudo apt-get install -y -qq qrencode >/dev/null
+          qr=$(sh overlay/usr/sbin/narcic-ctl bridge-qr); echo "$qr" | cut -c1-40
+          echo "$qr" | cut -d'|' -f3 | base64 -d | grep -q '<svg' && echo QR_SVG_OK
+          grep -q 'data:image/svg+xml' overlay/www/luci-static/resources/view/narcic/dashboard-v118.js
+          grep -q 'broken bridge state quarantined' overlay/usr/sbin/narcic-ctl
+          grep -q 'not enough free space' overlay/usr/sbin/narcic-ctl
+          grep -q 'sysupgrade -T' overlay/usr/sbin/narcic-ctl
+          grep -q 'رادیو فعال و Wi-Fi بالا آورده' overlay/etc/init.d/narcic-ap
+          ! grep -q 'rpcd restart' overlay/etc/uci-defaults/96-narcic-v118
+          echo UPDATE_BOOT_PREFLIGHT_OK
       - name: Preflight sing-box config (1.13 schema)
         run: |
           set -e
@@ -298,20 +317,20 @@ jobs:
           img=$(find ib/bin/targets -name '*friendlyarm_nanopi-r2s*squashfs-sysupgrade.img.gz' | head -1)
           test -n "$img"; echo "IMG=$img"; ls -lh "$img"
           mkdir -p out
-          cp "$img" out/narcic-kwrt-v1.0.22-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz
-          cd out && sha256sum *.img.gz > SHA256SUMS-v1.0.22.txt && ls -l && cat SHA256SUMS-v1.0.22.txt
+          cp "$img" out/narcic-kwrt-v1.0.23-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz
+          cd out && sha256sum *.img.gz > SHA256SUMS-v1.0.23.txt && ls -l && cat SHA256SUMS-v1.0.23.txt
           echo PREFLIGHT_OK
       - uses: actions/upload-artifact@v4
         with:
-          name: narcic-v1.0.22-r2s-fast
+          name: narcic-v1.0.23-r2s-fast
           path: out/
-      - name: Publish Release v1.0.22
+      - name: Publish Release v1.0.23
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.22
-          name: Narcic Kwrt v1.0.22 - log rows + all current protocols + Bridge QR (ready to test)
+          tag_name: v1.0.23
+          name: Narcic Kwrt v1.0.23 - bridge invalid-key stop + QR SVG + log sanitiser + update boot hardening (ready to test)
           body: |
-            v1.0.22: log rows exactly Kwrt-style (index/time/level badge/module badge/message/duplicate xN/folded/Showing X of Y/Updated/Top/Bottom/row detail) + all current-engine protocols real (MASQUE/WireGuard/gool/WARP-in-WARP/MASQUE-in-MASQUE/WireGuard-over-MASQUE, HTTP/3+HTTP/2, Psiphon/Tor ticks, sing-box, WireGuard/Nord import; no new engines per Reza correction) + Muse Bridge QR pairing (one-time 10min code+QR in panel, no permanent secret/password, waiting/expired/revoke status) on Tailscale bridge. Ready to test only.
+            v1.0.23: Muse Bridge invalid auth key now stops tailscaled retry loop and clears state with one Persian error, key format validated (auth key not API token, paste whitespace stripped), log sanitiser redacts tskey/API-key IDs everywhere, QR rendered as verified SVG (broken PNG fixed), duplicate log lines folded, and online-update boot hardening (jq asset parse, free-space check, config backup, broken bridge quarantine, dongle AP always re-enabled after sysupgrade, panel/uhttpd isolated from bridge/Aether failure). Ready to test only.
             Assembled with Kwrt ImageBuilder (prebuilt Kwrt) + Narcic overlay only; ready to test, not hardware-confirmed.
             Aether core rev: ${{ env.AETHER_REV }}
           files: out/*
