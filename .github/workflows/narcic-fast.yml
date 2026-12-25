@@ -58,22 +58,47 @@ jobs:
           chmod +x overlay/usr/sbin/narcic-ctl overlay/usr/sbin/narcic-dongle-setup \
             overlay/etc/init.d/narcic overlay/etc/init.d/narcic-ap \
             overlay/etc/uci-defaults/* overlay/etc/hotplug.d/ieee80211/* 2>/dev/null || true
-          grep -qx '1.0.5' overlay/etc/narcic/version
-          grep -q 'Narcic Gateway 1.0.5' overlay/www/luci-static/resources/view/narcic/dashboard.js
-          ! grep -q 'Narcic Gateway 1.0.0' overlay/www/luci-static/resources/view/narcic/dashboard.js
+          grep -qx '1.0.6' overlay/etc/narcic/version
+          grep -q 'Narcic Gateway 1.0.6' overlay/www/luci-static/resources/view/narcic/dashboard-v106.js
+          ! grep -q 'Narcic Gateway 1.0.0' overlay/www/luci-static/resources/view/narcic/dashboard-v106.js
           grep -q 'sysupgrade /tmp/narcic/fw.img.gz' overlay/usr/sbin/narcic-ctl
-          test "$(grep -o 'narcic-update-btn' overlay/www/luci-static/resources/view/narcic/dashboard.js | wc -l)" -ge 1
-          grep -q 'narcic-update-progress' overlay/www/luci-static/resources/view/narcic/dashboard.js
-          grep -q 'update-progress-track' overlay/www/luci-static/resources/narcic/narcic.css
-          grep -q 'payload.log' overlay/www/luci-static/resources/view/narcic/dashboard.js
+          test "$(grep -o 'narcic-update-btn' overlay/www/luci-static/resources/view/narcic/dashboard-v106.js | wc -l)" -ge 1
+          grep -q 'narcic-update-progress' overlay/www/luci-static/resources/view/narcic/dashboard-v106.js
+          grep -q 'update-progress-track' overlay/www/luci-static/resources/narcic/narcic-v106.css
+          grep -q 'log-text' overlay/www/luci-static/resources/view/narcic/dashboard-v106.js
+          grep -q 'dashboard-v106' overlay/usr/share/luci/menu.d/luci-app-narcic.json
+          test ! -e overlay/www/luci-static/resources/view/narcic/dashboard.js
+          python3 - <<'PY'
+          import re
+          s=open('overlay/www/luci-static/resources/view/narcic/dashboard-v106.js').read()
+          eng=re.search(r'data-page=\\"engines\\"(.*?)data-page=\\"',s,re.S).group(1)
+          assert 'narcic-update-btn' not in eng, 'update button still on engines page'
+          assert s.count('id=\\"narcic-update-btn\\"')==1
+          assert 'v1.0.6' in s and 'log-text' in s
+          print('UI_CONTRACT_OK update button only in Settings, v1.0.6 visible')
+          PY
           grep -q 'installing:$tag:' overlay/usr/sbin/narcic-ctl || grep -q 'installing:' overlay/usr/sbin/narcic-ctl
           ! grep -q 'sysupgrade -k' overlay/usr/sbin/narcic-ctl
           test -x overlay/usr/bin/aether
           test -f overlay/usr/share/luci/menu.d/luci-app-narcic.json
-          test -f overlay/www/luci-static/resources/view/narcic/dashboard.js
+          test -f overlay/www/luci-static/resources/view/narcic/dashboard-v106.js
           test -f overlay/etc/uci-defaults/99-narcic-webui
           find overlay -type f | sort
 
+      - name: Preflight nft rules and log endpoint
+        run: |
+          set -e
+          sudo apt-get install -y -qq nftables jq >/dev/null
+          sed -n "/^table inet narcic {/,/^NFT$/p" overlay/usr/sbin/narcic-ctl | sed '$d' > /tmp/nft.conf
+          cat /tmp/nft.conf
+          sudo nft -c -f /tmp/nft.conf && echo NFT_RULES_OK
+          sh -n overlay/usr/sbin/narcic-ctl && echo CTL_SYNTAX_OK
+          sudo mkdir -p /etc/narcic && echo 'test [ERROR] [routing] nft apply sample' | sudo tee /etc/narcic/narcic.log >/dev/null
+          echo 1.0.6 | sudo tee /etc/narcic/version >/dev/null
+          out=$(sh overlay/usr/sbin/narcic-ctl log-text)
+          echo "$out" | head -5
+          echo "$out" | grep -q 'nft apply sample' && echo LOG_TEXT_OK
+          sh overlay/usr/sbin/narcic-ctl log-json | jq -e '.data.log | length > 0' >/dev/null && echo LOG_JSON_OK
       - name: Preflight sing-box config (1.13 schema)
         run: |
           set -e
@@ -139,7 +164,7 @@ jobs:
         run: |
           set -e
           man=$(find ib/bin/targets -name '*.manifest' | head -1); echo "MANIFEST=$man"; test -n "$man"
-          for p in rpcd luci-base luci-theme-vantage luci-app-store kmod-ath9k-htc kmod-carl9170 kmod-rtl8192cu kmod-rtl8xxxu wpad-basic-mbedtls; do grep -q "^$p - " "$man" || { echo "MISSING $p"; exit 1; }; done
+          for p in rpcd luci-base luci-theme-vantage luci-app-store kmod-ath9k-htc kmod-carl9170 kmod-rtl8192cu kmod-rtl8xxxu wpad-basic-mbedtls nftables kmod-nft-nat jq curl; do grep -q "^$p - " "$man" || { echo "MISSING $p"; exit 1; }; done
           test -x "$GITHUB_WORKSPACE/overlay/usr/sbin/uhttpd"
           test -x "$GITHUB_WORKSPACE/overlay/usr/bin/sing-box"
           test -x "$GITHUB_WORKSPACE/overlay/usr/bin/aether"
@@ -147,21 +172,20 @@ jobs:
           img=$(find ib/bin/targets -name '*friendlyarm_nanopi-r2s*squashfs-sysupgrade.img.gz' | head -1)
           test -n "$img"; echo "IMG=$img"; ls -lh "$img"
           mkdir -p out
-          cp "$img" out/narcic-kwrt-v1.0.5-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz
-          cd out && sha256sum *.img.gz > SHA256SUMS-v1.0.5.txt && ls -l && cat SHA256SUMS-v1.0.5.txt
+          cp "$img" out/narcic-kwrt-v1.0.6-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz
+          cd out && sha256sum *.img.gz > SHA256SUMS-v1.0.6.txt && ls -l && cat SHA256SUMS-v1.0.6.txt
           echo PREFLIGHT_OK
       - uses: actions/upload-artifact@v4
         with:
-          name: narcic-v1.0.5-r2s-fast
+          name: narcic-v1.0.6-r2s-fast
           path: out/
-      - name: Publish Release v1.0.5
+      - name: Publish Release v1.0.6
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.5
-          name: Narcic Kwrt v1.0.5 - update in Settings + green progress + log fix (ready to test)
+          tag_name: v1.0.6
+          name: Narcic Kwrt v1.0.6 - nft-apply fix + plain-text log + cache-busted UI (ready to test)
           body: |
-            Update button moved from Engines to Settings only, with a clear green 0% to 100% progress bar for download and for install (install advances to 95% before reboot, 100% shown when latest). Log page fixed: frontend now unwraps data.data.log and backend strips control characters so unified Narcic+system+kernel log JSON parses. v1.0.4 LAN routing fix preserved unchanged.
-            Test: open Settings, update to v1.0.5 watching green download then install progress, confirm no update button on Engines, open Log and confirm entries show, connect Aether and open YouTube, update check says v1.0.5 is latest.
+            Fixes nft-apply failure (explicit tcp match, priority before fw4, exact nft error shown), log page now plain-text capped output that cannot break on JSON, dashboard renamed dashboard-v106.js with green v1.0.6 badge so browser cache cannot serve the old UI (update button only in Settings). Test: update from Settings, confirm green v1.0.6 badge and no update button on Engines, open Log and confirm entries, connect Aether and open YouTube, update check says v1.0.6 is latest.
             Assembled with Kwrt ImageBuilder (prebuilt Kwrt) + Narcic overlay only; ready to test, not hardware-confirmed.
             Aether core rev: ${{ env.AETHER_REV }}
           files: out/*
