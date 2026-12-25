@@ -164,7 +164,7 @@ jobs:
         run: |
           set -e
           man=$(find ib/bin/targets -name '*.manifest' | head -1); echo "MANIFEST=$man"; test -n "$man"
-          for p in rpcd luci-base luci-theme-vantage luci-app-store kmod-ath9k-htc kmod-carl9170 kmod-rtl8192cu kmod-rtl8xxxu wpad-basic-mbedtls nftables kmod-nft-nat jq curl; do grep -q "^$p - " "$man" || { echo "MISSING $p"; exit 1; }; done
+          for p in rpcd luci-base luci-theme-vantage luci-app-store kmod-ath9k-htc kmod-carl9170 kmod-rtl8192cu kmod-rtl8xxxu wpad-basic-mbedtls nftables-json kmod-nft-nat jq curl; do grep -q "^$p - " "$man" || { echo "MISSING $p"; exit 1; }; done
           test -x "$GITHUB_WORKSPACE/overlay/usr/sbin/uhttpd"
           test -x "$GITHUB_WORKSPACE/overlay/usr/bin/sing-box"
           test -x "$GITHUB_WORKSPACE/overlay/usr/bin/aether"
