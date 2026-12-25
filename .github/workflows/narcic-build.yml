@@ -51,12 +51,26 @@ jobs:
           cp -rf devices/rockchip_armv8/. openwrt/
           cp -rf devices openwrt/
           cd openwrt
+          function git_clone_path() {
+            trap 'rm -rf "$tmpdir"' EXIT
+            branch="$1" rurl="$2" mv="$3"
+            [[ "$mv" != "mv" ]] && shift 2 || shift 3
+            rootdir="$PWD"; tmpdir="$(mktemp -d)" || exit 1
+            if [ ${#branch} -lt 10 ]; then git clone -b "$branch" --depth 1 --filter=blob:none --sparse "$rurl" "$tmpdir"; cd "$tmpdir";
+            else git clone --filter=blob:none --sparse "$rurl" "$tmpdir"; cd "$tmpdir"; git checkout $branch; fi
+            git sparse-checkout init --cone; git sparse-checkout set $@
+            [[ "$mv" != "mv" ]] && cp -rn ./* $rootdir/ || mv -n $@/* $rootdir/$@/
+            cd $rootdir
+          }
+          export -f git_clone_path
           chmod +x devices/common/diy.sh
           /bin/bash devices/common/diy.sh
           cp -f devices/common/.config .config 2>/dev/null || true
           cat devices/rockchip_armv8/.config >> .config
-          if [ -f devices/rockchip_armv8/diy.sh ]; then chmod +x devices/rockchip_armv8/diy.sh; /bin/bash devices/rockchip_armv8/diy.sh || true; fi
+          if [ -f devices/rockchip_armv8/diy.sh ]; then chmod +x devices/rockchip_armv8/diy.sh; /bin/bash devices/rockchip_armv8/diy.sh; fi
           cp -Rf ./diy/* ./ || true
+          cp -rn devices/common/patches devices/rockchip_armv8/ 2>/dev/null || true
+          find "devices/rockchip_armv8/patches" -maxdepth 1 -type f -name '*.patch' ! -name '*.revert.patch' ! -name '*.bin.patch' -print0 | sort -z | xargs -I % -t -0 -n 1 sh -c "patch -d './' --no-backup-if-mismatch -p1 -F 1 -i '%'" || true
           # verify Narcic pieces landed
           test -x files/usr/bin/aether
           test -f package/luci-app-narcic/Makefile
