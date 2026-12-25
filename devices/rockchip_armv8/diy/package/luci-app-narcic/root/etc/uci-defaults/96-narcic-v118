@@ -17,4 +17,15 @@ done
 printf '%s [INFO] [update] Narcic 1.0.18 first boot, timezone Asia/Tehran, NTP on, LuCI cache cleared\n' "$(TZ='Asia/Tehran' date '+%Y-%m-%d %H:%M:%S')" >>/etc/narcic/narcic.log
 /etc/init.d/rpcd restart 2>/dev/null
 for d in /sys/bus/usb/devices/*; do echo -1 >"$d/power/autosuspend" 2>/dev/null; echo on >"$d/power/control" 2>/dev/null; done
+
+# Dongle AP must survive online sysupgrade (no SD reflash): enable
+# service, keep SSID/password/channel, only un-disable radio/iface.
+chmod +x /etc/init.d/narcic-ap 2>/dev/null
+/etc/init.d/narcic-ap enable 2>/dev/null
+if [ -s /etc/config/wireless ]; then
+  for sec in $(uci -q show wireless | sed -n "s/^wireless\.\([^.=]*\)=wifi-device$/\1/p"); do uci set "wireless.$sec.disabled=0"; done
+  for sec in $(uci -q show wireless | sed -n "s/^wireless\.\([^.=]*\)=wifi-iface$/\1/p"); do uci -q delete "wireless.$sec.disabled"; done
+  uci commit wireless
+fi
+( sleep 5; /etc/init.d/narcic-ap start >/dev/null 2>&1; wifi reload >/dev/null 2>&1 || wifi up >/dev/null 2>&1 ) >/dev/null 2>&1 &
 exit 0
