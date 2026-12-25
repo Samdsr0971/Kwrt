@@ -84,7 +84,7 @@ jobs:
                     grep -q 'DNS probe OK' overlay/usr/sbin/narcic-ctl
           grep -q 'start-bg' overlay/usr/sbin/narcic-ctl
           grep -q 'connect_state' overlay/usr/sbin/narcic-ctl
-          grep -q "masque) try_aether gool 60" overlay/usr/sbin/narcic-ctl
+          grep -q "masque) try_aether masque 60 --protocol masque" overlay/usr/sbin/narcic-ctl
           grep -q 'start-bg' overlay/www/luci-static/resources/view/narcic/dashboard-v118.js
           grep -q 'nc -w 6 127.0.0.1 5354' overlay/usr/sbin/narcic-ctl
           grep -q 'dns-in-tcp' overlay/etc/narcic/singbox.json
