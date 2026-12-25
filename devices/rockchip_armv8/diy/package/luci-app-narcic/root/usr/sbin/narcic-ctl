@@ -631,8 +631,8 @@ wg_connect(){
 
 update_check(){
   cur=$(cat $BASE/version 2>/dev/null || echo 0.0.0)
-  api=$(curl -fsSL --connect-timeout 10 --max-time 25 https://api.github.com/repos/Samdsr0971/Kwrt/releases/latest) || api=""
-  if [ -z "$api" ] && connected; then api=$(curl -fsSL --connect-timeout 10 --max-time 25 --socks5-hostname 127.0.0.1:1819 https://api.github.com/repos/Samdsr0971/Kwrt/releases/latest); fi
+  api=$(curl -fsSL -H 'Cache-Control: no-cache' --connect-timeout 10 --max-time 25 "https://api.github.com/repos/Samdsr0971/Kwrt/releases/latest?ts=$(date +%s)") || api=""
+  if [ -z "$api" ] && connected; then api=$(curl -fsSL -H 'Cache-Control: no-cache' --connect-timeout 10 --max-time 25 --socks5-hostname 127.0.0.1:1819 "https://api.github.com/repos/Samdsr0971/Kwrt/releases/latest?ts=$(date +%s)"); fi
   # Parse the sysupgrade asset itself with jq (first size/digest in the
   # JSON can belong to SHA256SUMS and made updates abort/mismatch).
   printf '%s' "$api" >/tmp/narcic/update-api.json
