@@ -85,6 +85,8 @@ jobs:
           grep -q 'log-github' overlay/usr/sbin/narcic-ctl
           grep -q 'sanitize_log' overlay/usr/sbin/narcic-ctl
           grep -q 'strip_ansi' overlay/usr/sbin/narcic-ctl
+          grep -q 'Wi-Fi read-back' overlay/usr/sbin/narcic-ctl
+          grep -q 'wifiSaved' overlay/www/luci-static/resources/view/narcic/dashboard-v108.js
           grep -q 'wifi-pass-eye' overlay/www/luci-static/resources/view/narcic/dashboard-v108.js
           grep -q 'nrc-log-github' overlay/www/luci-static/resources/view/narcic/dashboard-v108.js
           grep -q "execCommand('copy')" overlay/www/luci-static/resources/view/narcic/dashboard-v108.js
