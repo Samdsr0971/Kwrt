@@ -1,9 +1,0 @@
-#!/bin/sh
-# v1.0.6 first boot after update: drop stale LuCI caches so the new
-# cache-busted dashboard is served, and leave a visible log marker.
-rm -rf /tmp/luci-* /var/run/luci-* 2>/dev/null
-sed -i '\#^/etc/narcic/$#d' /etc/sysupgrade.conf 2>/dev/null
-mkdir -p /etc/narcic
-printf '%s [INFO] [update] Narcic 1.0.6 first boot, LuCI cache cleared\n' "$(date '+%Y-%m-%d %H:%M:%S')" >>/etc/narcic/narcic.log
-/etc/init.d/rpcd restart 2>/dev/null
-exit 0
