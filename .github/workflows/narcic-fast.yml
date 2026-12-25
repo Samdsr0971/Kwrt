@@ -73,7 +73,7 @@ jobs:
           grep -q 'nrc-exit-loc' overlay/www/luci-static/resources/view/narcic/dashboard-v109.js
           grep -q 'rtl8xxxu_send_beacon_frame' overlay/usr/sbin/narcic-ctl
           ! grep -q '"inbound": \["dns-in"\], "outbound": "aether"' overlay/etc/narcic/singbox.json
-          grep -q 'DNS hijack probe' overlay/usr/sbin/narcic-ctl
+          grep -q 'DNS acceptance failed' overlay/usr/sbin/narcic-ctl
           grep -q -- '--gool' overlay/usr/sbin/narcic-ctl
           grep -q "exit-loc '!IR'" overlay/usr/sbin/narcic-ctl
           grep -q 'log-github' overlay/usr/sbin/narcic-ctl
