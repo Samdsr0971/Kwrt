@@ -4,7 +4,7 @@ uci set system.@system[0].zonename='Asia/Tehran'
 uci commit system
 mkdir -p /etc/narcic/aether-keys && chmod 700 /etc/narcic/aether-keys
 touch /etc/narcic/narcic.log
-grep -qx '/etc/narcic/' /etc/sysupgrade.conf 2>/dev/null || echo '/etc/narcic/' >> /etc/sysupgrade.conf
+sed -i '\#^/etc/narcic/$#d' /etc/sysupgrade.conf 2>/dev/null
 grep -qx '/etc/config/narcic' /etc/sysupgrade.conf 2>/dev/null || echo '/etc/config/narcic' >> /etc/sysupgrade.conf
 /etc/init.d/narcic enable
 exit 0
