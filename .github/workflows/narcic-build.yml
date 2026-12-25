@@ -83,6 +83,13 @@ jobs:
           grep -q '^CONFIG_TARGET_DEVICE_rockchip_armv8_DEVICE_friendlyarm_nanopi-r2s=y' .config
           ! grep -q '^CONFIG_TARGET_mediatek=y' .config
           grep -E 'CONFIG_PACKAGE_(luci-app-narcic|sing-box|curl|luci-theme-vantage|luci-app-store|kmod-ath9k-htc)=' .config || true
+          # v1.0.1 menu gate: uhttpd must survive defconfig, nginx must not
+          grep -q '^CONFIG_PACKAGE_uhttpd=y' .config
+          grep -q '^CONFIG_PACKAGE_uhttpd-mod-ubus=y' .config
+          grep -q '^CONFIG_PACKAGE_rpcd=y' .config
+          grep -q '^CONFIG_PACKAGE_luci-app-narcic=y' .config
+          ! grep -q '^CONFIG_PACKAGE_luci-nginx=y' .config
+          grep -E 'CONFIG_PACKAGE_(uhttpd|uhttpd-mod-ubus|rpcd|luci|nginx|luci-nginx)=' .config || true
       - name: Download sources
         working-directory: openwrt
         run: make download -j8 || make download -j1 V=s
@@ -90,24 +97,59 @@ jobs:
         working-directory: openwrt
         run: |
           make -j$(($(nproc)+1)) || make -j1 V=s
+      - name: Preflight rootfs and controls (menu must answer)
+        run: |
+          set -e
+          root=$(find openwrt/build_dir -maxdepth 3 -type d -name 'root-*' | head -1)
+          echo "ROOTFS=$root"; test -n "$root"
+          # web server + LuCI pieces in the built rootfs, not only source
+          test -x "$root/usr/sbin/uhttpd"
+          test -x "$root/etc/init.d/uhttpd"
+          ls "$root/etc/rc.d/" | grep -E 'S[0-9]+uhttpd'
+          test -x "$root/sbin/rpcd" || test -x "$root/usr/sbin/rpcd"
+          test -f "$root/www/index.html"
+          test -f "$root/usr/share/luci/menu.d/luci-app-narcic.json"
+          test -f "$root/usr/share/rpcd/acl.d/luci-app-narcic.json"
+          test -f "$root/www/luci-static/resources/view/narcic/dashboard.js"
+          test -x "$root/usr/sbin/narcic-ctl"
+          test -x "$root/etc/init.d/narcic"
+          test -x "$root/usr/bin/aether"
+          file "$root/usr/bin/aether" | grep -i aarch64
+          test -f "$root/etc/uci-defaults/99-narcic-webui"
+          grep -qx '1.0.1' "$root/etc/narcic/version"
+          # nginx must not fight uhttpd for port 80
+          if [ -e "$root/etc/rc.d/S80nginx" ] || ls "$root/etc/rc.d/" | grep -q nginx; then echo "nginx still enabled"; exit 1; fi
+          # manifest agrees
+          man=$(find openwrt/bin/targets -name '*.manifest' | head -1); echo "MANIFEST=$man"; test -n "$man"
+          grep -E '^(uhttpd|uhttpd-mod-ubus|rpcd|luci-app-narcic|luci-base) - ' "$man"
+          ! grep -E '^luci-nginx - ' "$man"
+          # page <-> backend contract: every narcic-ctl command the page
+          # calls must exist in the backend case list
+          dash="$root/www/luci-static/resources/view/narcic/dashboard.js"
+          ctl="$root/usr/sbin/narcic-ctl"
+          for cmd in status-json log-json log-clear wifi-json wifi-set update-check update-apply update-status set-main set-language start stop scan; do
+            grep -q "$cmd" "$ctl" || { echo "backend missing $cmd"; exit 1; }
+          done
+          grep -q 'admin/services/narcic' "$root/usr/share/luci/menu.d/luci-app-narcic.json" || grep -q 'services' "$root/usr/share/luci/menu.d/luci-app-narcic.json"
+          echo PREFLIGHT_OK
       - name: Package release image
         run: |
           img=$(find openwrt/bin/targets -name '*friendlyarm_nanopi-r2s*squashfs-sysupgrade.img.gz' | head -1)
           test -n "$img"; echo "IMG=$img"
           mkdir -p out
-          cp "$img" out/narcic-kwrt-v1.0.0-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz
-          cd out && sha256sum *.img.gz > SHA256SUMS-v1.0.0.txt && ls -l && cat SHA256SUMS-v1.0.0.txt
+          cp "$img" out/narcic-kwrt-v1.0.1-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz
+          cd out && sha256sum *.img.gz > SHA256SUMS-v1.0.1.txt && ls -l && cat SHA256SUMS-v1.0.1.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: narcic-v1.0.0-r2s
+          name: narcic-v1.0.1-r2s
           path: out/
-      - name: Publish Release v1.0.0
+      - name: Publish Release v1.0.1
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.0
-          name: Narcic Kwrt v1.0.0 - Stage 1 Aether (ready to test)
+          tag_name: v1.0.1
+          name: Narcic Kwrt v1.0.1 - Stage 1 Aether (ready to test)
           body: |
-            Stage 1: Aether alone on Kwrt 25.12 for NanoPi R2S. Ready to test, not hardware-confirmed.
+            Stage 1: Aether alone on Kwrt 25.12 for NanoPi R2S. Ready to test, not hardware-confirmed. v1.0.1 fixes the menu web server (uhttpd; v1.0.0 refused connection at 10.0.0.1 while dongle internet worked). One manual flash from v1.0.0 is needed because its menu/update page could not open; after that, online update from inside the menu.
             Services -> Narcic Gateway. English default, Persian selectable. Log page covers OpenWrt + Narcic errors.
             Online update from inside the menu (GitHub Releases), settings kept. TL-WN821N dongle AP: NarcicGateway.
             Aether core rev: ${{ env.AETHER_REV }}

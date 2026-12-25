@@ -1,0 +1,18 @@
+#!/bin/sh
+# Narcic v1.0.1: guarantee the LuCI menu answers on 10.0.0.1.
+# v1.0.0 hardware test: dongle internet worked, menu refused connection
+# because Kwrt's nginx LuCI server did not come up. Use uhttpd.
+if [ -x /etc/init.d/nginx ]; then
+	/etc/init.d/nginx disable 2>/dev/null
+	/etc/init.d/nginx stop 2>/dev/null
+fi
+uci -q set uhttpd.main.home='/www'
+uci -q delete uhttpd.main.listen_http
+uci -q add_list uhttpd.main.listen_http='0.0.0.0:80'
+uci -q add_list uhttpd.main.listen_http='[::]:80'
+uci -q set uhttpd.main.rfc1918_filter='0'
+uci -q commit uhttpd
+/etc/init.d/rpcd enable 2>/dev/null
+/etc/init.d/uhttpd enable 2>/dev/null
+/etc/init.d/uhttpd restart 2>/dev/null
+exit 0
