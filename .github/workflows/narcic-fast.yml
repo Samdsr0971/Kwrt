@@ -86,6 +86,8 @@ jobs:
             [ -d "$d" ] && cp -rf "$d/." overlay/ && rm -rf "$d"
           done
           find overlay -name '*uhttpd*' -o -name '*sing-box*' | head -20
+          sudo chmod -R a+rX overlay
+          rm -rf overlay/lib/apk
           rm -f overlay/.PKGINFO overlay/.SIGN.* overlay/.pre-install overlay/.post-install 2>/dev/null || true
           chmod +x overlay/usr/sbin/uhttpd overlay/usr/bin/sing-box overlay/etc/init.d/uhttpd overlay/etc/init.d/sing-box 2>/dev/null || true
           test -x overlay/usr/sbin/uhttpd
@@ -103,6 +105,9 @@ jobs:
         working-directory: ib
         run: |
           set -e
+          # Kwrt ImageBuilder repositories.conf points at their local disk
+          sed -i 's|file://www/wwwroot/dl.openwrt.ai|https://dl.openwrt.ai|g' repositories.conf
+          cat repositories.conf
           profile=$(make info 2>/dev/null | grep -oE '^[a-z0-9_.-]*nanopi-r2s[a-z0-9_.-]*' | head -1)
           echo "PROFILE=$profile"; test -n "$profile"
           make image PROFILE="$profile" FILES="$GITHUB_WORKSPACE/overlay" PACKAGES="\
