@@ -17,6 +17,14 @@ log_add(){ # level source message
   logger -t narcic "[$1][$2] $3" 2>/dev/null
 }
 json_esc(){ printf '%s' "$1" | tr -d '\000-\010\013\014\016-\037' | sed 's/\\/\\\\/g; s/"/\\"/g' | tr '\n\r\t' '   '; }
+strip_ansi(){ esc=$(printf '\033'); sed "s/${esc}\[[0-9;]*[A-Za-z]//g; s/${esc}\][^\a]*\a//g"; }
+sanitize_log(){ strip_ansi | redact | sed -E \
+  -e 's/([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}/[mac-redacted]/g' \
+  -e 's/\b10\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\b/[private-ip]/g' \
+  -e 's/\b192\.168\.[0-9]{1,3}\.[0-9]{1,3}\b/[private-ip]/g' \
+  -e 's/\b172\.(1[6-9]|2[0-9]|3[01])\.[0-9]{1,3}\.[0-9]{1,3}\b/[private-ip]/g' \
+  -e 's/(ghp_|github_pat_)[A-Za-z0-9_]+/[token-redacted]/g' \
+  -e 's#https://[^ ]*(token|key|password|secret)=[^ &]*#[redacted-url]#gi'; }
 wan_ip(){ ip -4 addr show dev "$(ip route show default 2>/dev/null | awk '{print $5; exit}')" 2>/dev/null | awk '/inet /{sub(/\/.*/,"",$2); print $2; exit}'; }
 aether_pid(){ pidof aether 2>/dev/null; }
 port_open(){ netstat -lnt 2>/dev/null | grep -q '127.0.0.1:1819' || ss -lnt 2>/dev/null | grep -q ':1819'; }
@@ -145,33 +153,68 @@ start_aether(){
     timeout 30 /usr/bin/aether --register all --log-level info >>"$LOGF" 2>&1 || log_add WARN aether "register returned non-zero; core will enroll on start"
   fi
   killswitch_on
-  log_add INFO aether "starting Aether protocol=$proto scan=$scan sni=$sni bind=127.0.0.1:1819"
-  /usr/bin/aether --bind 127.0.0.1:1819 --protocol "$proto" --scan "$scan" --ip v4 \
-    --masque-sni "$sni" --tls-ciphers 'ALL:!aPSK:!ECDSA+SHA1:!3DES' \
-    --tls-groups 'X25519MLKEM768:X25519:P-256:P-384' --disable-extension-permutation \
-    --quick-reconnect --log-level info >>"$LOGF" 2>&1 &
-  echo $! >/tmp/narcic/aether.pid
-  i=0; while [ $i -lt 45 ]; do port_open && break; sleep 1; i=$((i+1)); done
-  if ! port_open; then log_add ERROR aether "did not listen on 1819 in 45s"; echo "$(msg 'Aether did not start; see Log' 'Aether راه نیفتاد؛ لاگ را ببینید')"; return 1; fi
-  ex=$(exit_ip); wan=$(wan_ip)
-  if [ -n "$ex" ] && [ "$ex" != "$wan" ]; then
+  # v1.0.8 foreign-exit strategy (Aether docs / Valid strategy): plain
+  # MASQUE from Iran exits in Tehran (loc=IR) so YouTube stays blocked
+  # even though routing/DNS work. --gool dials the WireGuard hop via a
+  # public NAT64 (GB/NL/FI/US) so the exit is abroad; --exit-loc '!IR'
+  # refuses an Iranian exit. Fallbacks keep the tunnel up if gool fails.
+  try_aether(){ # label wait_seconds mode_flags...
+    lbl=$1; wait_s=$2; shift 2
+    killall aether 2>/dev/null; sleep 1; rm -f /tmp/narcic/exit_ip /tmp/narcic/exit_loc
+    log_add INFO aether "starting Aether mode=$lbl scan=$scan sni=$sni bind=127.0.0.1:1819"
+    /usr/bin/aether --bind 127.0.0.1:1819 "$@" --scan "$scan" --ip v4 \
+      --masque-sni "$sni" --tls-ciphers 'ALL:!aPSK:!ECDSA+SHA1:!3DES' \
+      --tls-groups 'X25519MLKEM768:X25519:P-256:P-384' --disable-extension-permutation \
+      --quick-reconnect --log-level info >>"$LOGF" 2>&1 &
+    echo $! >/tmp/narcic/aether.pid
+    i=0; while [ $i -lt "$wait_s" ]; do port_open && break; sleep 1; i=$((i+1)); done
+    port_open || { log_add WARN aether "mode=$lbl did not listen on 1819 in ${wait_s}s"; return 1; }
+    trace=$(curl -s --max-time 10 --socks5-hostname 127.0.0.1:1819 https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null)
+    ex=$(printf '%s' "$trace" | sed -n 's/^ip=//p' | head -1)
+    exloc=$(printf '%s' "$trace" | sed -n 's/^loc=//p' | head -1)
+    [ -n "$ex" ] || ex=$(exit_ip)
+    wan=$(wan_ip)
+    log_add INFO aether "mode=$lbl exit_ip=$ex exit_loc=${exloc:-unknown} wan=$wan"
+    if [ -z "$ex" ] || [ "$ex" = "$wan" ]; then
+      log_add WARN aether "mode=$lbl tunnel not verified (exit=$ex wan=$wan)"; return 1
+    fi
+    if [ "$exloc" = IR ] && [ "$lbl" != masque-plain ]; then
+      log_add WARN aether "mode=$lbl exit is Iran (loc=IR); trying next mode for foreign exit"; return 1
+    fi
+    echo "$ex" >/tmp/narcic/exit_ip; echo "${exloc:-}" >/tmp/narcic/exit_loc
+    return 0
+  }
+  ok=0
+  case "$proto" in
+    wireguard|wg) try_aether wg 60 --wg && ok=1 ;;
+    gool) try_aether gool 90 --gool --exit-loc '!IR' --nat64 GB,NL,FI,US && ok=1 ;;
+    mim) try_aether mim 90 --mim --exit-loc '!IR' && ok=1 ;;
+    *)
+      try_aether gool 90 --gool --exit-loc '!IR' --nat64 GB,NL,FI,US && ok=1
+      [ $ok = 1 ] || { try_aether masque-exitloc 60 --masque --exit-loc '!IR' && ok=1; }
+      [ $ok = 1 ] || { log_add WARN aether "foreign-exit modes failed; falling back to plain MASQUE (exit may be Iran, YouTube may stay blocked)"; try_aether masque-plain 45 --masque && ok=1; }
+      ;;
+  esac
+  if [ $ok = 1 ]; then
+    ex=$(cat /tmp/narcic/exit_ip); exloc=$(cat /tmp/narcic/exit_loc 2>/dev/null)
     if ! routing_up; then
-      routing_down; killswitch_off; rm -f /tmp/narcic/exit_ip /tmp/narcic/since
+      routing_down; killswitch_off; rm -f /tmp/narcic/exit_ip /tmp/narcic/exit_loc /tmp/narcic/since
       uci set narcic.main.enabled=0; uci commit narcic
       log_add ERROR routing "LAN routing failed; rolled back, LAN restored direct"
       nfterr=$(tr '\n' ' ' </tmp/narcic/nft-error.txt 2>/dev/null | cut -c1-220)
       echo "$(msg "Aether up but LAN routing failed at stage $ROUTE_STAGE: $nfterr" "Aether بالا آمد ولی مسیریابی LAN در مرحله $ROUTE_STAGE نشد: $nfterr")"; return 1
     fi
-    echo "$ex" >/tmp/narcic/exit_ip; date +%s >/tmp/narcic/since
+    date +%s >/tmp/narcic/since
     t=$(curl -s -o /dev/null --max-time 8 --socks5-hostname 127.0.0.1:1819 -w '%{time_total}' https://www.youtube.com/generate_204 2>/dev/null)
     [ -n "$t" ] && awk -v t="$t" 'BEGIN{printf "%d", t*1000}' >/tmp/narcic/ping_ms
     killswitch_off
     uci set narcic.main.enabled=1; uci commit narcic
-    log_add INFO aether "connected, exit IP verified"
-    echo "$(msg 'Aether connected' 'Aether متصل شد')"
+    log_add INFO aether "connected, exit IP verified loc=${exloc:-unknown}"
+    echo "$(msg "Aether connected (exit ${exloc:-?})" "Aether متصل شد (خروج ${exloc:-?})")"
   else
-    log_add ERROR aether "SOCKS up but exit IP not verified (exit=$ex wan=$wan)"
-    echo "$(msg 'Aether port up but tunnel not verified; see Log' 'پورت Aether بالا آمد ولی تونل تأیید نشد؛ لاگ را ببینید')"; return 1
+    killswitch_off
+    log_add ERROR aether "no Aether mode verified (gool/masque); see Log"
+    echo "$(msg 'Aether did not connect; see Log' 'Aether وصل نشد؛ لاگ را ببینید')"; return 1
   fi
 }
 stop_all(){ routing_down; killswitch_off; killall aether 2>/dev/null; rm -f /tmp/narcic/exit_ip /tmp/narcic/since /tmp/narcic/ping_ms; uci set narcic.main.enabled=0; uci commit narcic; log_add INFO narcic "stopped"; echo "$(msg 'Disconnected' 'قطع شد')"; }
@@ -255,13 +298,13 @@ case "$1" in
  restart) stop_all >/dev/null; start_aether ;;
  scan) log_add INFO aether "scan requested"; stop_all >/dev/null; start_aether ;;
  status-json)
-   ex=$(cat /tmp/narcic/exit_ip 2>/dev/null); wan=$(wan_ip); en=0; connected && [ -n "$ex" ] && en=1
+   ex=$(cat /tmp/narcic/exit_ip 2>/dev/null); exloc=$(cat /tmp/narcic/exit_loc 2>/dev/null); wan=$(wan_ip); en=0; connected && [ -n "$ex" ] && en=1
    since=$(cat /tmp/narcic/since 2>/dev/null || echo 0); now=$(date +%s); up=0; [ "$since" -gt 0 ] && up=$((now-since))
    temp=$(cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null); [ -n "$temp" ] && temp=$((temp/1000)) || temp=0
    tx=$(awk '/br-lan/{print $2}' /proc/net/dev); rx=$(awk '/br-lan/{print $10}' /proc/net/dev)
    ping=$(cat /tmp/narcic/ping_ms 2>/dev/null || echo 0)
-   printf '{"enabled":%s,"engine":"aether","profile":"aether","wan_ip":"%s","exit_ip":"%s","uptime_s":%s,"rx_mb":%s,"tx_mb":%s,"temp_c":%s,"version":"%s","language":"%s","engines":{"aether":%s},"profiles":[{"id":"aether","name":"aether","engine":"aether","ping":%s}],"settings":{"kill_switch":%s,"lan_bypass":%s,"aether_default":%s}}\n' \
-     "$en" "$wan" "$ex" "$up" "$((${rx:-0}/1048576))" "$((${tx:-0}/1048576))" "$temp" "$(cat $BASE/version)" "$LANG_SEL" "$en" "${ping:-0}" "$(uci_get kill_switch)" "$(uci_get lan_bypass)" "$(uci_get aether_default)" ;;
+   printf '{"enabled":%s,"engine":"aether","profile":"aether","wan_ip":"%s","exit_ip":"%s","exit_loc":"%s","uptime_s":%s,"rx_mb":%s,"tx_mb":%s,"temp_c":%s,"version":"%s","language":"%s","engines":{"aether":%s},"profiles":[{"id":"aether","name":"aether","engine":"aether","ping":%s}],"settings":{"kill_switch":%s,"lan_bypass":%s,"aether_default":%s}}\n' \
+     "$en" "$wan" "$ex" "$exloc" "$up" "$((${rx:-0}/1048576))" "$((${tx:-0}/1048576))" "$temp" "$(cat $BASE/version)" "$LANG_SEL" "$en" "${ping:-0}" "$(uci_get kill_switch)" "$(uci_get lan_bypass)" "$(uci_get aether_default)" ;;
  log-add) shift; lvl=$1; src=$2; shift 2; log_add "$lvl" "$src" "$*" ;;
  log-text|log-json)
    # v1.0.6 log fix: plain text first (no JSON to break), capped at 220
@@ -269,7 +312,7 @@ case "$1" in
    { echo "=== Narcic $(cat $BASE/version 2>/dev/null) log ==="; tail -n 120 "$LOGF" 2>/dev/null;
      echo "=== system ==="; logread 2>/dev/null | tail -n 70 | sed 's/^/[system] /';
      echo "=== kernel ==="; dmesg 2>/dev/null | tail -n 30 | sed 's/^/[kernel] /'; } \
-     | tr -d '\000-\010\013\014\016-\037' > /tmp/narcic/logall.txt
+     | strip_ansi | tr -d '\000-\010\013\014\016-\037' > /tmp/narcic/logall.txt
    lvl=${2:-all}
    if [ "$lvl" != all ]; then grep -i "\[$lvl\]\|===" /tmp/narcic/logall.txt > /tmp/narcic/logf.txt 2>/dev/null && mv /tmp/narcic/logf.txt /tmp/narcic/logall.txt; fi
    if [ "$1" = log-json ]; then
@@ -282,6 +325,24 @@ case "$1" in
      cat /tmp/narcic/logall.txt
    fi ;;
  log-clear) : >"$LOGF"; log_add INFO log "log cleared by user"; echo ok ;;
+ log-sanitize)
+   "$0" log-text all 2>/dev/null | sanitize_log | tail -n 220 ;;
+ set-github-token)
+   tok=$(sed -n 1p /tmp/narcic-gh-token.txt 2>/dev/null); rm -f /tmp/narcic-gh-token.txt
+   if [ -n "$tok" ]; then uci set narcic.main.github_token="$tok"; uci commit narcic; log_add INFO log "GitHub token saved on router by user (value never logged)"; echo ok;
+   else uci -q delete narcic.main.github_token; uci commit narcic; log_add INFO log "GitHub token removed from router"; echo ok; fi ;;
+ log-github)
+   # No token is embedded. Only a token Reza entered on the router is used.
+   tok=$(uci_get github_token)
+   if [ -z "$tok" ]; then echo "NO_TOKEN"; exit 0; fi
+   "$0" log-text all 2>/dev/null | sanitize_log | tail -n 220 > /tmp/narcic/log-github.txt
+   body=$(printf 'Narcic %s log (sanitized on router)\n\n```\n%s\n```\n' "$(cat $BASE/version)" "$(cat /tmp/narcic/log-github.txt)")
+   payload=$(printf '%s' "$body" | jq -Rs '{title:"Narcic log from router",body:.}')
+   resp=$(curl -s --max-time 30 -X POST -H "Authorization: Bearer $tok" -H "Accept: application/vnd.github+json" \
+     https://api.github.com/repos/Samdsr0971/Kwrt/issues -d "$payload" 2>/dev/null)
+   url=$(printf '%s' "$resp" | sed -n 's/.*"html_url": *"\([^"]*\)".*/\1/p' | head -1)
+   if [ -n "$url" ]; then log_add INFO log "sanitized log sent to GitHub issue"; echo "$url";
+   else log_add ERROR log "GitHub log send failed: $(printf '%s' "$resp" | head -c 200 | sanitize_log)"; echo "ERROR"; fi ;;
  wifi-json)
    ssid=$(uci -q get wireless.@wifi-iface[0].ssid); ch=$(uci -q get wireless.@wifi-device[0].channel)
    dongle=0; ls /sys/class/ieee80211/*/device/driver >/dev/null 2>&1 && dongle=1
