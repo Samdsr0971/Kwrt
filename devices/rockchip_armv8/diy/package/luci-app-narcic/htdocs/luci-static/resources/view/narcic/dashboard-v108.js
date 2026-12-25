@@ -42,7 +42,7 @@ var T = {
 	pingDone: 'سنجش پینگ انجام شد — کم‌پینگ‌ترین بالا آمد',
 	pinging: 'در حال سنجش…', pingAll: 'سنجش پینگ همه',
 	ssidEmpty: 'نام وای‌فای خالی است', ssidLong: 'نام وای‌فای باید حداکثر ۳۲ کاراکتر باشد',
-	wifiPassShort: 'رمز وای‌فای باید دست‌کم ۸ حرف باشد (یا خالی = بدون رمز)',
+	wifiPassShort: 'رمز وای‌فای باید دست‌کم ۸ حرف باشد (یا خالی = بدون رمز)', wifiSaved: 'وای‌فای دانگل ذخیره و اعمال شد ✓ اگر با وای‌فای وصل بودید با نام/رمز جدید دوباره وصل شوید.',
 	emailBad: 'ایمیل حساب Firefox را درست بزنید.',
 	needConfig: 'فایل کانفیگ را انتخاب کنید یا متنش را بچسبانید.',
 	needNord: 'نام کاربری و رمز سرویس NordVPN را بزنید یا فایل کانفیگ بدهید.',
@@ -1228,8 +1228,12 @@ function initPanel(root) {
 			}
 			warnNote(root, 'wifi', '');
 			return run(root, b, function() {
-				return NarcicAPI.saveWifi({ ssid: ssid, pass: pass, channel: chan, on: on });
-			}, null, true).catch(function() {});
+				return NarcicAPI.saveWifi({ ssid: ssid, pass: pass, channel: chan, on: on })
+					.then(function(out) {
+						if (String(out || '').trim() !== 'ok')
+							throw new Error(String(out || '').trim() || T.failed);
+					});
+			}, T.wifiSaved, true).catch(function() {});
 		}
 		if (page === 'log') {
 			if (text.indexOf('تازه‌سازی') >= 0) {
