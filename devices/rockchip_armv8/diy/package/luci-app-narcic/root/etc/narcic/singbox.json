@@ -1,57 +1,24 @@
 {
- "log": {
-  "level": "info"
- },
+ "log": {"level": "info", "timestamp": true},
  "dns": {
-  "servers": [
-   {
-    "type": "https",
-    "tag": "remote",
-    "server": "1.1.1.1",
-    "detour": "aether"
-   }
-  ],
+  "servers": [{"type": "https", "tag": "remote", "server": "1.1.1.1", "detour": "aether"}],
   "final": "remote",
   "strategy": "ipv4_only"
  },
  "inbounds": [
-  {
-   "type": "tproxy",
-   "tag": "in",
-   "listen": "0.0.0.0",
-   "listen_port": 12345,
-   "network": [
-    "tcp",
-    "udp"
-   ]
-  }
+  {"type": "redirect", "tag": "in", "listen": "0.0.0.0", "listen_port": 12345},
+  {"type": "direct", "tag": "dns-in", "listen": "0.0.0.0", "listen_port": 5353, "network": "udp", "override_address": "1.1.1.1", "override_port": 53}
  ],
  "outbounds": [
-  {
-   "type": "socks",
-   "tag": "aether",
-   "server": "127.0.0.1",
-   "server_port": 1819,
-   "version": "5"
-  },
-  {
-   "type": "direct",
-   "tag": "direct"
-  }
+  {"type": "socks", "tag": "aether", "server": "127.0.0.1", "server_port": 1819, "version": "5", "udp_over_tcp": false},
+  {"type": "direct", "tag": "direct"}
  ],
  "route": {
   "rules": [
-   {
-    "action": "sniff"
-   },
-   {
-    "protocol": "dns",
-    "action": "hijack-dns"
-   },
-   {
-    "ip_is_private": true,
-    "outbound": "direct"
-   }
+   {"action": "sniff"},
+   {"inbound": ["dns-in"], "outbound": "aether"},
+   {"protocol": "dns", "action": "hijack-dns"},
+   {"ip_is_private": true, "outbound": "direct"}
   ],
   "final": "aether",
   "auto_detect_interface": true,
