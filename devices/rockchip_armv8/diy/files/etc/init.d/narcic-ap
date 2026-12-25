@@ -57,8 +57,16 @@ setup_ap() {
 	local iface
 	iface="$(uci -q show wireless | sed -n "s/^wireless\.\([^.=]*\)=wifi-iface$/\1/p" | head -n1)"
 	if [ -n "$iface" ] && [ -n "$(uci -q get "wireless.$iface.ssid")" ]; then
-		nlog INFO "AP از قبل تنظیم شده است (iface=$iface)؛ چیزی بازنویسی نشد"
+		# v1.0.18: after sysupgrade the preserved wireless config can
+		# have radio/iface disabled; SSID/password/channel are kept,
+		# but AP must be re-enabled and brought up (dongle died after
+		# dashboard update, Reza had to reflash SD).
+		uci set "wireless.$radio.disabled=0"
+		uci -q delete "wireless.$iface.disabled"
+		uci commit wireless
+		nlog INFO "AP از قبل تنظیم شده (iface=$iface)؛ SSID/رمز/کانال حفظ شد، رادیو فعال و Wi-Fi بالا آورده می‌شود"
 		touch /etc/narcic-ap.done
+		wifi reload >/dev/null 2>&1 || wifi up >/dev/null 2>&1
 		return 0
 	fi
 	uci set "wireless.$radio.disabled=0"
