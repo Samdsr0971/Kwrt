@@ -494,7 +494,7 @@ function initPanel(root) {
 		'<small>پیش‌فرض ولید: shuffle خاموش و SNI برابر chatgpt.com؛ shuffle فقط با انتخاب خودت روشن می‌شود.</small>' +
 		'<label class="chk"><input type="checkbox" id="ae-psiphon-tick"' + (get('aether_psiphon_tick', '0') === '1' ? ' checked' : '') + '> Psiphon — تیک بزن لوکیشن‌ها بیاید؛ نزن خودکار (Aether تنها)</label>' +
 		'<div id="ae-psiphon-box" class="nrc-carrier-box" style="display:none">' +
-		'<label>حالت زنجیره Psiphon<select id="ae-psiphon-mode" class="input">' + opts([['chain','Chain — سایفون داخل Aether'],['reverse','Reverse — Aether از داخل سایفون'],['only','Only — فقط سایفون']], get('aether_psiphon_mode', 'chain')) + '</select></label>' +
+		'<small>زنجیره ثابت: Aether ← Psiphon؛ حامل Psiphon داخل Aether و خروج نهایی Psiphon است. گزینه دیگری نیست.</small>' +
 		'<input id="ae-psiphon-search" class="input" placeholder="جستجوی لوکیشن سایفون…">' +
 		'<div class="nrc-loc-grid">' + [['auto', 'خودکار Auto'], ['AT', 'اتریش AT'], ['AU', 'استرالیا AU'], ['BE', 'بلژیک BE'], ['BG', 'بلغارستان BG'], ['CA', 'کانادا CA'], ['CH', 'سوئیس CH'], ['CZ', 'چک CZ'], ['DE', 'آلمان DE'], ['DK', 'دانمارک DK'], ['EE', 'استونی EE'], ['ES', 'اسپانیا ES'], ['FI', 'فنلاند FI'], ['FR', 'فرانسه FR'], ['GB', 'انگلستان GB'], ['HR', 'کرواسی HR'], ['HU', 'مجارستان HU'], ['IE', 'ایرلند IE'], ['IN', 'هند IN'], ['IT', 'ایتالیا IT'], ['JP', 'ژاپن JP'], ['KR', 'کره جنوبی KR'], ['LV', 'لتونی LV'], ['MX', 'مکزیک MX'], ['NL', 'هلند NL'], ['NO', 'نروژ NO'], ['PL', 'لهستان PL'], ['PT', 'پرتغال PT'], ['RO', 'رومانی RO'], ['RS', 'صربستان RS'], ['SE', 'سوئد SE'], ['SG', 'سنگاپور SG'], ['SK', 'اسلواکی SK'], ['UA', 'اوکراین UA'], ['US', 'آمریکا US']].map(function(c){return '<label class="nrc-loc-row"><input type="radio" name="ae-psiphon-region" value="'+c[0]+'"'+(c[0]===get('aether_psiphon_region','auto')?' checked':'')+'> '+c[1]+'</label>';}).join('') + '</div>' +
 		'</div>' +
@@ -507,7 +507,6 @@ function initPanel(root) {
 		'<label>Endpoint<input id="ae-server" class="input" placeholder="خالی = اسکن خودکار" value="' + get('aether_server', '') + '"></label>' +
 		'<label>پورت<input id="ae-port" class="input" inputmode="numeric" value="' + get('aether_port', '') + '"></label>' +
 		'<label>نسخه IP<select id="ae-ip" class="input">' + opts([['v4','IPv4'],['v6','IPv6'],['both','IPv4 + IPv6']], get('aether_ip', 'v4')) + '</select></label>' +
-		'<div id="ae-nat64-box"><label>NAT64<select id="ae-nat64" class="input">' + opts([['auto','Auto'],['off','Off'],['NL','NL'],['GB','GB'],['FI','FI'],['US','US']], get('aether_nat64', 'auto')) + '</select></label></div>' +
 		'<h4>کشور خروج</h4><small>GB/NL/FI/US با NAT64؛ بقیه تلاش با exit-loc و ممکن است در دسترس نباشد. ترکیه در Aether نیست و فقط تلاش است.</small>' +
 		'<input id="nrc-exit-search" class="input" placeholder="جستجوی کشور…">' +
 		'<div id="nrc-exit-list" class="nrc-loc-grid nrc-exit-grid">' +
@@ -542,7 +541,6 @@ function initPanel(root) {
 			var p = $('#ae-protocol').value;
 			var overMasque = (p === 'masque' || p === 'mim' || p === 'wg-over-masque');
 			$('#ae-masque-box').style.display = overMasque ? '' : 'none';
-			$('#ae-nat64-box').style.display = (p === 'wg-over-masque') ? '' : 'none';
 		}
 		$('#ae-protocol').addEventListener('change', syncBoxes); syncBoxes();
 		$('#ae-other').addEventListener('change', function(ev) {
@@ -578,9 +576,9 @@ function initPanel(root) {
 				$('#ae-fragment-size').value, $('#ae-fragment-delay').value,
 				$('#ae-ech').checked ? '1' : '0', $('#ae-scan').value, $('#ae-obf').value,
 				$('#ae-opener').value, $('#ae-fingerprint').value, $('#ae-server').value,
-				$('#ae-port').value, $('#ae-ip').value, $('#ae-nat64').value, loc,
+				$('#ae-port').value, $('#ae-ip').value, 'auto', loc,
 				$('#ae-dns').value,
-				$('#ae-psiphon-tick').checked ? '1' : '0', $('#ae-psiphon-mode').value,
+				$('#ae-psiphon-tick').checked ? '1' : '0', 'chain',
 				(root.querySelector('input[name="ae-psiphon-region"]:checked') || {}).value || 'auto',
 				$('#ae-tor-tick').checked ? '1' : '0', $('#ae-tor-mode').value,
 				(root.querySelector('input[name="ae-tor-region"]:checked') || {}).value || 'auto'
@@ -606,6 +604,8 @@ function initPanel(root) {
 			var state = head.split(':')[0], msg = head.slice(state.length + 1);
 			$('#ae-scan-status').textContent = msg || '';
 			var list = $('#ae-scan-list'); list.innerHTML = '';
+			if (lines.length) { var ep0 = lines[0], i0 = ep0.lastIndexOf(':');
+				$('#ae-server').value = ep0.slice(0, i0); $('#ae-port').value = ep0.slice(i0 + 1); }
 			lines.forEach(function(ep) {
 				var b = document.createElement('button');
 				b.className = 'btn nrc-ep-btn'; b.textContent = ep; b.setAttribute('dir', 'ltr');
@@ -626,7 +626,9 @@ function initPanel(root) {
 				else if (state === 'ok') {
 					var first = $('#ae-scan-list .nrc-ep-btn');
 					if (first) { var ep = first.textContent, i = ep.lastIndexOf(':');
-						$('#ae-server').value = ep.slice(0, i); $('#ae-port').value = ep.slice(i + 1); }
+						$('#ae-server').value = ep.slice(0, i); $('#ae-port').value = ep.slice(i + 1);
+						logPanel('INFO', 'panel-scan', 'endpoint/port در فیلدها نشست و ذخیره می‌شود: ' + ep);
+						saveProfile(); }
 					Toast.show(root, $('#ae-scan-status').textContent);
 				} else if (state === 'error') Toast.show(root, $('#ae-scan-status').textContent, true);
 			}).catch(function() { if (n < 90) setTimeout(function() { pollScan(n + 1); }, 2000); });
@@ -640,7 +642,7 @@ function initPanel(root) {
 		});
 		ctl(['scan-status']).then(renderScan).catch(function() {});
 		function renderIdentity(out) {
-			var names = { warp: 'WARP', masque: 'MASQUE', gool: 'gool (WARP-in-WARP)' };
+			var names = { state: 'وضعیت', wg: 'WireGuard', 'wg-inner': 'WARP-in-WARP داخلی', masque: 'MASQUE', 'mim-inner': 'MASQUE-in-MASQUE داخلی', gool: 'WireGuard over MASQUE' };
 			$('#ae-identity').innerHTML = String(out || '').split('\n').filter(Boolean).map(function(l) {
 				var p = l.split('|');
 				return '<div class="nrc-id-row"><b>' + (names[p[0]] || p[0]) + '</b> ' +
@@ -648,7 +650,11 @@ function initPanel(root) {
 					' <span dir="ltr">' + (p[2] || '') + '</span> ' + (p[3] || '') + '</div>';
 			}).join('') || 'هویت‌ها هنوز خوانده نشده‌اند';
 		}
-		function loadIdentity() { ctl(['identity-status']).then(renderIdentity).catch(function() {}); }
+		function loadIdentity(n) { ctl(['identity-status']).then(function(out) {
+			renderIdentity(out);
+			if (/^state\|registering/m.test(out) && (n || 0) < 80)
+				setTimeout(function() { loadIdentity((n || 0) + 1); }, 3000);
+		}).catch(function() {}); }
 		loadIdentity();
 		$('#ae-keys-btn').addEventListener('click', function() {
 			logPanel('INFO', 'panel-identity', 'دکمه گرفتن کلیدها زده شد');
