@@ -6,15 +6,24 @@
  "dns": {
   "servers": [
    {
-    "type": "https",
+    "type": "tcp",
     "tag": "remote",
     "server": "1.1.1.1",
+    "server_port": 53,
     "detour": "aether"
    },
    {
     "type": "https",
     "tag": "backup",
+    "server": "1.1.1.1",
+    "detour": "aether",
+    "tls": { "enabled": true, "server_name": "cloudflare-dns.com" }
+   },
+   {
+    "type": "tcp",
+    "tag": "backup2",
     "server": "8.8.8.8",
+    "server_port": 53,
     "detour": "aether"
    }
   ],
@@ -62,7 +71,8 @@
     "action": "hijack-dns"
    },
    {
-    "action": "sniff"
+    "action": "sniff",
+    "override_destination": true
    },
    {
     "protocol": "dns",
