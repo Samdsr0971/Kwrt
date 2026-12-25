@@ -1,0 +1,388 @@
+/* Narcic Gateway panel — redesigned theme, scoped under .nrc2 so LuCI
+   chrome is untouched. Palette/RTL from NarcicGateway-for-MuseAI.txt. */
+
+/* ==================== توکن‌های طراحی ==================== */
+.nrc2{
+  --font:"Vazirmatn","Vazir","IRANSansX","Segoe UI",Tahoma,"Noto Sans Arabic",sans-serif;
+  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  --radius:14px;
+  --radius-s:10px;
+  --sidebar-w:264px;
+  --speed:.18s;
+}
+.nrc2[data-theme="dark"]{
+  color-scheme:dark;
+  --bg:#0a0f15;
+  --surface:#101823;
+  --surface-2:#0c131c;
+  --surface-3:#172030;
+  --border:#1e2a3a;
+  --border-2:#2a3a4f;
+  --text:#e8eff7;
+  --text-2:#9db0c5;
+  --text-3:#657a92;
+  --accent:#3ddc97;
+  --accent-strong:#19b877;
+  --accent-soft:rgba(61,220,151,.12);
+  --accent-line:rgba(61,220,151,.35);
+  --danger:#f47c7c;
+  --danger-soft:rgba(244,124,124,.12);
+  --warn:#f5b74e;
+  --info:#6db3f2;
+  --shadow:0 10px 32px rgba(2,8,16,.45);
+  --map-dot:rgba(61,220,151,.34);
+  --map-bg:rgba(61,220,151,.05);
+}
+.nrc2[data-theme="light"]{
+  color-scheme:light;
+  --bg:#eef2f7;
+  --surface:#ffffff;
+  --surface-2:#f6f8fb;
+  --surface-3:#edf1f7;
+  --border:#dfe6ee;
+  --border-2:#c9d4e0;
+  --text:#182430;
+  --text-2:#4e6278;
+  --text-3:#8a9bb0;
+  --accent:#0da26e;
+  --accent-strong:#0a8a5d;
+  --accent-soft:rgba(13,162,110,.1);
+  --accent-line:rgba(13,162,110,.3);
+  --danger:#d9534f;
+  --danger-soft:rgba(217,83,79,.1);
+  --warn:#c98a1b;
+  --info:#2f7fd0;
+  --shadow:0 8px 24px rgba(24,42,60,.08);
+  --map-dot:rgba(13,162,110,.3);
+  --map-bg:rgba(13,162,110,.05);
+}
+
+/* ==================== پایه ==================== */
+.nrc2, .nrc2 *{box-sizing:border-box}
+.nrc2{-webkit-text-size-adjust:100%}
+.nrc2{
+  margin:0;font-family:var(--font);background:var(--bg);color:var(--text);
+  font-size:14.5px;line-height:1.75;
+}
+.nrc2 button{font-family:inherit}
+.nrc2 svg.ic{width:18px;height:18px;flex:none;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;vertical-align:middle}
+.nrc2 ::selection{background:var(--accent-soft)}
+.nrc2 :focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:6px}
+.nrc2 ::-webkit-scrollbar{width:9px;height:9px}
+.nrc2 ::-webkit-scrollbar-thumb{background:var(--border-2);border-radius:99px}
+.nrc2 ::-webkit-scrollbar-track{background:transparent}
+
+/* ==================== چیدمان کلی ==================== */
+.nrc2 .app{display:flex;min-height:100vh}
+.nrc2 .sidebar{
+  width:var(--sidebar-w);flex:none;position:fixed;inset-block:0;inset-inline-start:0;
+  background:var(--surface);border-inline-end:1px solid var(--border);
+  display:flex;flex-direction:column;z-index:50;
+}
+.nrc2 .main{
+  flex:1;min-width:0;margin-inline-start:var(--sidebar-w);
+  display:flex;flex-direction:column;
+}
+.nrc2 .content{width:100%;max-width:1180px;margin:0 auto;padding:clamp(14px,2.6vw,26px);display:grid;gap:18px;align-content:start}
+
+/* ==================== سایدبار ==================== */
+.nrc2 .brand{display:flex;align-items:center;gap:12px;padding:18px 18px 14px}
+.nrc2 .brand .mark{
+  width:42px;height:42px;flex:none;border-radius:12px;display:grid;place-items:center;
+  background:linear-gradient(135deg,var(--accent-strong),var(--accent));
+  color:#04160d;font-weight:800;font-size:20px;
+  box-shadow:0 4px 14px var(--accent-line);
+}
+.nrc2 .brand b{display:block;font-size:15.5px;letter-spacing:.2px}
+.nrc2 .brand small{color:var(--text-3);font-size:11.5px}
+.nrc2 .nav{flex:1;overflow-y:auto;padding:4px 12px 12px;display:flex;flex-direction:column;gap:2px}
+.nrc2 .nav-group{margin-top:14px;padding:0 10px;color:var(--text-3);font-size:11px;font-weight:700;letter-spacing:.06em}
+.nrc2 .nav-group:first-child{margin-top:4px}
+.nrc2 .nav-btn{
+  display:flex;align-items:center;gap:11px;width:100%;padding:9px 11px;margin-top:2px;
+  background:none;border:0;border-radius:var(--radius-s);color:var(--text-2);
+  font-size:13.5px;cursor:pointer;text-align:start;transition:all var(--speed);position:relative;
+}
+.nrc2 .nav-btn:hover{background:var(--surface-3);color:var(--text)}
+.nrc2 .nav-btn.on{background:var(--accent-soft);color:var(--accent);font-weight:700}
+.nrc2 .nav-btn.on::before{
+  content:"";position:absolute;inset-inline-start:-12px;top:22%;bottom:22%;width:3px;
+  border-radius:99px;background:var(--accent);
+}
+.nrc2 .side-foot{
+  margin:12px;padding:13px 14px;border-radius:var(--radius-s);
+  background:var(--surface-2);border:1px solid var(--border);font-size:11.5px;color:var(--text-3);line-height:2;
+}
+.nrc2 .side-foot b{display:flex;align-items:center;gap:8px;color:var(--text-2);font-size:12.5px}
+.nrc2 .dot{width:8px;height:8px;border-radius:99px;background:var(--text-3);flex:none}
+.nrc2 .dot.ok{background:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+.nrc2 .dot.off{background:var(--danger);box-shadow:0 0 0 3px var(--danger-soft)}
+
+/* ==================== نوار بالا ==================== */
+.nrc2 .topbar{
+  position:sticky;top:0;z-index:40;display:flex;align-items:center;gap:12px;
+  padding:12px clamp(14px,2.6vw,26px);
+  background:color-mix(in srgb,var(--bg) 82%,transparent);
+  backdrop-filter:blur(10px);border-bottom:1px solid var(--border);
+}
+.nrc2 .menu-btn{display:none}
+.nrc2 .topbar h1{margin:0;font-size:16.5px;font-weight:800;white-space:nowrap}
+.nrc2 .topbar .spacer{flex:1}
+.nrc2 .chip{
+  display:inline-flex;align-items:center;gap:7px;padding:5px 12px;border-radius:99px;
+  background:var(--surface);border:1px solid var(--border);font-size:12px;color:var(--text-2);white-space:nowrap;
+}
+.nrc2 .chip b{color:var(--text);font-weight:700}
+.nrc2 .chip.hide-sm{display:inline-flex}
+.nrc2 .icon-btn{
+  width:36px;height:36px;flex:none;display:grid;place-items:center;border-radius:var(--radius-s);
+  background:var(--surface);border:1px solid var(--border);color:var(--text-2);cursor:pointer;transition:all var(--speed);
+}
+.nrc2 .icon-btn:hover{color:var(--accent);border-color:var(--accent-line)}
+
+/* ==================== کارت و بخش‌ها ==================== */
+.nrc2 .page{display:none;flex-direction:column;gap:18px}
+.nrc2 .page.on{display:flex}
+.nrc2 .card{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);box-shadow:var(--shadow)}
+.nrc2 .card-h{
+  display:flex;align-items:center;gap:12px;flex-wrap:wrap;
+  padding:15px 20px;border-bottom:1px solid var(--border);
+}
+.nrc2 .card-h h3{margin:0;font-size:14.5px;font-weight:800}
+.nrc2 .card-h small{display:block;color:var(--text-3);font-size:11.5px;font-weight:400;margin-top:1px}
+.nrc2 .card-h .spacer{flex:1}
+.nrc2 .card-b{padding:18px 20px;display:flex;flex-direction:column;gap:14px}
+.nrc2 .note{
+  margin:0;padding:11px 14px;border-radius:var(--radius-s);font-size:12.5px;color:var(--text-2);
+  background:var(--surface-2);border:1px solid var(--border);border-inline-start:3px solid var(--info);line-height:1.9;
+}
+.nrc2 .note.warn{border-inline-start-color:var(--warn)}
+
+/* ==================== دکمه‌ها ==================== */
+.nrc2 .btn{
+  display:inline-flex;align-items:center;justify-content:center;gap:8px;
+  padding:10px 18px;border-radius:var(--radius-s);border:1px solid var(--border);
+  background:var(--surface-2);color:var(--text);font-size:13.5px;font-weight:600;
+  cursor:pointer;transition:all var(--speed);text-decoration:none;
+}
+.nrc2 .btn:hover{border-color:var(--border-2);background:var(--surface-3)}
+.nrc2 .btn.primary{
+  background:linear-gradient(135deg,var(--accent-strong),var(--accent));
+  border-color:transparent;color:#04160d;
+}
+.nrc2 .btn.primary:hover{filter:brightness(1.07)}
+.nrc2 .btn.danger{background:var(--danger-soft);border-color:transparent;color:var(--danger)}
+.nrc2 .btn.sm{padding:6px 13px;font-size:12px;border-radius:9px}
+.nrc2 .btn.block{width:100%}
+
+/* ==================== فرم‌ها ==================== */
+.nrc2 .field{display:flex;flex-direction:column;gap:6px}
+.nrc2 .field>label{font-size:12px;font-weight:700;color:var(--text-2)}
+.nrc2 .input{
+  width:100%;padding:10px 14px;border-radius:var(--radius-s);font-family:inherit;font-size:13.5px;
+  background:var(--surface-2);border:1px solid var(--border);color:var(--text);transition:border-color var(--speed);
+}
+.nrc2 .input:focus{outline:none;border-color:var(--accent)}
+.nrc2 .input::placeholder{color:var(--text-3)}
+.nrc2 textarea.input{resize:vertical;min-height:88px;line-height:1.8}
+.nrc2 select.input{cursor:pointer}
+.nrc2 .check{display:flex;align-items:center;gap:9px;font-size:13px;color:var(--text-2);cursor:pointer}
+.nrc2 .check input{width:16px;height:16px;accent-color:var(--accent);cursor:pointer}
+.nrc2 .form-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:13px}
+
+/* ==================== کلید روشن/خاموش ==================== */
+.nrc2 .set-row{
+  display:flex;align-items:center;gap:14px;padding:13px 15px;border-radius:var(--radius-s);
+  background:var(--surface-2);border:1px solid var(--border);
+}
+.nrc2 .set-row .grow{flex:1;min-width:0}
+.nrc2 .set-row b{display:block;font-size:13.5px}
+.nrc2 .set-row small{display:block;color:var(--text-3);font-size:11.5px;margin-top:1px}
+.nrc2 .switch{
+  position:relative;width:44px;height:24px;flex:none;border-radius:99px;cursor:pointer;
+  background:var(--surface-3);border:1px solid var(--border-2);transition:all var(--speed);
+}
+.nrc2 .switch::after{
+  content:"";position:absolute;top:2px;inset-inline-start:2px;width:18px;height:18px;border-radius:99px;
+  background:var(--text-3);transition:all var(--speed);
+}
+.nrc2 .switch.on{background:var(--accent-soft);border-color:var(--accent)}
+.nrc2 .switch.on::after{inset-inline-start:22px;background:var(--accent)}
+
+/* ==================== داشبورد: قهرمان ==================== */
+.nrc2 .hero{position:relative;overflow:hidden}
+.nrc2 .hero-map{position:absolute;inset:0;opacity:.9;pointer-events:none}
+.nrc2 .hero-grid{
+  position:relative;display:grid;grid-template-columns:1fr auto;gap:24px;align-items:center;
+  padding:26px 28px;
+}
+.nrc2 .conn-state{display:flex;align-items:center;gap:10px;font-size:12.5px;color:var(--text-3);font-weight:700}
+.nrc2 .conn-state h2{margin:0;font-size:clamp(22px,4vw,30px);color:var(--text)}
+.nrc2 .conn-state.off h2{color:var(--danger)}
+.nrc2 .conn-state.ok h2{color:var(--accent)}
+.nrc2 .route-line{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:14px;font-size:13.5px}
+.nrc2 .route-line b{font-weight:700}
+.nrc2 .badge{
+  padding:3px 11px;border-radius:99px;font-size:11.5px;font-weight:700;
+  background:var(--accent-soft);color:var(--accent);border:1px solid var(--accent-line);
+}
+.nrc2 .meta-chips{display:flex;gap:8px;flex-wrap:wrap;margin-top:16px}
+.nrc2 .hero-hint{margin-top:14px;color:var(--text-3);font-size:12.5px}
+.nrc2 .hero-cta{display:flex;flex-direction:column;align-items:center;gap:12px;padding-inline-end:10px}
+.nrc2 .ring{
+  position:relative;width:118px;height:118px;border-radius:99px;cursor:pointer;border:0;
+  background:radial-gradient(circle at 50% 35%,var(--surface-3),var(--surface-2));
+  border:1px solid var(--border-2);display:grid;place-items:center;color:var(--accent);
+  transition:all var(--speed);
+}
+.nrc2 .ring::before{
+  content:"";position:absolute;inset:-9px;border-radius:99px;border:2px dashed var(--accent-line);
+  transition:transform 6s linear;
+}
+.nrc2 .ring:hover{transform:scale(1.04)}
+.nrc2 .ring.on{border-color:var(--accent);box-shadow:0 0 0 6px var(--accent-soft),0 0 34px var(--accent-line)}
+.nrc2 .ring.on::before{animation:nrc-spin 9s linear infinite}
+.nrc2 .ring svg{width:46px;height:46px;stroke-width:1.8}
+@keyframes nrc-spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.nrc2 .ring.on::before{animation:none}}
+.nrc2 .hero-cta span{font-size:12px;color:var(--text-3);font-weight:600}
+
+/* ==================== آمار ==================== */
+.nrc2 .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:14px}
+.nrc2 .stat{padding:16px 18px;display:flex;flex-direction:column;gap:9px}
+.nrc2 .stat .lbl{display:flex;align-items:center;gap:9px;color:var(--text-3);font-size:12px;font-weight:700}
+.nrc2 .stat .lbl svg{color:var(--accent)}
+.nrc2 .stat .val{font-size:22px;font-weight:800;font-variant-numeric:tabular-nums}
+.nrc2 .stat .val span{font-size:12px;font-weight:600;color:var(--text-3)}
+.nrc2 .bar{height:6px;border-radius:99px;background:var(--surface-3);overflow:hidden}
+.nrc2 .bar i{display:block;height:100%;border-radius:99px;background:linear-gradient(90deg,var(--accent-strong),var(--accent));transition:width .5s}
+
+/* ==================== شبکه‌های داخلی ==================== */
+.nrc2 .grid-2{display:grid;grid-template-columns:repeat(auto-fit,minmax(330px,1fr));gap:18px;align-items:start}
+.nrc2 .eng-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(148px,1fr));gap:11px}
+.nrc2 .eng{
+  display:flex;flex-direction:column;align-items:flex-start;gap:8px;padding:13px 14px;
+  border-radius:var(--radius-s);background:var(--surface-2);border:1px solid var(--border);
+  cursor:pointer;text-align:start;transition:all var(--speed);color:var(--text);
+}
+.nrc2 .eng:hover{border-color:var(--border-2);transform:translateY(-1px)}
+.nrc2 .eng .tag{
+  width:32px;height:32px;border-radius:9px;display:grid;place-items:center;font-size:12.5px;font-weight:800;
+  background:var(--surface-3);color:var(--text-2);
+}
+.nrc2 .eng b{font-size:13px}
+.nrc2 .eng small{font-size:11px;color:var(--text-3)}
+.nrc2 .eng.on{border-color:var(--accent-line);background:var(--accent-soft)}
+.nrc2 .eng.on .tag{background:var(--accent);color:#04160d}
+.nrc2 .eng.on small{color:var(--accent);font-weight:700}
+
+/* ==================== ردیف کانفیگ ==================== */
+.nrc2 .search-box{position:relative}
+.nrc2 .search-box svg{position:absolute;inset-inline-start:12px;top:50%;translate:0 -50%;color:var(--text-3);width:16px;height:16px}
+.nrc2 .search-box .input{padding-inline-start:38px}
+.nrc2 .cfg-list{display:flex;flex-direction:column;gap:9px}
+.nrc2 .cfg-row{
+  display:flex;align-items:center;gap:13px;padding:12px 14px;border-radius:var(--radius-s);
+  background:var(--surface-2);border:1px solid var(--border);flex-wrap:wrap;transition:border-color var(--speed);
+}
+.nrc2 .cfg-row:hover{border-color:var(--border-2)}
+.nrc2 .cfg-row.active{border-color:var(--accent-line);background:var(--accent-soft)}
+.nrc2 .flag{
+  width:36px;height:36px;flex:none;border-radius:10px;display:grid;place-items:center;
+  font-size:11.5px;font-weight:800;background:var(--surface-3);color:var(--text-2);letter-spacing:.03em;
+}
+.nrc2 .cfg-row.active .flag{background:var(--accent);color:#04160d}
+.nrc2 .cfg-row .grow{flex:1;min-width:140px}
+.nrc2 .cfg-row .grow b{display:block;font-size:13.5px}
+.nrc2 .cfg-row .grow small{color:var(--text-3);font-size:11.5px}
+.nrc2 .ping-bars{display:flex;align-items:flex-end;gap:3px;height:26px;flex:none}
+.nrc2 .ping-bars i{width:4px;border-radius:2px;background:var(--surface-3)}
+.nrc2 .ping-bars i.hi{background:var(--accent)}
+.nrc2 .ping-bars i.md{background:var(--warn)}
+.nrc2 .ping-bars i.lo{background:var(--danger)}
+.nrc2 .cfg-acts{display:flex;gap:7px;flex:none;flex-wrap:wrap}
+
+/* ==================== فوتر ==================== */
+.nrc2 .foot{
+  padding:16px clamp(14px,2.6vw,26px);border-top:1px solid var(--border);margin-top:auto;
+  color:var(--text-3);font-size:11.5px;display:flex;gap:10px;flex-wrap:wrap;justify-content:space-between;
+}
+
+/* ==================== نوتیفیکیشن ==================== */
+.nrc2 #toast{
+  position:fixed;bottom:20px;inset-inline-start:50%;translate:50% 0;z-index:100;
+  display:flex;flex-direction:column;gap:8px;align-items:center;pointer-events:none;
+}
+.nrc2 .toast{
+  padding:10px 18px;border-radius:99px;background:var(--surface-3);border:1px solid var(--border-2);
+  color:var(--text);font-size:13px;box-shadow:var(--shadow);animation:nrc-pop .25s ease;
+}
+@keyframes nrc-pop{from{opacity:0;translate:0 8px}}
+
+/* ==================== دراور موبایل ==================== */
+.nrc2 .backdrop{display:none;position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:45}
+
+/* ==================== ریسپانسیو ==================== */
+@media (max-width:960px){
+  .nrc2 .sidebar{transform:translateX(105%);transition:transform .25s ease;box-shadow:var(--shadow)}
+  .nrc2 [dir="rtl"] .sidebar{transform:translateX(105%)}
+  .nrc2 .sidebar.open{transform:translateX(0)}
+  .nrc2 .backdrop.show{display:block}
+  .nrc2 .main{margin-inline-start:0}
+  .nrc2 .menu-btn{display:grid}
+  .nrc2 .hero-grid{grid-template-columns:1fr;justify-items:start}
+  .nrc2 .hero-cta{flex-direction:row;padding:0}
+}
+@media (max-width:640px){
+  .nrc2 .chip.hide-sm{display:none}
+  .nrc2 .topbar h1{font-size:15px;overflow:hidden;text-overflow:ellipsis}
+  .nrc2 .card-h{padding:13px 15px}
+  .nrc2 .card-b{padding:15px}
+  .nrc2 .ping-bars{display:none}
+  .nrc2 .eng-grid{grid-template-columns:repeat(auto-fill,minmax(128px,1fr))}
+  .nrc2 .cfg-row .grow{min-width:100%}
+  .nrc2 .hero-grid{padding:20px 18px}
+}
+
+/* --- integration additions: focus, drag-over, log, print --- */
+.nrc2 .nav-btn:focus-visible, .nrc2 .ring:focus-visible, .nrc2 .btn:focus-visible,
+.nrc2 .eng:focus-visible, .nrc2 .switch:focus-visible, .nrc2 .icon-btn:focus-visible {
+  outline: 2px solid var(--accent); outline-offset: 2px; }
+.nrc2 textarea.drag-over { border-color: var(--accent); background: var(--accent-soft); }
+.nrc2 .toast.err { border-color: var(--danger); color: var(--danger); }
+.nrc2 .nrc-log { direction: ltr; text-align: left; font-family: var(--mono);
+  font-size: 12px; line-height: 1.7; white-space: pre-wrap; word-break: break-word;
+  max-height: 60vh; overflow: auto; background: var(--surface-2);
+  border: 1px solid var(--border); border-radius: var(--radius-s); padding: 12px; }
+.nrc2 .log-btns { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.nrc2 .log-btns .input { width: auto; }
+@media print {
+  .nrc2 .sidebar, .nrc2 .topbar, .nrc2 .backdrop, .nrc2 .foot, .nrc2 #toast { display: none !important; }
+  .nrc2 .main { margin: 0 !important; }
+  .nrc2 .page { display: none !important; }
+  .nrc2 .page.on { display: block !important; }
+}
+
+/* --- Windscribe captcha slider --- */
+.nrc2 .ws-captcha{display:flex;flex-direction:column;gap:10px}
+.nrc2 .ws-captcha-stage{position:relative;width:100%;max-width:520px;margin:0 auto;
+  border:1px solid var(--border);border-radius:var(--radius-s);overflow:hidden;background:var(--surface-2)}
+.nrc2 .ws-captcha-stage img{display:block;user-select:none;-webkit-user-drag:none}
+.nrc2 #windscribe-captcha-bg{width:100%;height:auto}
+.nrc2 #windscribe-captcha-piece{position:absolute;height:auto;pointer-events:none;
+  filter:drop-shadow(0 2px 6px rgba(0,0,0,.45))}
+.nrc2 .ws-captcha-track{position:relative;width:100%;max-width:520px;height:44px;margin:0 auto;
+  border:1px solid var(--border);border-radius:999px;background:var(--surface-2)}
+.nrc2 .ws-captcha-handle{position:absolute;top:3px;left:0;height:36px;min-width:84px;padding:0 14px;
+  display:flex;align-items:center;justify-content:center;border-radius:999px;cursor:grab;
+  background:var(--accent);color:#06251a;font-weight:800;font-size:13px;touch-action:none;user-select:none}
+.nrc2 .ws-captcha-handle:active{cursor:grabbing}
+.nrc2 .ws-captcha-handle:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+
+/* --- Update progress (Settings): green 0% -> 100% for download + install --- */
+.nrc2 .update-progress{margin-top:14px}
+.nrc2 .update-progress-head{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:8px;font-size:13px;color:var(--text-2)}
+.nrc2 .update-progress-head b{color:var(--accent);font-size:15px}
+.nrc2 .update-progress-track{height:14px;border-radius:99px;background:var(--surface-3);border:1px solid var(--border);overflow:hidden}
+.nrc2 .update-progress-track i{display:block;height:100%;width:0%;border-radius:99px;background:linear-gradient(90deg,var(--accent-strong),var(--accent));transition:width .6s ease}
+.nrc2 .update-progress-scale{display:flex;justify-content:space-between;margin-top:5px;font-size:11px;color:var(--text-3)}
