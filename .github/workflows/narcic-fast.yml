@@ -58,7 +58,11 @@ jobs:
           chmod +x overlay/usr/sbin/narcic-ctl overlay/usr/sbin/narcic-dongle-setup \
             overlay/etc/init.d/narcic overlay/etc/init.d/narcic-ap \
             overlay/etc/uci-defaults/* overlay/etc/hotplug.d/ieee80211/* 2>/dev/null || true
-          grep -qx '1.0.2' overlay/etc/narcic/version
+          grep -qx '1.0.3' overlay/etc/narcic/version
+          grep -q 'Narcic Gateway 1.0.3' overlay/www/luci-static/resources/view/narcic/dashboard.js
+          ! grep -q 'Narcic Gateway 1.0.0' overlay/www/luci-static/resources/view/narcic/dashboard.js
+          grep -q 'sysupgrade /tmp/narcic/fw.img.gz' overlay/usr/sbin/narcic-ctl
+          ! grep -q 'sysupgrade -k' overlay/usr/sbin/narcic-ctl
           test -x overlay/usr/bin/aether
           test -f overlay/usr/share/luci/menu.d/luci-app-narcic.json
           test -f overlay/www/luci-static/resources/view/narcic/dashboard.js
@@ -138,24 +142,23 @@ jobs:
           img=$(find ib/bin/targets -name '*friendlyarm_nanopi-r2s*squashfs-sysupgrade.img.gz' | head -1)
           test -n "$img"; echo "IMG=$img"; ls -lh "$img"
           mkdir -p out
-          cp "$img" out/narcic-kwrt-v1.0.2-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz
-          cd out && sha256sum *.img.gz > SHA256SUMS-v1.0.2.txt && ls -l && cat SHA256SUMS-v1.0.2.txt
+          cp "$img" out/narcic-kwrt-v1.0.3-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz
+          cd out && sha256sum *.img.gz > SHA256SUMS-v1.0.3.txt && ls -l && cat SHA256SUMS-v1.0.3.txt
           echo PREFLIGHT_OK
       - uses: actions/upload-artifact@v4
         with:
-          name: narcic-v1.0.2-r2s-fast
+          name: narcic-v1.0.3-r2s-fast
           path: out/
-      - name: Publish Release v1.0.2
+      - name: Publish Release v1.0.3
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.2
-          name: Narcic Kwrt v1.0.2 - LAN routing fix (ready to test)
+          tag_name: v1.0.3
+          name: Narcic Kwrt v1.0.3 - fast in-menu update fix (ready to test)
           body: |
-            LAN routing fix: v1.0.1 showed Aether connected with a real exit IP, but client traffic (e.g. YouTube) did not answer. Cause: the sing-box config used legacy DNS/sniff/dns-outbound fields removed in sing-box 1.13, so `sing-box check` failed, transparent routing never came up and the kill switch kept LAN blocked.
-            Fix: sing-box 1.13 config shipped and checked in this workflow, tproxy on 0.0.0.0:12345, client DNS hijacked into the tunnel (DoH via Aether), QUIC and IPv6 blocked while connected so YouTube uses TCP through Aether, connected state only after routing is verified, full rollback to direct LAN on failure.
-            Update from inside the menu (v1.0.1 menu works); no SD reflash needed.
-            Test: connect Aether, open YouTube on the LAN client, check exit IP differs from WAN, counters move, ping shows, disconnect restores direct internet, update check says v1.0.2 is latest.
+            In-menu update fix: download was fast but applying took very long and the footer stayed 1.0.0. Causes: sysupgrade ran with engines/routing still up and with -k package-restore, all of /etc/narcic was preserved (restoring the old version file over the new image), the footer version was hardcoded, and there was no progress/timeout/error status.
+            Fix: engines stopped before install, no -k, only config + Aether identity preserved, version stamps synced to 1.0.3 and checked in this workflow, staged status (downloading %/checking/installing/error) with elapsed time, download timeouts, size + SHA-256 verification against the GitHub release digest, single-flight lock.
+            Note: updating FROM v1.0.1/v1.0.2 still uses the old slow installer once; this fast installer applies to updates after v1.0.3 is installed.
+            Test: update from menu, watch staged status, router reboots, footer/version show 1.0.3, update check says latest, Aether connects and YouTube opens.
             Assembled with Kwrt ImageBuilder (prebuilt Kwrt) + Narcic overlay only; ready to test, not hardware-confirmed.
-            Services -> Narcic Gateway. English default, Persian selectable. Log page covers OpenWrt + Narcic errors.
             Aether core rev: ${{ env.AETHER_REV }}
           files: out/*
