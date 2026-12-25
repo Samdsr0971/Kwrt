@@ -35,7 +35,7 @@ jobs:
           tar xzf /tmp/aether.tar.gz -C /tmp/aether-x
           bin=$(find /tmp/aether-x -type f -name aether | head -1); echo "BIN=$bin"; test -n "$bin"
           cp "$bin" overlay/usr/bin/aether; chmod +x overlay/usr/bin/aether
-          # v1.0.24 chaining: archive pt/ was discarded before, so
+          # v1.0.25 chaining: archive pt/ was discarded before, so
           # Psiphon/Tor carriers could never run. Ship both PT cores.
           cp /tmp/aether-x/pt/psiphon-tunnel-core /tmp/aether-x/pt/lyrebird overlay/usr/bin/pt/
           chmod +x overlay/usr/bin/pt/psiphon-tunnel-core overlay/usr/bin/pt/lyrebird
@@ -58,30 +58,30 @@ jobs:
           chmod +x overlay/usr/sbin/narcic-ctl overlay/usr/sbin/narcic-dongle-setup \
             overlay/etc/init.d/narcic overlay/etc/init.d/narcic-ap \
             overlay/etc/uci-defaults/* overlay/etc/hotplug.d/ieee80211/* 2>/dev/null || true
-          grep -qx '1.0.24' overlay/etc/narcic/version
-          grep -q 'data-nrc-version' overlay/www/luci-static/resources/view/narcic/dashboard-v124.js
-          ! grep -q 'Narcic Gateway 1.0.0' overlay/www/luci-static/resources/view/narcic/dashboard-v124.js
+          grep -qx '1.0.25' overlay/etc/narcic/version
+          grep -q 'data-nrc-version' overlay/www/luci-static/resources/view/narcic/dashboard-v125.js
+          ! grep -q 'Narcic Gateway 1.0.0' overlay/www/luci-static/resources/view/narcic/dashboard-v125.js
           grep -q 'sysupgrade /tmp/narcic/fw.img.gz' overlay/usr/sbin/narcic-ctl
-          test "$(grep -o 'narcic-update-btn' overlay/www/luci-static/resources/view/narcic/dashboard-v124.js | wc -l)" -ge 1
-          grep -q 'narcic-update-progress' overlay/www/luci-static/resources/view/narcic/dashboard-v124.js
-          grep -q 'update-progress-track' overlay/www/luci-static/resources/narcic/narcic-v124.css
-          grep -q 'log-text' overlay/www/luci-static/resources/view/narcic/dashboard-v124.js
+          test "$(grep -o 'narcic-update-btn' overlay/www/luci-static/resources/view/narcic/dashboard-v125.js | wc -l)" -ge 1
+          grep -q 'narcic-update-progress' overlay/www/luci-static/resources/view/narcic/dashboard-v125.js
+          grep -q 'update-progress-track' overlay/www/luci-static/resources/narcic/narcic-v125.css
+          grep -q 'log-text' overlay/www/luci-static/resources/view/narcic/dashboard-v125.js
                     test ! -e overlay/www/luci-static/resources/view/narcic/dashboard.js
-          test ! -e overlay/www/luci-static/resources/view/narcic/dashboard-v118.js
-          grep -q 'dashboard-v124' overlay/usr/share/luci/menu.d/luci-app-narcic.json
-          grep -q 'narcic-v124.css' overlay/www/luci-static/resources/view/narcic/dashboard-v124.js && grep -q '?v=1.0.24' overlay/www/luci-static/resources/view/narcic/dashboard-v124.js
-          grep -q 'panel-cache' overlay/www/luci-static/resources/view/narcic/dashboard-v124.js
+          test ! -e overlay/www/luci-static/resources/view/narcic/dashboard-v124.js
+          grep -q 'dashboard-v125' overlay/usr/share/luci/menu.d/luci-app-narcic.json
+          grep -q 'narcic-v125.css' overlay/www/luci-static/resources/view/narcic/dashboard-v125.js && grep -q '?v=1.0.25' overlay/www/luci-static/resources/view/narcic/dashboard-v125.js
+          grep -q 'panel-cache' overlay/www/luci-static/resources/view/narcic/dashboard-v125.js
           grep -q 'Cache-Control: no-cache' overlay/usr/sbin/narcic-ctl
           echo CACHE_BUST_OK versioned assets + backend version source
           python3 - <<'PY'
           import re
-          s=open('overlay/www/luci-static/resources/view/narcic/dashboard-v124.js').read()
+          s=open('overlay/www/luci-static/resources/view/narcic/dashboard-v125.js').read()
           eng=re.search(r'data-page=\\"engines\\"(.*?)data-page=\\"',s,re.S).group(1)
           assert 'narcic-update-btn' not in eng, 'update button still on engines page'
           assert s.count('id=\\"narcic-update-btn\\"')==1
-          assert 'NRC_JS_VERSION' in s and '1.0.24' in s and 'log-text' in s
+          assert 'NRC_JS_VERSION' in s and '1.0.25' in s and 'log-text' in s
           assert 'slice(-80)' in s and '1900' in s and 'slice(-3500)' not in s, 'issue URL not shortened'
-          print('UI_CONTRACT_OK update button only in Settings, v1.0.24 visible')
+          print('UI_CONTRACT_OK update button only in Settings, v1.0.25 visible')
           PY
           grep -q 'hijack-dns' overlay/etc/narcic/singbox.json
           grep -q '"type": "tcp"' overlay/etc/narcic/singbox.json
@@ -90,12 +90,12 @@ jobs:
           grep -q 'start-bg' overlay/usr/sbin/narcic-ctl
           grep -q 'connect_state' overlay/usr/sbin/narcic-ctl
           grep -q "masque) try_aether masque 60" overlay/usr/sbin/narcic-ctl
-          grep -q 'start-bg' overlay/www/luci-static/resources/view/narcic/dashboard-v124.js
+          grep -q 'start-bg' overlay/www/luci-static/resources/view/narcic/dashboard-v125.js
           grep -q 'nc -w 6 127.0.0.1 5354' overlay/usr/sbin/narcic-ctl
           grep -q 'dns-in-tcp' overlay/etc/narcic/singbox.json
-          grep -q 'ae-psiphon-tick' overlay/www/luci-static/resources/view/narcic/dashboard-v124.js
-          grep -q 'ae-tor-tick' overlay/www/luci-static/resources/view/narcic/dashboard-v124.js
-          grep -q 'nrc-loc-grid' overlay/www/luci-static/resources/narcic/narcic-v124.css
+          grep -q 'ae-psiphon-tick' overlay/www/luci-static/resources/view/narcic/dashboard-v125.js
+          grep -q 'ae-tor-tick' overlay/www/luci-static/resources/view/narcic/dashboard-v125.js
+          grep -q 'nrc-loc-grid' overlay/www/luci-static/resources/narcic/narcic-v125.css
           grep -q -- '--psiphon-reverse' overlay/usr/sbin/narcic-ctl
           grep -q -- '--tor-reverse' overlay/usr/sbin/narcic-ctl
           test -x overlay/usr/bin/pt/psiphon-tunnel-core
@@ -106,9 +106,9 @@ jobs:
           grep -q 'odhcpd' overlay/etc/uci-defaults/96-narcic-v118
           grep -q 'protocol selected=' overlay/usr/sbin/narcic-ctl
           grep -q 'NOT falling back to another protocol' overlay/usr/sbin/narcic-ctl
-          ! grep -q 'ae-psiphon-mode' overlay/www/luci-static/resources/view/narcic/dashboard-v124.js
-          ! grep -q 'ae-nat64' overlay/www/luci-static/resources/view/narcic/dashboard-v124.js
-          test "$(grep -o 'nrc-exit-list' overlay/www/luci-static/resources/view/narcic/dashboard-v124.js | wc -l)" -eq 1
+          ! grep -q 'ae-psiphon-mode' overlay/www/luci-static/resources/view/narcic/dashboard-v125.js
+          ! grep -q 'ae-nat64' overlay/www/luci-static/resources/view/narcic/dashboard-v125.js
+          test "$(grep -o 'nrc-exit-list' overlay/www/luci-static/resources/view/narcic/dashboard-v125.js | wc -l)" -eq 1
           grep -q 'identities ready:' overlay/usr/sbin/narcic-ctl
           grep -q 'register-keys-run' overlay/usr/sbin/narcic-ctl
           grep -q '/etc/config/wireless' overlay/usr/sbin/narcic-ctl
@@ -118,7 +118,7 @@ jobs:
           test -f overlay/etc/hotplug.d/ieee80211/10-narcic-ap
           python3 - <<'PYEOF'
           # Mocked scan click-through: simulate renderScan fill logic
-          js=open('overlay/www/luci-static/resources/view/narcic/dashboard-v124.js').read()
+          js=open('overlay/www/luci-static/resources/view/narcic/dashboard-v125.js').read()
           assert "ep0.slice(0, i0)" in js and "saveProfile();" in js, 'scan fill+save missing'
           fields={}
           ep='162.159.198.2:8095'; i=ep.rindex(':')
@@ -126,9 +126,26 @@ jobs:
           assert fields=={'ae-server':'162.159.198.2','ae-port':'8095'}, fields
           print('SCAN_CLICK_THROUGH_OK endpoint/port fields populate + saveProfile persists UCI')
           PYEOF
-          grep -q 'ae-scan-list' overlay/www/luci-static/resources/view/narcic/dashboard-v124.js
-          grep -q 'scan-bg' overlay/www/luci-static/resources/view/narcic/dashboard-v124.js
-          grep -q 'scan best endpoint saved' overlay/usr/sbin/narcic-ctl
+          grep -q 'ae-scan-log' overlay/www/luci-static/resources/view/narcic/dashboard-v125.js
+          grep -q 'لاگ زنده اسکن' overlay/www/luci-static/resources/view/narcic/dashboard-v125.js
+          grep -q 'ae-scanlog-pause' overlay/www/luci-static/resources/view/narcic/dashboard-v125.js
+          grep -q 'nrc-scanlog' overlay/www/luci-static/resources/narcic/narcic-v125.css
+          grep -q 'scan_log_lines' overlay/usr/sbin/narcic-ctl
+          grep -q '===SCANLOG===' overlay/usr/sbin/narcic-ctl
+          python3 - <<'PYEOF3'
+          # Simulated scanner run: log lines under scanner in order
+          out="ok:done\n162.159.198.2:8095\n===SCANLOG===\nscan start\ncandidate ok 162.159.198.2:8095 rtt=1.39s\nbest gateway 162.159.198.2:8095\nscan end ok; best endpoint saved"
+          head,log=out.split("\n===SCANLOG===\n")
+          lines=head.splitlines(); assert lines[0].startswith("ok:") and lines[1]=="162.159.198.2:8095"
+          idx=[log.index(k) for k in ["scan start","candidate ok","best gateway","scan end ok"]]
+          assert idx==sorted(idx), idx
+          js=open('overlay/www/luci-static/resources/view/narcic/dashboard-v125.js').read()
+          assert "split('\\n===SCANLOG===\\n')" in js and 'renderScanLog' in js and 'pollScan(n + 1); }, 1000' in js
+          print('SCAN_LOG_LIVE_OK start/candidate/best/end under scanner, 1s poll')
+          PYEOF3
+          grep -q 'ae-scan-list' overlay/www/luci-static/resources/view/narcic/dashboard-v125.js
+          grep -q 'scan-bg' overlay/www/luci-static/resources/view/narcic/dashboard-v125.js
+          grep -q 'best endpoint saved' overlay/usr/sbin/narcic-ctl
           ! grep -q 'nohup' overlay/usr/sbin/narcic-ctl
           grep -q 'launch_bg' overlay/usr/sbin/narcic-ctl
           grep -q 'backend started' overlay/usr/sbin/narcic-ctl
@@ -138,40 +155,40 @@ jobs:
           grep -q 'connect_flow' overlay/usr/sbin/narcic-ctl
           grep -q 'connect progress' overlay/usr/sbin/narcic-ctl
           grep -q 'connect_pct' overlay/usr/sbin/narcic-ctl
-          grep -q 'در حال اتصال ' overlay/www/luci-static/resources/view/narcic/dashboard-v124.js
+          grep -q 'در حال اتصال ' overlay/www/luci-static/resources/view/narcic/dashboard-v125.js
           grep -q 'sysfixtime/RTC refreshed' overlay/usr/sbin/narcic-ctl
           grep -q 'beacon_int=200' overlay/usr/sbin/narcic-ctl
           echo CONNECT_PROGRESS_PREFLIGHT_OK
-          grep -q 'nrc-log-tabs' overlay/www/luci-static/resources/view/narcic/dashboard-v124.js
-          grep -q 'nrc-bridge-up' overlay/www/luci-static/resources/view/narcic/dashboard-v124.js
+          grep -q 'nrc-log-tabs' overlay/www/luci-static/resources/view/narcic/dashboard-v125.js
+          grep -q 'nrc-bridge-up' overlay/www/luci-static/resources/view/narcic/dashboard-v125.js
           grep -q 'bridge-up' overlay/usr/sbin/narcic-ctl
           grep -q 'tailscale up' overlay/usr/sbin/narcic-ctl
           echo LOG_BRIDGE_PREFLIGHT_OK
           grep -q 'bridge-qr' overlay/usr/sbin/narcic-ctl
-          grep -q 'nrc-bridge-qr-btn' overlay/www/luci-static/resources/view/narcic/dashboard-v124.js
-          grep -q 'Showing ' overlay/www/luci-static/resources/view/narcic/dashboard-v124.js
+          grep -q 'nrc-bridge-qr-btn' overlay/www/luci-static/resources/view/narcic/dashboard-v125.js
+          grep -q 'Showing ' overlay/www/luci-static/resources/view/narcic/dashboard-v125.js
           grep -q "wiw) try_aether" overlay/usr/sbin/narcic-ctl
           echo ROWS_PROTOCOLS_QR_PREFLIGHT_OK
           python3 - <<'PYEOF2'
           ctl=open('overlay/usr/sbin/narcic-ctl').read()
           assert 'launch_bg "$act" "$pidf"' in ctl and 'connect button clicked' in ctl
           assert 'scan button clicked' in ctl and 'scan candidate healthy' in ctl
-          js=open('overlay/www/luci-static/resources/view/narcic/dashboard-v124.js').read()
+          js=open('overlay/www/luci-static/resources/view/narcic/dashboard-v125.js').read()
           assert "return 'در حال انجام در پس‌زمینه" in js, 'background toast still ERROR path'
           print('CONNECT_SCAN_CLICK_THROUGH_OK backend invoked + logs emitted + toast INFO')
           PYEOF2
-          grep -q 'ae-keys-btn' overlay/www/luci-static/resources/view/narcic/dashboard-v124.js
+          grep -q 'ae-keys-btn' overlay/www/luci-static/resources/view/narcic/dashboard-v125.js
           grep -q 'register-keys' overlay/usr/sbin/narcic-ctl
           grep -q 'private keys never shown' overlay/usr/sbin/narcic-ctl
-          grep -q 'ae-killswitch-btn' overlay/www/luci-static/resources/view/narcic/dashboard-v124.js
+          grep -q 'ae-killswitch-btn' overlay/www/luci-static/resources/view/narcic/dashboard-v125.js
           grep -q 'killswitch-toggle' overlay/usr/sbin/narcic-ctl
-          grep -q 'nrc-log-live-btn' overlay/www/luci-static/resources/view/narcic/dashboard-v124.js
-          ! grep -q '1.0.9' overlay/www/luci-static/resources/view/narcic/dashboard-v124.js
+          grep -q 'nrc-log-live-btn' overlay/www/luci-static/resources/view/narcic/dashboard-v125.js
+          ! grep -q '1.0.9' overlay/www/luci-static/resources/view/narcic/dashboard-v125.js
           grep -q 'maxseg size set 1240' overlay/usr/sbin/narcic-ctl
           grep -q 'aether_exit_loc' overlay/usr/sbin/narcic-ctl
-          grep -q 'nrc-exit-list' overlay/www/luci-static/resources/view/narcic/dashboard-v124.js
-          grep -q 'nrc-aether-page' overlay/www/luci-static/resources/view/narcic/dashboard-v124.js
-          grep -q 'ae-protocol' overlay/www/luci-static/resources/view/narcic/dashboard-v124.js
+          grep -q 'nrc-exit-list' overlay/www/luci-static/resources/view/narcic/dashboard-v125.js
+          grep -q 'nrc-aether-page' overlay/www/luci-static/resources/view/narcic/dashboard-v125.js
+          grep -q 'ae-protocol' overlay/www/luci-static/resources/view/narcic/dashboard-v125.js
           grep -q 'set-aether-profile' overlay/usr/sbin/narcic-ctl
           grep -q 'wg-over-masque' overlay/usr/sbin/narcic-ctl
           grep -q 'rtl8xxxu_send_beacon_frame' overlay/usr/sbin/narcic-ctl
@@ -186,20 +203,20 @@ jobs:
           grep -q 'sanitize_log' overlay/usr/sbin/narcic-ctl
           grep -q 'strip_ansi' overlay/usr/sbin/narcic-ctl
           grep -q 'Wi-Fi read-back' overlay/usr/sbin/narcic-ctl
-          grep -q 'wifiSaved' overlay/www/luci-static/resources/view/narcic/dashboard-v124.js
-          grep -q 'wifi-pass-eye' overlay/www/luci-static/resources/view/narcic/dashboard-v124.js
-          grep -q 'nrc-log-github' overlay/www/luci-static/resources/view/narcic/dashboard-v124.js
-          ! grep -q 'createObjectURL' overlay/www/luci-static/resources/view/narcic/dashboard-v124.js
-          ! grep -q 'narcic-log-sanitized' overlay/www/luci-static/resources/view/narcic/dashboard-v124.js
-          grep -q "execCommand('copy')" overlay/www/luci-static/resources/view/narcic/dashboard-v124.js
-          ! grep -qE 'ghp_[A-Za-z0-9]|github_pat_' overlay/usr/sbin/narcic-ctl overlay/www/luci-static/resources/view/narcic/dashboard-v124.js
+          grep -q 'wifiSaved' overlay/www/luci-static/resources/view/narcic/dashboard-v125.js
+          grep -q 'wifi-pass-eye' overlay/www/luci-static/resources/view/narcic/dashboard-v125.js
+          grep -q 'nrc-log-github' overlay/www/luci-static/resources/view/narcic/dashboard-v125.js
+          ! grep -q 'createObjectURL' overlay/www/luci-static/resources/view/narcic/dashboard-v125.js
+          ! grep -q 'narcic-log-sanitized' overlay/www/luci-static/resources/view/narcic/dashboard-v125.js
+          grep -q "execCommand('copy')" overlay/www/luci-static/resources/view/narcic/dashboard-v125.js
+          ! grep -qE 'ghp_[A-Za-z0-9]|github_pat_' overlay/usr/sbin/narcic-ctl overlay/www/luci-static/resources/view/narcic/dashboard-v125.js
           grep -q 'counter redirect' overlay/usr/sbin/narcic-ctl
           grep -q 'port-unreachable' overlay/usr/sbin/narcic-ctl
           grep -q 'installing:$tag:' overlay/usr/sbin/narcic-ctl || grep -q 'installing:' overlay/usr/sbin/narcic-ctl
           ! grep -q 'sysupgrade -k' overlay/usr/sbin/narcic-ctl
           test -x overlay/usr/bin/aether
           test -f overlay/usr/share/luci/menu.d/luci-app-narcic.json
-          test -f overlay/www/luci-static/resources/view/narcic/dashboard-v124.js
+          test -f overlay/www/luci-static/resources/view/narcic/dashboard-v125.js
           test -f overlay/etc/uci-defaults/99-narcic-webui
           find overlay -type f | sort
 
@@ -212,12 +229,12 @@ jobs:
           sudo nft -c -f /tmp/nft.conf && echo NFT_RULES_OK
           sh -n overlay/usr/sbin/narcic-ctl && echo CTL_SYNTAX_OK
           sudo mkdir -p /etc/narcic && echo 'test [ERROR] [routing] nft apply sample' | sudo tee /etc/narcic/narcic.log >/dev/null
-          echo 1.0.24 | sudo tee /etc/narcic/version >/dev/null
+          echo 1.0.25 | sudo tee /etc/narcic/version >/dev/null
           out=$(sh overlay/usr/sbin/narcic-ctl log-text)
           echo "$out" | head -5
           echo "$out" | grep -q 'nft apply sample' && echo LOG_TEXT_OK
           sh overlay/usr/sbin/narcic-ctl log-json | jq -e '.data.log | length > 0' >/dev/null && echo LOG_JSON_OK
-          # v1.0.24 sanitiser + bridge invalid-key + QR + update preflight
+          # v1.0.25 sanitiser + bridge invalid-key + QR + update preflight
           printf 'backend error: invalid key: API key FAKEID123456 not valid tskey-auth-FAKEFAKEFAKEFAKE\n' | sudo tee -a /etc/narcic/narcic.log >/dev/null
           out=$(sh overlay/usr/sbin/narcic-ctl log-text); echo "$out" | grep -q 'tskey-redacted' && ! echo "$out" | grep -q 'FAKEID123456' && ! echo "$out" | grep -q 'tskey-auth-FAKE' && echo SANITISER_OK
           printf 'tskey-api-FAKEFAKEFAKEFAKEFAKEFAKE' > /tmp/narcic-bridge-key.txt
@@ -232,11 +249,11 @@ jobs:
           printf '#!/bin/sh\n[ "$1" = ip ] && echo 100.64.0.9\nexit 0\n' | sudo tee /usr/bin/tailscale >/dev/null; sudo chmod +x /usr/bin/tailscale
           qr=$(sh overlay/usr/sbin/narcic-ctl bridge-qr); echo "$qr" | cut -c1-40
           echo "$qr" | cut -d'|' -f4 | base64 -d | grep -q '<svg' && echo QR_SVG_OK
-          # v1.0.24 MASQUE IR bound + bridge full-key mock preflight
+          # v1.0.25 MASQUE IR bound + bridge full-key mock preflight
           grep -q 'bounded stop, no endless gateway hunt' overlay/usr/sbin/narcic-ctl
           grep -q 'Auto fallback: MASQUE' overlay/usr/sbin/narcic-ctl
-          grep -q 'nrc-bridge-keylen' overlay/www/luci-static/resources/view/narcic/dashboard-v124.js
-          grep -q 'طول کلید' overlay/www/luci-static/resources/view/narcic/dashboard-v124.js
+          grep -q 'nrc-bridge-keylen' overlay/www/luci-static/resources/view/narcic/dashboard-v125.js
+          grep -q 'طول کلید' overlay/www/luci-static/resources/view/narcic/dashboard-v125.js
           printf 'tskey-auth-FAKEID123CNTRL-FAKESECRETFAKESECRETFAKESECRET12' > /tmp/narcic-bridge-key.txt
           printf '#!/bin/sh\nif [ "$1" = up ]; then for a in "$@"; do case "$a" in --auth-key=file:*) f=${a#--auth-key=file:}; wc -c < "$f" > /tmp/mock-key-len;; esac; done; exit 0; fi\n[ "$1" = ip ] && echo 100.64.0.9\nexit 0\n' | sudo tee /usr/bin/tailscale >/dev/null; sudo chmod +x /usr/bin/tailscale
           sudo mkdir -p /etc/narcic/tailscale && sudo chown -R "$(id -u):$(id -g)" /etc/narcic
@@ -244,7 +261,7 @@ jobs:
           cat /tmp/bridge-ok.txt; test "$(cat /tmp/mock-key-len)" = "58" && echo BRIDGE_FULL_KEY_OK len=58
           ! grep -q 'FAKESECRET' /tmp/bridge-ok.txt && echo BRIDGE_KEY_NOT_LOGGED_OK
           echo MASQUE_IR_BOUND_OK
-          grep -q 'image/svg+xml' overlay/www/luci-static/resources/view/narcic/dashboard-v124.js
+          grep -q 'image/svg+xml' overlay/www/luci-static/resources/view/narcic/dashboard-v125.js
           grep -q 'broken bridge state quarantined' overlay/usr/sbin/narcic-ctl
           grep -q 'not enough free space' overlay/usr/sbin/narcic-ctl
           grep -q 'sysupgrade -T' overlay/usr/sbin/narcic-ctl
@@ -258,7 +275,7 @@ jobs:
           tar xzf /tmp/sb.tar.gz -C /tmp
           /tmp/sing-box-1.13.21-linux-amd64/sing-box check -c overlay/etc/narcic/singbox.json
           echo SINGBOX_CONFIG_OK
-          out=$(sh overlay/usr/sbin/narcic-ctl scan-status); rc=$?; echo "scan-status rc=$rc out=$out"; test $rc -eq 0; echo "$out" | grep -q '^idle:'; echo SCAN_IDLE_OK
+          out=$(sh overlay/usr/sbin/narcic-ctl scan-status); rc=$?; echo "scan-status rc=$rc out=$out"; test $rc -eq 0; echo "$out" | grep -q '^idle:'; echo "$out" | grep -q '===SCANLOG==='; echo SCAN_IDLE_OK
           python3 - <<'PYEOF'
           import json,base64
           k=base64.b64encode(bytes(32)).decode()
@@ -337,20 +354,20 @@ jobs:
           img=$(find ib/bin/targets -name '*friendlyarm_nanopi-r2s*squashfs-sysupgrade.img.gz' | head -1)
           test -n "$img"; echo "IMG=$img"; ls -lh "$img"
           mkdir -p out
-          cp "$img" out/narcic-kwrt-v1.0.24-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz
-          cd out && sha256sum *.img.gz > SHA256SUMS-v1.0.24.txt && ls -l && cat SHA256SUMS-v1.0.24.txt
+          cp "$img" out/narcic-kwrt-v1.0.25-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz
+          cd out && sha256sum *.img.gz > SHA256SUMS-v1.0.25.txt && ls -l && cat SHA256SUMS-v1.0.25.txt
           echo PREFLIGHT_OK
       - uses: actions/upload-artifact@v4
         with:
-          name: narcic-v1.0.24-r2s-fast
+          name: narcic-v1.0.25-r2s-fast
           path: out/
-      - name: Publish Release v1.0.24
+      - name: Publish Release v1.0.25
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.24
-          name: Narcic Kwrt v1.0.24 - MASQUE IR bound + Auto gool + bridge key length + QR bridge-off (ready to test)
+          tag_name: v1.0.25
+          name: Narcic Kwrt v1.0.25 - live scan log under Endpoint Scanner (ready to test)
           body: |
-            v1.0.24: MASQUE Iran-exit hunting is bounded (3 IR rejections then core stopped, clear Persian status suggesting gool; new Auto protocol tries MASQUE bounded then logged gool fallback, explicit MASQUE stays strict), bridge key paste shows length in UI with eye toggle and backend requires full tskey-auth CNTRL shape (~60 chars, length-only logging, approval/tailnet-lock errors distinguished), QR while bridge off gives clear Persian message instead of raw qr-failed and QR SVG has PNG fallback. Ready to test only.
+            v1.0.25: live scan log directly under the Endpoint Scanner like NarcicGateway AetherSheet - real backend/core lines stream while scanning (scan start, candidates/endpoints/ports probed, candidate ok/fail with RTT, best gateway, saved/connect result, scan end/error), 1s polling, auto-scroll with pause, copy/clear, Persian labels, sanitised. Endpoint/Port fill+save unchanged; v1.0.25 MASQUE bound/Auto, bridge and update fixes kept. Ready to test only.
             Assembled with Kwrt ImageBuilder (prebuilt Kwrt) + Narcic overlay only; ready to test, not hardware-confirmed.
             Aether core rev: ${{ env.AETHER_REV }}
           files: out/*

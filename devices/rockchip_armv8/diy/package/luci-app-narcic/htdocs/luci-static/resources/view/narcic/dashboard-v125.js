@@ -117,7 +117,7 @@ function ctl(args) {
 	return fs.exec('/usr/sbin/narcic-ctl', args).then(function(res) {
 		var out = (res.stdout || '').trim(), err = (res.stderr || '').trim();
 		if (res.code && res.code !== 0) {
-			/* v1.0.24: idle status polls must not spam the log */
+			/* v1.0.25: idle status polls must not spam the log */
 			if (['scan-status','status-json','log-text','update-status','identity-status','killswitch-status','bridge-up','bridge-down','bridge-qr','bridge-status'].indexOf(args[0]) < 0)
 				logPanel('ERROR', 'panel-ctl', args[0] + ' exit=' + res.code);
 			throw new Error((out || err || T.failed) + ' (exit=' + res.code + ')');
@@ -450,13 +450,13 @@ function bindUpload(root, btn, targetId, after) {
 }
 
 /* ============================ Init (modules) ============================ */
-var NRC_JS_VERSION = '1.0.24';
+var NRC_JS_VERSION = '1.0.25';
 function initPanel(root) {
 	var $ = function(s) { return root.querySelector(s); };
 	var $$ = function(s) { return Array.prototype.slice.call(root.querySelectorAll(s)); };
 	logPanel('INFO', 'panel-load', 'پنل Narcic باز شد');
 
-	/* v1.0.24 Aether page like NarcicGateway 4.3.9 (Valid source):
+	/* v1.0.25 Aether page like NarcicGateway 4.3.9 (Valid source):
 	   Servers -> Add Aether manually opens AetherSheet: remark, protocol
 	   picker, transport, MASQUE SNI, fragment/ECH toggles, scan mode,
 	   obfuscation, opener, fingerprint, Psiphon/Tor carrier pickers,
@@ -529,6 +529,11 @@ function initPanel(root) {
 		'<button class="btn" id="ae-save">ذخیره</button> ' +
 		'<button class="btn" id="ae-connect">ذخیره و اتصال</button>' +
 		'<div id="ae-scan-status" class="nrc-scan-status"></div><div id="ae-scan-list" class="nrc-scan-list"></div>' +
+		'<div class="nrc-scanlog" id="ae-scanlog-box"><div class="nrc-scanlog-h"><b>لاگ زنده اسکن</b><span class="nrc-scanlog-live" id="ae-scanlog-live">● زنده</span>' +
+		'<span class="nrc-scanlog-btns"><button type="button" class="btn nrc-mini" id="ae-scanlog-pause">توقف</button>' +
+		'<button type="button" class="btn nrc-mini" id="ae-scanlog-copy">کپی لاگ</button>' +
+		'<button type="button" class="btn nrc-mini" id="ae-scanlog-clear">پاک‌کردن</button></span></div>' +
+		'<pre class="nrc-scanlog-body" id="ae-scan-log" dir="ltr">هنوز اسکنی شروع نشده است.</pre></div>' +
 		'<h4>کلید / هویت (Key / Identity)</h4>' +
 		'<button class="btn" id="ae-keys-btn">گرفتن کلیدها (WARP + MASQUE)</button>' +
 		'<div id="ae-identity" class="nrc-identity"></div>' +
@@ -605,8 +610,27 @@ function initPanel(root) {
 				.then(function(out) { Toast.show(root, String(out || 'Aether متصل شد')); })
 				.catch(function(e) { Toast.show(root, e.message || T.failed, true); });
 		});
+		var scanLogPaused = false, scanLogCleared = 0, scanLogLines = [];
+		function escHtml(t) { return String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+		function renderScanLog(lines) {
+			scanLogLines = lines || [];
+			var el = $('#ae-scan-log'); if (!el) return;
+			var show = scanLogLines.slice(scanLogCleared);
+			if (!show.length) { el.textContent = 'هنوز اسکنی شروع نشده است.'; return; }
+			var nearBottom = (el.scrollHeight - el.scrollTop - el.clientHeight) < 48;
+			el.innerHTML = show.map(function(l) {
+				var cls = /ERROR|failed|rejected|no healthy|no usable/.test(l) ? 'nrc-sl-err'
+					: /WARN|retrying|leaving|hunting/.test(l) ? 'nrc-sl-warn'
+					: /candidate ok|best gateway|healthy|saved|تمام شد|connected|validated/.test(l) ? 'nrc-sl-ok' : '';
+				return '<span class="' + cls + '">' + escHtml(l) + '</span>';
+			}).join('\n');
+			if (!scanLogPaused && nearBottom) el.scrollTop = el.scrollHeight;
+			var live = $('#ae-scanlog-live');
+			if (live) live.textContent = scanLogPaused ? '❚❚ متوقف' : '● زنده';
+		}
 		function renderScan(out) {
-			var lines = String(out || '').split('\n').filter(Boolean);
+			var parts = String(out || '').split('\n===SCANLOG===\n');
+			var lines = (parts[0] || '').split('\n').filter(Boolean);
 			var head = lines.shift() || 'idle:';
 			var state = head.split(':')[0], msg = head.slice(state.length + 1);
 			$('#ae-scan-status').textContent = msg || '';
@@ -624,12 +648,13 @@ function initPanel(root) {
 				});
 				list.appendChild(b);
 			});
+			renderScanLog(parts.length > 1 ? parts[1].split('\n').filter(Boolean) : []);
 			return state;
 		}
 		function pollScan(n) {
 			ctl(['scan-status']).then(function(out) {
 				var state = renderScan(out);
-				if (state === 'scanning' && n < 90) setTimeout(function() { pollScan(n + 1); }, 2000);
+				if (state === 'scanning' && n < 240) setTimeout(function() { pollScan(n + 1); }, 1000);
 				else if (state === 'ok') {
 					var first = $('#ae-scan-list .nrc-ep-btn');
 					if (first) { var ep = first.textContent, i = ep.lastIndexOf(':');
@@ -638,14 +663,34 @@ function initPanel(root) {
 						saveProfile(); }
 					Toast.show(root, $('#ae-scan-status').textContent);
 				} else if (state === 'error') Toast.show(root, $('#ae-scan-status').textContent, true);
-			}).catch(function() { if (n < 90) setTimeout(function() { pollScan(n + 1); }, 2000); });
+			}).catch(function() { if (n < 240) setTimeout(function() { pollScan(n + 1); }, 1000); });
 		}
 		$('#ae-scan-btn').addEventListener('click', function() {
 			logPanel('INFO', 'panel-scan', 'دکمه اسکن زده شد');
+			scanLogCleared = 0; scanLogPaused = false;
+			$('#ae-scanlog-pause').textContent = 'توقف';
+			renderScanLog(['اسکن شروع شد؛ منتظر خروجی زنده هسته…']);
 			$('#ae-scan-status').textContent = 'در حال اسکن Endpointها…';
 			saveProfile().then(function() { return ctl(['scan-bg']); })
 				.then(function() { pollScan(0); })
 				.catch(function(e) { Toast.show(root, e.message || T.failed, true); });
+		});
+		$('#ae-scanlog-pause').addEventListener('click', function() {
+			scanLogPaused = !scanLogPaused;
+			this.textContent = scanLogPaused ? 'ادامه' : 'توقف';
+			renderScanLog(scanLogLines);
+		});
+		$('#ae-scanlog-clear').addEventListener('click', function() {
+			scanLogCleared = scanLogLines.length; renderScanLog(scanLogLines);
+		});
+		$('#ae-scanlog-copy').addEventListener('click', function() {
+			var text = scanLogLines.slice(scanLogCleared).join('\n');
+			var ta = document.createElement('textarea'); ta.value = text;
+			ta.style.position = 'fixed'; ta.style.opacity = '0';
+			document.body.appendChild(ta); ta.select();
+			try { document.execCommand('copy'); Toast.show(root, 'لاگ اسکن کپی شد ✓'); }
+			catch (e) { Toast.show(root, 'کپی نشد', true); }
+			document.body.removeChild(ta);
 		});
 		ctl(['scan-status']).then(renderScan).catch(function() {});
 		function renderIdentity(out) {
@@ -986,7 +1031,7 @@ function initPanel(root) {
 	});
 
 
-	/* v1.0.24 Kwrt-style sectioned log + Muse Bridge */
+	/* v1.0.25 Kwrt-style sectioned log + Muse Bridge */
 	(function(){
 		var pre=$('#nrc-log'); if(!pre||$('#nrc-log-ui'))return;
 		var ui=document.createElement('div'); ui.id='nrc-log-ui';
@@ -1690,7 +1735,7 @@ function initPanel(root) {
 					.replace(/\b10\.\d+\.\d+\.\d+\b/g, '[private-ip]')
 					.replace(/\b192\.168\.\d+\.\d+\b/g, '[private-ip]')
 					.replace(/\b172\.(1[6-9]|2\d|3[01])\.\d+\.\d+\b/g, '[private-ip]'); };
-				/* v1.0.24: NO file download from this http LAN page - Chrome
+				/* v1.0.25: NO file download from this http LAN page - Chrome
 				   blocks blob downloads from insecure pages ("Insecure
 				   download blocked", Reza hardware photo). Only open the
 				   short GitHub Issue URL (<1900 chars, last 80 lines,
@@ -1816,7 +1861,7 @@ return view.extend({
 			'data-theme': 'dark' });
 		root.innerHTML = MARKUP;
 		var link = E('link', { 'rel': 'stylesheet', 'type': 'text/css',
-			'href': L.resource('narcic/narcic-v124.css') + '?v=1.0.24' });
+			'href': L.resource('narcic/narcic-v125.css') + '?v=1.0.25' });
 		var wrap = E('div', {}, [link, root]);
 		setTimeout(function() { initPanel(root); }, 0);
 		return wrap;

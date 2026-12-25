@@ -395,3 +395,15 @@
 @media(max-width:560px){.nrc-loc-grid{grid-template-columns:repeat(auto-fill,minmax(128px,1fr))}}
 
 .nrc-scan-status{margin:8px 0;font-size:13px}.nrc-scan-list{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0}.nrc-ep-btn{font-size:12px}.nrc-identity{margin:8px 0;font-size:13px}.nrc-id-row{padding:4px 0;border-bottom:1px solid var(--border,#ddd)}
+
+/* v1.0.25 live scan log under Endpoint Scanner (NarcicGateway AetherSheet style) */
+.nrc2 .nrc-scanlog{margin-top:12px;border:1px solid var(--border);border-radius:var(--radius-s);background:var(--surface-2);overflow:hidden;max-width:100%}
+.nrc2 .nrc-scanlog-h{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 10px;border-bottom:1px solid var(--border);font-size:13px}
+.nrc2 .nrc-scanlog-live{color:var(--accent-strong);font-size:11.5px;font-weight:700}
+.nrc2 .nrc-scanlog-btns{margin-inline-start:auto;display:flex;gap:6px;flex-wrap:wrap}
+.nrc2 .btn.nrc-mini{padding:4px 10px;font-size:12px;min-height:0}
+.nrc2 .nrc-scanlog-body{margin:0;padding:10px;max-height:260px;overflow:auto;font-family:var(--mono);font-size:11.5px;line-height:1.65;white-space:pre-wrap;word-break:break-word;text-align:left;color:var(--text-2)}
+.nrc2 .nrc-scanlog-body .nrc-sl-ok{color:var(--accent-strong)}
+.nrc2 .nrc-scanlog-body .nrc-sl-warn{color:var(--warn)}
+.nrc2 .nrc-scanlog-body .nrc-sl-err{color:var(--danger)}
+@media (max-width:640px){.nrc2 .nrc-scanlog-body{max-height:200px;font-size:11px}.nrc2 .nrc-scanlog-btns{margin-inline-start:0}}

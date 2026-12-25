@@ -238,7 +238,7 @@ launch_bg(){
   return 0
 }
 start_aether(){
-  if [ "$1" = scan-bg ]; then scan_status 'scanning:در حال اسکن Endpointها…'; log_add INFO scan "scan button clicked (background)"; else conn_status 'connecting:در حال اتصال به Aether…'; fi
+  if [ "$1" = scan-bg ]; then scan_status 'scanning:در حال اسکن Endpointها…'; scan_mark; log_add INFO scan "scan button clicked (background)"; else conn_status 'connecting:در حال اتصال به Aether…'; fi
   [ -x /usr/bin/aether ] || { log_add ERROR aether "aether binary missing"; echo "$(msg 'Aether binary missing' 'باینری Aether نیست')"; return 1; }
   mkdir -p "$BASE/aether-keys"; chmod 700 "$BASE/aether-keys"
   proto=$(uci_get aether_protocol); [ -n "$proto" ] || proto=wg-over-masque
@@ -463,6 +463,16 @@ connect_flow(){
 }
 
 scan_status(){ mkdir -p /tmp/narcic; printf '%s' "$1" >/tmp/narcic/scan-status; }
+scan_mark(){ mkdir -p /tmp/narcic; wc -l <"$LOGF" 2>/dev/null | tr -d ' ' >/tmp/narcic/scan-mark; }
+scan_log_lines(){
+  # Live scan log (Reza: log under Endpoint Scanner like NarcicGateway
+  # AetherSheet streaming core output). Real lines only, from the main
+  # log since scan start: scan/aether/chain events + core prober lines
+  # (candidate ok/fail, best gateway, hunting, exit). Sanitised; the
+  # endpoint IPs/ports being scanned are the point and stay visible.
+  _m=$(cat /tmp/narcic/scan-mark 2>/dev/null); case "$_m" in ''|*[!0-9]*) _m=0;; esac
+  tail -n +$((_m+1)) "$LOGF" 2>/dev/null | grep -E '\[(scan|aether|chain)\]|aether::|candidate|best gateway|selected .*gateway|selected .*endpoint|using cloudflare edge|hunting|prober|gateway .*failed|no usable|no clean|exit location|scan (start|failed|best|candidate|button)' | tail -n 200 | sanitize_log
+}
 scan_aether(){
   # Narcic strategy: endpoint scan is part of Aether connect (prober
   # candidate ok / best gateway in core log). Scan button runs it in
@@ -471,6 +481,7 @@ scan_aether(){
   proto=$(uci_get aether_protocol); [ -n "$proto" ] || proto=wg-over-masque
   old_server=$(uci_get aether_server); old_port=$(uci_get aether_port)
   scan_status "scanning:در حال اسکن Endpointها…"
+  scan_mark
   log_add INFO scan "scan start mode=$scan_mode proto=$proto (Narcic prober strategy; saved endpoint cleared for fresh scan)"
   mark=$(wc -l <"$LOGF" 2>/dev/null || echo 0)
   uci set narcic.main.aether_server=""; uci set narcic.main.aether_port=""; uci commit narcic
@@ -498,7 +509,7 @@ scan_aether(){
   if [ -n "$best" ]; then
     bip=${best%:*}; bport=${best##*:}
     uci set narcic.main.aether_server="$bip"; uci set narcic.main.aether_port="$bport"; uci commit narcic
-    log_add INFO scan "scan best endpoint saved ip=$bip port=$bport candidates=$n connected=$scan_ok (Save-and-connect will use it)"
+    log_add INFO scan "scan end ok; best endpoint saved ip=$bip port=$bport candidates=$n connected=$scan_ok (Save-and-connect will use it)"
     if [ $scan_ok = 1 ]; then scan_status "ok:اسکن تمام شد؛ بهترین Endpoint ذخیره و متصل شد: $best"
     else scan_status "ok:اسکن تمام شد؛ بهترین Endpoint ذخیره شد: $best — ذخیره و اتصال را بزنید"; fi
     echo "$(msg "Scan done, best endpoint saved: $best" "اسکن تمام شد؛ بهترین Endpoint ذخیره شد: $best")"
@@ -757,14 +768,14 @@ case "$1" in
    ensure_time
    if [ -n "$2" ] && [ "$2" != aether ]; then echo "$(msg 'This engine comes in a later stage; Stage 1 is Aether only' 'این موتور در مرحله بعد می‌آید؛ مرحله ۱ فقط Aether است')"; exit 1; fi
    case "$1" in restart-bg) act=restart; pidf=/tmp/narcic/connect.pid;; scan-bg) act=scan; pidf=/tmp/narcic/scan.pid;; *) act=start; pidf=/tmp/narcic/connect.pid;; esac
-   if [ "$1" = scan-bg ]; then scan_status 'scanning:در حال اسکن Endpointها…'; log_add INFO scan "scan button clicked (background)"; else conn_status 'connecting:در حال اتصال به Aether…'; log_add INFO backend "connect button clicked proto=$(uci_get aether_protocol) (background)"; fi
+   if [ "$1" = scan-bg ]; then scan_status 'scanning:در حال اسکن Endpointها…'; scan_mark; log_add INFO scan "scan button clicked (background)"; else conn_status 'connecting:در حال اتصال به Aether…'; log_add INFO backend "connect button clicked proto=$(uci_get aether_protocol) (background)"; fi
    launch_bg "$act" "$pidf" || true
    if [ "$1" = scan-bg ]; then echo 'در حال اسکن…'; else echo 'در حال اتصال…'; fi ;;
  start|engine-connect) if [ -z "$2" ] || [ "$2" = aether ]; then connect_flow; else echo "$(msg 'This engine comes in a later stage; Stage 1 is Aether only' 'این موتور در مرحله بعد می‌آید؛ مرحله ۱ فقط Aether است')"; log_add WARN engine "engine $2 requested before its stage"; exit 1; fi ;;
  stop) stop_all ;;
  restart) stop_all >/dev/null; start_aether ;;
  scan) scan_aether ;;
- scan-status) st=$(cat /tmp/narcic/scan-status 2>/dev/null); [ -n "$st" ] || st='idle:'; printf '%s\n' "$st"; cat "$BASE/scan-endpoints.txt" 2>/dev/null; exit 0 ;;
+ scan-status) st=$(cat /tmp/narcic/scan-status 2>/dev/null); [ -n "$st" ] || st='idle:'; printf '%s\n' "$st"; cat "$BASE/scan-endpoints.txt" 2>/dev/null; printf '===SCANLOG===\n'; scan_log_lines; exit 0 ;;
  identity-status) identity_lines ;;
  register-keys) echo registering >/tmp/narcic/identity-status; launch_bg register-keys-run /tmp/narcic/register.pid || true; echo 'در حال گرفتن کلیدها در پس‌زمینه…' ;;
  register-keys-run) register_keys ;;
