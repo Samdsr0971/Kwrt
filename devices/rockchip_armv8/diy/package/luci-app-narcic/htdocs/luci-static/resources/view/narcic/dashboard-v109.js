@@ -423,6 +423,35 @@ function initPanel(root) {
 	var $$ = function(s) { return Array.prototype.slice.call(root.querySelectorAll(s)); };
 	logPanel('INFO', 'panel-load', 'پنل Narcic باز شد');
 
+	/* v1.0.9 exit location selector (Settings). NAT64 core regions are
+	   only GB/NL/FI/US; other countries are an exit-loc attempt and
+	   are labelled as such, never promised. */
+	(function() {
+		var page = root.querySelector('[data-page="settings"]');
+		if (!page || $('#nrc-exit-loc')) return;
+		var card = document.createElement('div'); card.className = 'card';
+		card.innerHTML = '<div class="card-h"><div><h3>کشور خروج Aether</h3>' +
+			'<small>GB/NL/FI/US با NAT64؛ بقیه تلاش با exit-loc و ممکن است در دسترس نباشد</small></div></div>' +
+			'<div class="card-b"><input id="nrc-exit-search" class="input" placeholder="جستجوی کشور…">' +
+			'<select id="nrc-exit-loc" class="input" size="8"><option value="auto">خودکار (غیر ایران)</option><option value="GB">انگلستان GB — NAT64</option><option value="NL">هلند NL — NAT64</option><option value="FI">فنلاند FI — NAT64</option><option value="US">آمریکا US — NAT64</option><option value="DE">آلمان DE — تلاش</option><option value="FR">فرانسه FR — تلاش</option><option value="SE">سوئد SE — تلاش</option><option value="CH">سوئیس CH — تلاش</option><option value="AT">اتریش AT — تلاش</option><option value="BE">بلژیک BE — تلاش</option><option value="DK">دانمارک DK — تلاش</option><option value="NO">نروژ NO — تلاش</option><option value="IE">ایرلند IE — تلاش</option><option value="ES">اسپانیا ES — تلاش</option><option value="IT">ایتالیا IT — تلاش</option><option value="PL">لهستان PL — تلاش</option><option value="CZ">چک CZ — تلاش</option><option value="RO">رومانی RO — تلاش</option><option value="BG">بلغارستان BG — تلاش</option><option value="GR">یونان GR — تلاش</option><option value="PT">پرتغال PT — تلاش</option><option value="HU">مجارستان HU — تلاش</option><option value="SK">اسلواکی SK — تلاش</option><option value="HR">کرواسی HR — تلاش</option><option value="SI">اسلوونی SI — تلاش</option><option value="EE">استونی EE — تلاش</option><option value="LV">لتونی LV — تلاش</option><option value="LT">لیتوانی LT — تلاش</option><option value="IS">ایسلند IS — تلاش</option><option value="LU">لوکزامبورگ LU — تلاش</option><option value="MT">مالت MT — تلاش</option><option value="CY">قبرس CY — تلاش</option><option value="TR">ترکیه TR — تلاش</option><option value="AE">امارات AE — تلاش</option><option value="IL">اسرائیل IL — تلاش</option><option value="GE">گرجستان GE — تلاش</option><option value="AM">ارمنستان AM — تلاش</option><option value="AZ">آذربایجان AZ — تلاش</option><option value="KZ">قزاقستان KZ — تلاش</option><option value="SG">سنگاپور SG — تلاش</option><option value="JP">ژاپن JP — تلاش</option><option value="HK">هنگ‌کنگ HK — تلاش</option><option value="KR">کره جنوبی KR — تلاش</option><option value="TW">تایوان TW — تلاش</option><option value="IN">هند IN — تلاش</option><option value="AU">استرالیا AU — تلاش</option><option value="NZ">نیوزیلند NZ — تلاش</option><option value="CA">کانادا CA — تلاش</option><option value="BR">برزیل BR — تلاش</option><option value="MX">مکزیک MX — تلاش</option><option value="AR">آرژانتین AR — تلاش</option><option value="CL">شیلی CL — تلاش</option><option value="ZA">آفریقای جنوبی ZA — تلاش</option></select>' +
+			'<button class="btn" id="nrc-exit-save">ذخیره کشور خروج</button></div>';
+		page.insertBefore(card, page.firstChild);
+		var sel = $('#nrc-exit-loc');
+		sel.value = uci.get('narcic', 'main', 'aether_exit_loc') || 'auto';
+		$('#nrc-exit-search').addEventListener('input', function(ev) {
+			var q = ev.target.value.trim();
+			Array.prototype.forEach.call(sel.options, function(o) {
+				o.hidden = q && o.textContent.indexOf(q) < 0 && o.value.indexOf(q.toUpperCase()) < 0;
+			});
+		});
+		$('#nrc-exit-save').addEventListener('click', function() {
+			ctl(['set-main', 'aether_exit_loc', sel.value]).then(function() {
+				logPanel('INFO', 'panel-aether', 'کشور خروج انتخاب شد: ' + sel.value);
+				Toast.show(root, 'کشور خروج ذخیره شد؛ دفعه بعد اتصال اعمال می‌شود');
+			}).catch(function() { Toast.show(root, T.failed, true); });
+		});
+	})();
+
 	/* ---------- Theme ---------- */
 	var themeBtn = $('#theme-btn');
 	function setTheme(mode, silent) {
