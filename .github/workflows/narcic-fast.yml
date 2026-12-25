@@ -1,0 +1,116 @@
+name: Narcic Fast ImageBuilder - R2S
+# Reza: edit only what we added, do not rebuild all Kwrt.
+# Assemble the image from Kwrt's prebuilt ImageBuilder/packages plus
+# our Narcic overlay only. Full source build stays in narcic-build.yml.
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: narcic-r2s
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cache Aether build
+        uses: actions/cache@v4
+        with:
+          path: |
+            aether-target
+            ~/.cargo/registry
+          key: aether-musl-v1
+      - name: Build Aether core (same source Valid's workflow uses)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq cmake perl golang-go libclang-dev pkg-config qemu-user zstd
+          rustup toolchain install stable --profile minimal || true
+          rustup default stable
+          rustup target add aarch64-unknown-linux-musl
+          pip install -q --break-system-packages cargo-zigbuild || pipx install cargo-zigbuild
+          git clone --depth 1 https://github.com/patterniha/Aether.git aether-core
+          echo "AETHER_REV=$(git -C aether-core rev-parse HEAD)" >> "$GITHUB_ENV"
+      - name: Install zig
+        run: |
+          curl -fsSL https://ziglang.org/download/0.14.0/zig-linux-x86_64-0.14.0.tar.xz -o /tmp/zig.tar.xz
+          tar -xf /tmp/zig.tar.xz -C /tmp
+          echo "/tmp/zig-linux-x86_64-0.14.0" >> "$GITHUB_PATH"
+      - name: Compile Aether aarch64 musl
+        working-directory: aether-core/aether
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/aether-target
+        run: |
+          cargo zigbuild --release --locked --features tor --target aarch64-unknown-linux-musl --bin aether
+          bin="$CARGO_TARGET_DIR/aarch64-unknown-linux-musl/release/aether"
+          file "$bin" | grep -i aarch64
+          mkdir -p "$GITHUB_WORKSPACE/overlay/usr/bin"
+          cp "$bin" "$GITHUB_WORKSPACE/overlay/usr/bin/aether"
+          chmod +x "$GITHUB_WORKSPACE/overlay/usr/bin/aether"
+      - name: Prepare Narcic overlay (only what we added)
+        run: |
+          set -e
+          mkdir -p overlay/www
+          cp -rf devices/rockchip_armv8/diy/files/. overlay/
+          cp -rf devices/rockchip_armv8/diy/package/luci-app-narcic/root/. overlay/
+          cp -rf devices/rockchip_armv8/diy/package/luci-app-narcic/htdocs/. overlay/www/
+          chmod +x overlay/usr/sbin/narcic-ctl overlay/usr/sbin/narcic-dongle-setup \
+            overlay/etc/init.d/narcic overlay/etc/init.d/narcic-ap \
+            overlay/etc/uci-defaults/* overlay/etc/hotplug.d/ieee80211/* 2>/dev/null || true
+          grep -qx '1.0.1' overlay/etc/narcic/version
+          test -x overlay/usr/bin/aether
+          test -f overlay/usr/share/luci/menu.d/luci-app-narcic.json
+          test -f overlay/www/luci-static/resources/view/narcic/dashboard.js
+          test -f overlay/etc/uci-defaults/99-narcic-webui
+          find overlay -type f | sort
+      - name: Download Kwrt ImageBuilder (prebuilt, no Kwrt rebuild)
+        run: |
+          curl -fL --retry 3 -o /tmp/ib.tar.zst \
+            https://dl.openwrt.ai/releases/25.12/targets/rockchip/armv8/kwrt-imagebuilder-rockchip-armv8.Linux-x86_64.tar.zst
+          ls -lh /tmp/ib.tar.zst
+          mkdir -p ib && tar --zstd -xf /tmp/ib.tar.zst -C ib --strip-components=1
+          cd ib && make info 2>/dev/null | grep -i -A2 -B2 'nanopi-r2s' | head -40
+      - name: Assemble image (packages + Narcic overlay)
+        working-directory: ib
+        run: |
+          set -e
+          profile=$(make info 2>/dev/null | grep -oE '^[a-z0-9_.-]*nanopi-r2s[a-z0-9_.-]*' | head -1)
+          echo "PROFILE=$profile"; test -n "$profile"
+          make image PROFILE="$profile" FILES="$GITHUB_WORKSPACE/overlay" PACKAGES="\
+            uhttpd uhttpd-mod-ubus rpcd luci luci-theme-vantage luci-app-vantage luci-app-store \
+            luci-i18n-base-fa sing-box-extended curl ca-bundle jq nftables kmod-nft-tproxy ip-full \
+            kmod-ath9k-htc ath9k-htc-firmware kmod-carl9170 carl9170-firmware \
+            kmod-rtl8192cu rtl8192cu-firmware kmod-rtl8xxxu rtl8192eu-firmware \
+            wpad-basic-mbedtls iw wireless-regdb usbutils \
+            -luci-nginx -nginx-ssl -nginx-mod-luci -nginx-mod-ubus -kmod-drm-rockchip" V=s
+          find bin/targets -type f | sort
+      - name: Preflight manifest and image
+        run: |
+          set -e
+          man=$(find ib/bin/targets -name '*.manifest' | head -1); echo "MANIFEST=$man"; test -n "$man"
+          grep -E '^(uhttpd|uhttpd-mod-ubus|rpcd|luci-base|luci-theme-vantage|luci-app-store|kmod-ath9k-htc|kmod-carl9170|kmod-rtl8192cu|kmod-rtl8xxxu|wpad-basic-mbedtls) - ' "$man"
+          ! grep -E '^(luci-nginx|nginx-ssl) - ' "$man"
+          img=$(find ib/bin/targets -name '*friendlyarm_nanopi-r2s*squashfs-sysupgrade.img.gz' | head -1)
+          test -n "$img"; echo "IMG=$img"; ls -lh "$img"
+          mkdir -p out
+          cp "$img" out/narcic-kwrt-v1.0.1-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz
+          cd out && sha256sum *.img.gz > SHA256SUMS-v1.0.1.txt && ls -l && cat SHA256SUMS-v1.0.1.txt
+          echo PREFLIGHT_OK
+      - uses: actions/upload-artifact@v4
+        with:
+          name: narcic-v1.0.1-r2s-fast
+          path: out/
+      - name: Publish Release v1.0.1
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.1
+          name: Narcic Kwrt v1.0.1 - menu fix (ready to test)
+          body: |
+            Menu fix: LuCI served by uhttpd (v1.0.0 refused connection at 10.0.0.1 while dongle internet worked).
+            Assembled with Kwrt ImageBuilder (prebuilt Kwrt) + Narcic overlay only; ready to test, not hardware-confirmed.
+            Services -> Narcic Gateway. English default, Persian selectable. Log page covers OpenWrt + Narcic errors.
+            One manual flash from v1.0.0 is needed because its menu could not open; after that, online update from inside the menu.
+            Aether core rev: ${{ env.AETHER_REV }}
+            Test: 10.0.0.1 opens, Services -> Narcic Gateway, connect Aether, real exit IP differs from WAN, LAN client online without proxy, kill switch, update check says v1.0.1 is latest.
+          files: out/*
