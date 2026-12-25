@@ -1,0 +1,1565 @@
+'use strict';
+'require view';
+'require uci';
+'require fs';
+'require poll';
+'require ui';
+
+/* =====================================================================
+   Narcic Gateway panel — redesigned UI (single-file HTML design from
+   NarcicGateway-for-MuseAI.txt, integrated into LuCI).
+   Protected contract IDs are preserved verbatim: nrc1-/nrc2- prefixes,
+   provider prefixes, wifi-ssid/wifi-pass/
+   wifi-channel/wifi-on and data-setting="run_all|aether_default|
+   lan_bypass|kill_switch|auto_best". RTL + palette unchanged, no CDN,
+   no framework. All behaviour goes through NarcicAPI below; on the
+   router it calls /usr/sbin/narcic-ctl via LuCI rpcd (fs.exec), the
+   equivalent of the documented endpoint
+   /cgi-bin/luci/admin/services/narcic/api with CSRF token L.env.token.
+   Configs live in /etc/narcic/profiles/, settings in UCI "narcic".
+   Standard reply shape: {ok:true,data:...} / {ok:false,error:"..."}.
+   When no backend is present (standalone preview) demo mode answers
+   with mock data. Whole-panel logging: every action -> narcic-ctl
+   log-add; passwords/2FA codes/config text/subscription tokens are
+   never logged (redacted here and again in the backend).
+   ===================================================================== */
+
+/* ============================ T (UI strings) ============================ */
+var T = {
+	connected: 'متصل است', disconnected: 'قطع است',
+	connect: 'اتصال', disconnect: 'قطع',
+	hintOn: 'برای قطع، روی دکمه بزنید.', hintOff: 'برای اتصال، روی دکمهٔ سپر بزنید.',
+	chipOn: 'متصل', chipOff: 'قطع', active: 'فعال', off: 'خاموش',
+	select: 'انتخاب', del: 'حذف', confirmDelete: 'حذف شود؟',
+	themeDark: 'تم تاریک فعال شد', themeLight: 'تم روشن فعال شد',
+	emptyConfigs: 'هنوز کانفیگی نیست. فایل کانفیگ را انتخاب کنید یا متنش را بچسبانید.',
+	emptyConfig: 'کانفیگ خالی است؛ فایل انتخاب کنید یا متن کانفیگ را بچسبانید.',
+	badFile: 'این فایل کانفیگ نیست؛ فایل .conf یا .ovpn یا .json یا .txt بدهید.',
+	bigFile: 'فایل کانفیگ خیلی بزرگ است.', emptyFile: 'فایل کانفیگ خالی است.',
+	readFail: 'خواندن فایل کانفیگ نشد؛ دوباره انتخاب کنید.',
+	added: 'کانفیگ اضافه و وصل شد', selected: 'کانفیگ انتخاب شد', deleted: 'حذف شد',
+	aetherSaved: 'تیک Aether ذخیره شد',
+	pingDone: 'سنجش پینگ انجام شد — کم‌پینگ‌ترین بالا آمد',
+	pinging: 'در حال سنجش…', pingAll: 'سنجش پینگ همه',
+	ssidEmpty: 'نام وای‌فای خالی است', ssidLong: 'نام وای‌فای باید حداکثر ۳۲ کاراکتر باشد',
+	wifiPassShort: 'رمز وای‌فای باید دست‌کم ۸ حرف باشد (یا خالی = بدون رمز)', wifiSaved: 'وای‌فای دانگل ذخیره و اعمال شد ✓ اگر با وای‌فای وصل بودید با نام/رمز جدید دوباره وصل شوید.',
+	emailBad: 'ایمیل حساب Firefox را درست بزنید.',
+	needConfig: 'فایل کانفیگ را انتخاب کنید یا متنش را بچسبانید.',
+	needNord: 'نام کاربری و رمز سرویس NordVPN را بزنید یا فایل کانفیگ بدهید.',
+	savedConnected: 'ذخیره و وصل شد', firefoxSaved: 'Firefox VPN ذخیره و وصل شد',
+	subBad: 'لینک اشتراک باید با https:// یا subs:// شروع شود.',
+	subUpdated: 'اشتراک به‌روز شد',
+	restarted: 'موتورها دوباره راه افتادند',
+	updateBtn: 'بررسی و نصب آپدیت از GitHub', updateChecking: 'در حال بررسی آپدیت…',
+	updateConfirm: '\nنصب شود؟ تنظیمات حفظ می‌شود و روتر ری‌استارت می‌شود.',
+	logCleared: 'لاگ پاک شد', logCopied: 'لاگ کپی شد ✓', logGithub: 'ارسال لاگ به GitHub', logGithubNoToken: 'توکن روی روتر نیست؛ صفحه Issue آماده باز شد، فقط Submit بزنید. برای ارسال مستقیم، توکن را یک بار در همین صفحه ذخیره کنید.', logGithubOk: 'لاگ پاک‌سازی‌شده به GitHub ارسال شد ✓', logGithubFail: 'ارسال مستقیم به GitHub نشد؛ صفحه Issue باز شد، لاگ کامل را با دکمه کپی لاگ کپی کنید.', ghTokenSaved: 'توکن گیت‌هاب روی روتر ذخیره شد (داخل برنامه توکنی نیست)',
+	logCopyFail: 'کپی خودکار در این مرورگر نشد؛ متن را دستی انتخاب کنید.',
+	logEmpty: 'لاگی با این فیلتر نیست.', logLoading: 'در حال خواندن لاگ…',
+	failed: 'انجام نشد.', backendFail: 'ارتباط با موتور Narcic برقرار نشد.',
+	backendCtlFail: 'ارتباط با narcic-ctl برقرار نشد',
+	dnsUnsupported: 'در OpenWrt پشتیبانی نمی‌شود',
+	exitIp: 'IP خروجی', wanIp: 'IP WAN روتر',
+	labels: { run_all: 'اجرای همه موتورها', aether_default: 'تیک اتر پیش‌فرض',
+		lan_bypass: 'عبور مستقیم شبکهٔ محلی', kill_switch: 'Kill Switch',
+		auto_best: 'انتخاب خودکار بهترین سرور' },
+	enginePage: { aether: 'aether', windscribe: 'windscribe', nordvpn: 'nordvpn',
+		openvpn: 'openvpn', narcissus: 'narcissus' }
+};
+
+/* ============================ Logging ============================ */
+var currentPage = 'dashboard';
+function logPanel(level, action, msg) {
+	try {
+		var text = String(msg == null ? '' : msg)
+			.replace(/(vless|vmess|trojan|ss|hysteria2|hy2|tuic|socks|http):\/\/\S+/g, '$1://[redacted]')
+			.replace(/(https?:\/\/[^/?\s]+)\?\S+/g, '$1?[redacted]')
+			.replace(/(password|passwd|token|secret|code|privatekey|presharedkey|authhash|session_auth_hash|secure_token|2fa_code|authpw|sessiontoken|captcha_solution|captcha_trail)\s*[=:]\s*\S+/gi, '$1=[redacted]')
+			.slice(0, 400);
+		if (typeof fs !== 'undefined' && fs.exec)
+			fs.exec('/usr/sbin/narcic-ctl', ['log-add', level, action,
+				'[' + currentPage + '] ' + text]).catch(function() {});
+	} catch (e) {}
+}
+var jsLogSeen = {};
+function installJsErrorLog() {
+	if (window.__nrcJsLog) return;
+	window.__nrcJsLog = true;
+	var report = function(kind, msg, src) {
+		var key = kind + ':' + msg;
+		if (jsLogSeen[key]) return;
+		jsLogSeen[key] = true;
+		logPanel('ERROR', 'panel-js', kind + ': ' + msg + (src ? ' @ ' + src : ''));
+	};
+	window.addEventListener('error', function(ev) {
+		report('window.onerror', ev.message || 'خطای نامشخص',
+			(ev.filename || '') + ':' + (ev.lineno || ''));
+	});
+	window.addEventListener('unhandledrejection', function(ev) {
+		var r = ev.reason;
+		report('unhandledrejection', (r && r.message) ? r.message : String(r), '');
+	});
+}
+installJsErrorLog();
+
+/* ============================ NarcicAPI ============================
+   baseUrl documents the LuCI endpoint; on-router calls are executed
+   through rpcd fs.exec -> narcic-ctl (same backend, CSRF handled by
+   LuCI session). Empty/demo when backend absent. */
+var DEMO = !(typeof fs !== 'undefined' && fs.exec);
+var demoState = { connected: false, secs: 26 * 60 + 48 };
+function ctl(args) {
+	return fs.exec('/usr/sbin/narcic-ctl', args).then(function(res) {
+		var out = (res.stdout || '').trim(), err = (res.stderr || '').trim();
+		if (res.code && res.code !== 0) {
+			logPanel('ERROR', 'panel-ctl', args[0] + ' exit=' + res.code);
+			throw new Error((out || err || T.failed) + ' (exit=' + res.code + ')');
+		}
+		return out;
+	}).catch(function(e) {
+		throw new Error((e && e.message) ? e.message : T.backendFail);
+	});
+}
+function bool01(val) {
+	return (val === true || val === 1 || val === '1') ? '1' : '0';
+}
+var NarcicAPI = {
+	baseUrl: DEMO ? '' : '/cgi-bin/luci/admin/services/narcic/api',
+	call: function(method, params) {
+		params = params || {};
+		if (DEMO) return Promise.resolve({ ok: true, data: 'demo' });
+		var map = {
+			connect: ['start-bg'], disconnect: ['stop'], restart: ['restart-bg'],
+			selectConfig: ['select', params.id], deleteConfig: ['delete', params.id],
+			setAether: ['set-aether', params.id, bool01(params.val)],
+			setSetting: ['set-main', params.key, bool01(params.val)],
+			engineConnect: ['engine-connect-bg', params.engine],
+			pingAll: ['ping-all'], updateSubs: ['sub-update'],
+			nordFetchAll: ['nord-fetch-all'],
+			updateCheck: ['update-check'], updateApply: ['update-apply'],
+			updateStatus: ['update-status'], logClear: ['log-clear']
+		};
+		if (method === 'addConfig')
+			return fs.write('/tmp/narcic-import.txt', params.text).then(function() {
+				return ctl(['import-connect', params.name || '',
+					params.aetherTick ? '1' : '0', params.provider || 'auto']);
+			});
+		if (method === 'saveWifi')
+			return fs.write('/tmp/narcic-wifi.txt',
+				[params.ssid, params.pass, params.channel, params.on ? '1' : '0'].join('\n'))
+				.then(function() { return ctl(['wifi-set']); });
+		if (method === 'saveProvider')
+			return fs.write('/tmp/narcic-provider.txt',
+				[params.user, params.pass, params.server,
+				 params.aether ? '1' : '0', params.code || ''].join('\n'))
+				.then(function() { return ctl(['save-provider', params.name]); });
+		if (method === 'providerConnect') return ctl(['provider-connect', params.name]);
+		if (method === 'firefoxLoginStart')
+			return fs.write('/tmp/narcic-provider.txt',
+				[params.user, params.pass, params.server,
+				 params.aether ? '1' : '0'].join('\n'))
+				.then(function() { return ctl(['firefox-login-start']); });
+		if (method === 'firefoxLoginVerify')
+			return fs.write('/tmp/narcic-provider.txt', params.code || '')
+				.then(function() { return ctl(['firefox-login-verify']); });
+		if (method === 'firefoxLoginResend')
+			return ctl(['firefox-login-resend']);
+		if (method === 'windscribeCaptcha')
+			/* Captcha images/token never go through logPanel/Toast. */
+			return ctl(['windscribe-captcha']).then(function(out) {
+				return JSON.parse(out || '{}');
+			});
+		if (method === 'windscribeFetch')
+			return fs.write('/tmp/narcic-windscribe.txt',
+				[params.user, params.pass, params.code || '', params.server,
+				 params.aether ? '1' : '0', params.solution || '',
+				 params.trail || '', params.authhash || ''].join('\n'))
+				.then(function() { return ctl(['windscribe-fetch']); });
+		if (method === 'getStatus')
+			return ctl(['status-json']).then(function(out) { return JSON.parse(out || '{}'); });
+		if (method === 'logSanitize')
+			return ctl(['log-sanitize']);
+		if (method === 'logGithub')
+			return ctl(['log-github']);
+		if (method === 'setGithubToken')
+			return fs.write('/tmp/narcic-gh-token.txt', params.token || '')
+				.then(function() { return ctl(['set-github-token']); });
+		if (method === 'getLog')
+			return ctl(['log-text', params.level || 'all'])
+				.then(function(out) { return { ok: true, data: { log: String(out || '').split('\n'), engines: {} } }; });
+		if (!map[method]) return Promise.reject(new Error(T.failed));
+		return ctl(map[method]);
+	},
+	getStatus: function() {
+		if (DEMO) return Promise.resolve({ enabled: demoState.connected,
+			engine: 'tor', profile: 'tor1', wan_ip: '—', exit_ip: '', uptime_s: demoState.secs,
+			rx_mb: 10, tx_mb: 5, temp_c: 42, engines: { tor: demoState.connected } });
+		return NarcicAPI.call('getStatus');
+	},
+	connect: function() { demoState.connected = true; if (DEMO) return NarcicAPI.call('connect');
+		return NarcicAPI.call('connect').then(function() {
+			var t0 = Date.now();
+			function poll() {
+				return NarcicAPI.getStatus().then(function(st) {
+					if (st.enabled) return st;
+					if (st.connect_state === 'error') throw new Error(st.connect_msg || 'Aether وصل نشد؛ لاگ را ببینید');
+					if (Date.now() - t0 > 150000) throw new Error('اتصال طول کشید؛ لاگ را ببینید');
+					return new Promise(function(r) { setTimeout(r, 3000); }).then(poll);
+				});
+			}
+			return poll();
+		}); },
+	disconnect: function() { demoState.connected = false; demoState.secs = 0; return NarcicAPI.call('disconnect'); },
+	listConfigs: function() { return Promise.resolve(PANEL.profiles || []); },
+	addConfig: function(text, name, provider, aetherTick) {
+		return NarcicAPI.call('addConfig', { text: text, name: name, provider: provider, aetherTick: aetherTick });
+	},
+	deleteConfig: function(id) { return NarcicAPI.call('deleteConfig', { id: id }); },
+	selectConfig: function(id) { return NarcicAPI.call('selectConfig', { id: id }); },
+	setAether: function(id, val) { return NarcicAPI.call('setAether', { id: id, val: val }); },
+	pingAll: function() { return NarcicAPI.call('pingAll'); },
+	getSettings: function() { return Promise.resolve(PANEL.settings || {}); },
+	setSetting: function(key, val) { return NarcicAPI.call('setSetting', { key: key, val: val }); },
+	saveWifi: function(o) { return NarcicAPI.call('saveWifi', o); },
+	saveProvider: function(name, o) { o.name = name; return NarcicAPI.call('saveProvider', o); },
+	providerConnect: function(name) { return NarcicAPI.call('providerConnect', { name: name }); },
+	firefoxLoginStart: function(o) { return NarcicAPI.call('firefoxLoginStart', o); },
+	firefoxLoginVerify: function(code) { return NarcicAPI.call('firefoxLoginVerify', { code: code }); },
+	firefoxLoginResend: function() { return NarcicAPI.call('firefoxLoginResend'); },
+	windscribeCaptcha: function() { return NarcicAPI.call('windscribeCaptcha'); },
+	windscribeFetch: function(o) { return NarcicAPI.call('windscribeFetch', o); },
+	updateSubs: function(url) { return NarcicAPI.call('updateSubs', { url: url }); }
+};
+
+/* ============================ Panel state ============================ */
+var PANEL = { profiles: [], settings: {}, active: '', enabled: false,
+	wifi: {}, status: {}, providers: {}, subscription: '' };
+var MARKUP = "<!-- آیکون‌ها -->\n<svg xmlns=\"http://www.w3.org/2000/svg\" style=\"display:none\">\n  <symbol id=\"i-menu\" viewBox=\"0 0 24 24\"><path d=\"M3 6h18M3 12h18M3 18h18\"/></symbol>\n  <symbol id=\"i-close\" viewBox=\"0 0 24 24\"><path d=\"M18 6 6 18M6 6l12 12\"/></symbol>\n  <symbol id=\"i-sun\" viewBox=\"0 0 24 24\"><circle cx=\"12\" cy=\"12\" r=\"4\"/><path d=\"M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41\"/></symbol>\n  <symbol id=\"i-moon\" viewBox=\"0 0 24 24\"><path d=\"M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z\"/></symbol>\n  <symbol id=\"i-home\" viewBox=\"0 0 24 24\"><path d=\"M3 9.5 12 3l9 6.5V20a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 20z\"/><path d=\"M9 21.5v-7h6v7\"/></symbol>\n  <symbol id=\"i-shield\" viewBox=\"0 0 24 24\"><path d=\"M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z\"/><path d=\"M9 11.5l2 2 4-4\"/></symbol>\n  <symbol id=\"i-download\" viewBox=\"0 0 24 24\"><path d=\"M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4\"/><path d=\"M7 10l5 5 5-5M12 15V3\"/></symbol>\n  <symbol id=\"i-upload\" viewBox=\"0 0 24 24\"><path d=\"M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4\"/><path d=\"M17 8l-5-5-5 5M12 3v12\"/></symbol>\n  <symbol id=\"i-activity\" viewBox=\"0 0 24 24\"><path d=\"M22 12h-4l-3 9L9 3l-3 9H2\"/></symbol>\n  <symbol id=\"i-cpu\" viewBox=\"0 0 24 24\"><rect x=\"5\" y=\"5\" width=\"14\" height=\"14\" rx=\"2\"/><rect x=\"9.5\" y=\"9.5\" width=\"5\" height=\"5\"/><path d=\"M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3\"/></symbol>\n  <symbol id=\"i-list\" viewBox=\"0 0 24 24\"><path d=\"M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01\"/></symbol>\n  <symbol id=\"i-refresh\" viewBox=\"0 0 24 24\"><path d=\"M23 4v6h-6\"/><path d=\"M1 20v-6h6\"/><path d=\"M3.5 9a9 9 0 0 1 14.9-3.4L23 10M1 14l4.6 4.4A9 9 0 0 0 20.5 15\"/></symbol>\n  <symbol id=\"i-wifi\" viewBox=\"0 0 24 24\"><path d=\"M5 12.55a11 11 0 0 1 14.08 0M1.42 9a16 16 0 0 1 21.16 0M8.82 16a6 6 0 0 1 7.36 0M12 20h.01\"/></symbol>\n  <symbol id=\"i-sliders\" viewBox=\"0 0 24 24\"><path d=\"M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6\"/></symbol>\n  <symbol id=\"i-map\" viewBox=\"0 0 24 24\"><path d=\"M1 6v16l7-4 8 4 7-4V2l-7 4-8-4z\"/><path d=\"M8 2v16M16 6v16\"/></symbol>\n  <symbol id=\"i-search\" viewBox=\"0 0 24 24\"><circle cx=\"11\" cy=\"11\" r=\"7\"/><path d=\"M21 21l-4.3-4.3\"/></symbol>\n  <symbol id=\"i-plus\" viewBox=\"0 0 24 24\"><path d=\"M12 5v14M5 12h14\"/></symbol>\n  <symbol id=\"i-power\" viewBox=\"0 0 24 24\"><path d=\"M18.36 6.64a9 9 0 1 1-12.73 0M12 2v10\"/></symbol>\n  <symbol id=\"i-key\" viewBox=\"0 0 24 24\"><path d=\"M21 2l-2 2m-7.6 7.6a5.5 5.5 0 1 1-7.8 7.8 5.5 5.5 0 0 1 7.8-7.8zm0 0L15.5 7.5m0 0 3 3L22 7l-3-3m-3.5 3.5L19 4\"/></symbol>\n  <symbol id=\"i-clock\" viewBox=\"0 0 24 24\"><circle cx=\"12\" cy=\"12\" r=\"9\"/><path d=\"M12 7v5l3.5 2\"/></symbol>\n  <symbol id=\"i-folder\" viewBox=\"0 0 24 24\"><path d=\"M13 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z\"/><path d=\"M13 3v5h7\"/></symbol>\n  <symbol id=\"i-eye\" viewBox=\"0 0 24 24\"><path d=\"M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z\"/><circle cx=\"12\" cy=\"12\" r=\"3\"/></symbol>\n  <symbol id=\"i-eye-off\" viewBox=\"0 0 24 24\"><path d=\"M3 3l18 18M10.6 5.2A9.8 9.8 0 0 1 12 5c6.5 0 10 7 10 7a17.6 17.6 0 0 1-3.2 3.9M6.6 6.9C3.6 8.8 2 12 2 12s3.5 7 10 7c1.5 0 2.9-.4 4.1-1\"/><path d=\"M9.9 9.9a3 3 0 0 0 4.2 4.2\"/></symbol>\n  <symbol id=\"i-globe\" viewBox=\"0 0 24 24\"><circle cx=\"12\" cy=\"12\" r=\"9\"/><path d=\"M3 12h18M12 3a14 14 0 0 1 0 18 14 14 0 0 1 0-18z\"/></symbol>\n</svg>\n\n<div class=\"app\">\n  <!-- ===== سایدبار ===== -->\n  <aside class=\"sidebar\" id=\"sidebar\">\n    <div class=\"brand\">\n      <div class=\"mark\">N</div>\n      <div><b>Narcic Gateway</b><small>پنل روتر · OpenWrt</small></div>\n    </div>\n    <nav class=\"nav\">\n      <div class=\"nav-group\">نمای کلی</div>\n      <button class=\"nav-btn on\" data-nav=\"dashboard\"><svg class=\"ic\"><use href=\"#i-home\"/></svg>داشبورد</button>\n      <button class=\"nav-btn\" data-nav=\"radar\"><svg class=\"ic\"><use href=\"#i-activity\"/></svg>رادار پینگ</button>\n\n      <div class=\"nav-group\">اتصال و موتورها</div>\n      <button class=\"nav-btn\" data-nav=\"engines\"><svg class=\"ic\"><use href=\"#i-cpu\"/></svg>موتورها</button>\n      <button class=\"nav-btn\" data-nav=\"configs\"><svg class=\"ic\"><use href=\"#i-list\"/></svg>کانفیگ‌ها</button>\n      <button class=\"nav-btn\" data-nav=\"subs\"><svg class=\"ic\"><use href=\"#i-refresh\"/></svg>اشتراک‌ها</button>\n      <button class=\"nav-btn\" data-nav=\"routing\"><svg class=\"ic\"><use href=\"#i-map\"/></svg>مسیریابی</button>\n\n      <div class=\"nav-group\">سرویس‌های VPN</div>\n      <button class=\"nav-btn\" data-nav=\"windscribe\"><svg class=\"ic\"><use href=\"#i-key\"/></svg>Windscribe</button>\n      <button class=\"nav-btn\" data-nav=\"nordvpn\"><svg class=\"ic\"><use href=\"#i-key\"/></svg>NordVPN</button>\n      <button class=\"nav-btn\" data-nav=\"openvpn\"><svg class=\"ic\"><use href=\"#i-key\"/></svg>OpenVPN</button>\n      <button class=\"nav-btn\" data-nav=\"narcissus\"><svg class=\"ic\"><use href=\"#i-globe\"/></svg>Firefox VPN</button>\n\n      <div class=\"nav-group\">شبکه و سیستم</div>\n      <button class=\"nav-btn\" data-nav=\"wifi\"><svg class=\"ic\"><use href=\"#i-wifi\"/></svg>وای‌فای دانگل</button>\n      <button class=\"nav-btn\" data-nav=\"log\"><svg class=\"ic\"><use href=\"#i-list\"/></svg>لاگ</button>\n      <button class=\"nav-btn\" data-nav=\"settings\"><svg class=\"ic\"><use href=\"#i-sliders\"/></svg>تنظیمات</button>\n    </nav>\n    <div class=\"side-foot\">\n      <b><span class=\"dot ok\" id=\"dev-dot\"></span><span id=\"side-ssid\">NarcicGateway</span></b>\n      NanoPi R2S · OpenWrt (Kwrt)<br>\n      <span id=\"side-wifi\">وای‌فای دانگل</span> · <span dir=\"ltr\">2.4GHz</span><br>\n      دما <span dir=\"ltr\" id=\"side-temp\">—°C</span> · <span dir=\"ltr\">Narcic 1.0.16</span>\n    </div>\n  </aside>\n  <div class=\"backdrop\" id=\"backdrop\"></div>\n\n  <!-- ===== محتوای اصلی ===== -->\n  <div class=\"main\">\n    <header class=\"topbar\">\n      <button class=\"icon-btn menu-btn\" id=\"menu-btn\" aria-label=\"منو\"><svg class=\"ic\"><use href=\"#i-menu\"/></svg></button>\n      <h1 id=\"page-title\">داشبورد</h1><span class=\"chip\" style=\"background:#14532d;color:#fff;font-weight:700\" dir=\"ltr\">v1.0.16</span>\n      <div class=\"spacer\"></div>\n      <span class=\"chip hide-sm\"><span class=\"dot off\" id=\"conn-dot\"></span>وضعیت: <b id=\"chip-conn\">قطع</b></span>\n      <span class=\"chip hide-sm\"><span id=\"exit-ip-label\">IP WAN روتر</span>: <b id=\"exit-ip\">—</b></span>\n      <button class=\"icon-btn\" id=\"theme-btn\" aria-label=\"تغییر تم\"><svg class=\"ic\"><use href=\"#i-sun\"/></svg></button>\n    </header>\n\n    <div class=\"content\">\n\n      <!-- ========== داشبورد ========== -->\n      <section class=\"page on\" data-page=\"dashboard\">\n        <div class=\"card hero\">\n          <div class=\"hero-map\">\n            <svg width=\"100%\" height=\"100%\" viewBox=\"0 0 760 420\" preserveAspectRatio=\"xMidYMid slice\">\n              <defs>\n                <pattern id=\"dots\" width=\"16\" height=\"16\" patternUnits=\"userSpaceOnUse\">\n                  <circle cx=\"3\" cy=\"3\" r=\"2\" style=\"fill:var(--map-dot)\"/>\n                </pattern>\n              </defs>\n              <g style=\"fill:var(--map-bg)\">\n                <path d=\"M60 90 L190 60 L265 95 L240 150 L285 175 L235 215 L205 300 L160 360 L130 300 L95 240 L55 190 Z\"/>\n                <path d=\"M330 80 L470 55 L610 70 L690 120 L640 175 L560 160 L520 220 L455 205 L420 265 L380 210 L340 160 Z\"/>\n                <path d=\"M345 215 L430 205 L470 260 L440 350 L395 400 L365 320 L340 265 Z\"/>\n                <path d=\"M585 300 L680 285 L715 335 L650 375 L590 350 Z\"/>\n              </g>\n              <path d=\"M468 128 Q 380 40 250 118\" fill=\"none\" style=\"stroke:var(--accent)\" stroke-width=\"2.2\" stroke-dasharray=\"1 7\" stroke-linecap=\"round\" opacity=\".8\"/>\n              <circle cx=\"468\" cy=\"128\" r=\"5\" style=\"fill:var(--accent)\"/>\n              <circle cx=\"468\" cy=\"128\" r=\"13\" fill=\"none\" style=\"stroke:var(--map-dot)\" stroke-width=\"1.4\"/>\n              <circle cx=\"250\" cy=\"118\" r=\"4\" style=\"fill:var(--text)\"/>\n            </svg>\n          </div>\n          <div class=\"hero-grid\">\n            <div>\n              <div class=\"conn-state off\" id=\"conn-state\">\n                <span class=\"dot off\"></span>\n                <small>وضعیت اتصال</small>\n                <h2 id=\"conn-label\">قطع است</h2>\n              </div>\n              <div class=\"route-line\">\n                <b>تهران، ایران</b>\n                <span style=\"color:var(--text-3)\">⟵</span>\n                <span class=\"badge\" id=\"route-badge\">Tor</span>\n                <span id=\"route-proto\" style=\"color:var(--text-3);font-size:12px\">پروتکل —</span>\n              </div>\n              <div class=\"meta-chips\">\n                <span class=\"chip\"><svg class=\"ic\" style=\"width:14px;height:14px\"><use href=\"#i-clock\"/></svg><span id=\"timer\">00:26:48</span></span>\n                <span class=\"chip\"><svg class=\"ic\" style=\"width:14px;height:14px\"><use href=\"#i-globe\"/></svg><span id=\"exit-ip2-label\">IP WAN روتر</span>: <b id=\"exit-ip2\">—</b></span>\n              </div>\n              <p class=\"hero-hint\" id=\"conn-hint\">برای اتصال، روی دکمهٔ سپر بزنید.</p>\n            </div>\n            <div class=\"hero-cta\">\n              <button class=\"ring off\" id=\"btn-connect\" title=\"اتصال / قطع\" aria-label=\"اتصال\">\n                <svg class=\"ic\"><use href=\"#i-shield\"/></svg>\n              </button>\n              <span id=\"btn-connect-lbl\">اتصال</span>\n            </div>\n          </div>\n        </div>\n\n        <div class=\"stats\">\n          <div class=\"card stat\">\n            <div class=\"lbl\"><svg class=\"ic\"><use href=\"#i-download\"/></svg>دانلود</div>\n            <div class=\"val\" id=\"st-dl\">10 <span>MB</span></div>\n            <div class=\"bar\"><i style=\"width:21%\"></i></div>\n          </div>\n          <div class=\"card stat\">\n            <div class=\"lbl\"><svg class=\"ic\"><use href=\"#i-upload\"/></svg>آپلود</div>\n            <div class=\"val\" id=\"st-ul\">5 <span>MB</span></div>\n            <div class=\"bar\"><i style=\"width:15.5%\"></i></div>\n          </div>\n          <div class=\"card stat\">\n            <div class=\"lbl\"><svg class=\"ic\"><use href=\"#i-activity\"/></svg>پینگ</div>\n            <div class=\"val\" id=\"st-ping\">— <span>ms</span></div>\n            <div class=\"bar\"><i style=\"width:5%\"></i></div>\n          </div>\n          <div class=\"card stat\">\n            <div class=\"lbl\"><svg class=\"ic\"><use href=\"#i-cpu\"/></svg>دماي CPU</div>\n            <div class=\"val\" id=\"st-temp\">— <span>°C</span></div>\n            <div class=\"bar\"><i style=\"width:42%\"></i></div>\n          </div>\n        </div>\n\n        <div class=\"card\">\n          <div class=\"card-h\">\n            <div><h3>موتورها</h3><small>وضعیت سریع موتورها — مدیریت کامل در بخش «موتورها»</small></div>\n            <div class=\"spacer\"></div>\n            <div class=\"set-row\" style=\"padding:7px 12px;gap:10px\">\n              <div class=\"grow\"><b style=\"font-size:12px\">اجرای همه موتورها</b></div>\n              <button class=\"switch\" data-setting=\"run_all\" aria-label=\"اجرای همه موتورها\"></button>\n            </div>\n          </div>\n          <div class=\"card-b\">\n            <div class=\"eng-grid\">\n              <button data-engine=\"windscribe\" class=\"eng\" type=\"button\"><span class=\"tag\">W</span><b>Windscribe</b><small>خاموش</small></button>\n              <button data-engine=\"nordvpn\" class=\"eng\" type=\"button\"><span class=\"tag\">N</span><b>NordVPN</b><small>خاموش</small></button>\n              <button data-engine=\"xray\" class=\"eng\" type=\"button\"><span class=\"tag\">X</span><b>Xray</b><small>خاموش</small></button>\n              <button data-engine=\"aether\" class=\"eng\" type=\"button\"><span class=\"tag\">A</span><b>Aether</b><small>خاموش</small></button>\n              <button data-engine=\"narcissus\" class=\"eng\" type=\"button\"><span class=\"tag\">FX</span><b>Firefox VPN</b><small>خاموش</small></button>\n              <button data-engine=\"tor\" class=\"eng on\" type=\"button\"><span class=\"tag\">T</span><b>Tor</b><small>فعال</small></button>\n              <button data-engine=\"hysteria2\" class=\"eng\" type=\"button\"><span class=\"tag\">H2</span><b>Hysteria2</b><small>خاموش</small></button>\n              <button data-engine=\"psiphon\" class=\"eng\" type=\"button\"><span class=\"tag\">P</span><b>Psiphon</b><small>خاموش</small></button>\n              <button data-engine=\"dnstunnel\" class=\"eng\" type=\"button\" disabled aria-disabled=\"true\" title=\"در OpenWrt پشتیبانی نمی‌شود\" style=\"opacity:.55;cursor:not-allowed\"><span class=\"tag\">DNS</span><b>DNS Tunnel</b><small>در OpenWrt پشتیبانی نمی‌شود</small></button>\n            </div>\n          </div>\n        </div>\n\n        <div class=\"grid-2\">\n          <div class=\"card\">\n            <div class=\"card-h\">\n              <div><h3>کانفیگ‌ها</h3><small>کم‌پینگ‌ترین به‌صورت خودکار انتخاب می‌شود</small></div>\n            </div>\n            <div class=\"card-b\">\n              <div class=\"search-box\">\n                <svg class=\"ic\"><use href=\"#i-search\"/></svg>\n                <input class=\"input\" id=\"cfg-search\" placeholder=\"جستجوی سرور یا پروتکل…\">\n              </div>\n              <div class=\"cfg-list\" id=\"cfg-list\"></div>\n            </div>\n          </div>\n          <div class=\"card\">\n            <div class=\"card-h\">\n              <div><h3>افزودن کانفیگ</h3><small>فایل بدهید، بقیه‌اش خودکار انجام می‌شود</small></div>\n            </div>\n            <div class=\"card-b\">\n              <button class=\"btn block js-act\" data-file-for=\"nrc1-import\" type=\"button\"><svg class=\"ic\"><use href=\"#i-folder\"/></svg>انتخاب فایل کانفیگ (.conf · .ovpn · .json)</button>\n              <textarea class=\"input\" id=\"nrc1-import\" rows=\"4\" placeholder=\"یا متن کانفیگ را بچسبانید: vless://… یا [Interface]… یا client / remote … (.ovpn) یا لینک اشتراک\"></textarea>\n              <p class=\"note\">لینک vless / vmess / trojan / ss / hysteria2 / tuic، فایل WireGuard ‏(.conf)، OpenVPN ‏(.ovpn)، JSON یا لینک اشتراک. کشیدن و رهاکردن فایل روی کادر هم کار می‌کند.</p>\n              <div class=\"form-grid\">\n                <div class=\"field\">\n                  <label for=\"nrc1-name\">نام (اختیاری)</label>\n                  <input class=\"input\" id=\"nrc1-name\" placeholder=\"مثلاً سرور آلمان\">\n                </div>\n                <div class=\"field\">\n                  <label for=\"nrc1-provider\">سرویس‌دهنده</label>\n                  <select class=\"input\" id=\"nrc1-provider\">\n                    <option value=\"auto\">خودکار</option>\n                    <option value=\"windscribe\">Windscribe (WireGuard .conf)</option>\n                    <option value=\"nordvpn\">NordVPN (WireGuard / OpenVPN)</option>\n                  </select>\n                </div>\n              </div>\n              <label class=\"check\"><input type=\"checkbox\" id=\"nrc1-aether\" checked>تیک Aether (اول از Aether رد شود، بعد وصل شود)</label>\n              <button class=\"btn primary block js-act\">افزودن و اتصال</button>\n              <p class=\"note\">رمز فقط روی خود روتر ذخیره می‌شود.</p>\n            </div>\n          </div>\n        </div>\n      </section>\n      <!-- ========== موتورها ========== -->\n      <section class=\"page\" data-page=\"engines\">\n        <div class=\"card\">\n          <div class=\"card-h\">\n            <div><h3>وضعیت موتورها</h3><small>برای روشن/خاموش کردن روی هر موتور بزنید</small></div>\n            <div class=\"spacer\"></div>\n            <div class=\"set-row\" style=\"padding:7px 12px;gap:10px\">\n              <div class=\"grow\"><b style=\"font-size:12px\">اجرای همه موتورها</b></div>\n              <button class=\"switch\" data-setting=\"run_all\" aria-label=\"اجرای همه موتورها\"></button>\n            </div>\n          </div>\n          <div class=\"card-b\">\n            <div class=\"eng-grid\">\n              <button data-engine=\"windscribe\" class=\"eng\" type=\"button\"><span class=\"tag\">W</span><b>Windscribe</b><small>خاموش</small></button>\n              <button data-engine=\"nordvpn\" class=\"eng\" type=\"button\"><span class=\"tag\">N</span><b>NordVPN</b><small>خاموش</small></button>\n              <button data-engine=\"xray\" class=\"eng\" type=\"button\"><span class=\"tag\">X</span><b>Xray</b><small>خاموش</small></button>\n              <button data-engine=\"aether\" class=\"eng\" type=\"button\"><span class=\"tag\">A</span><b>Aether</b><small>خاموش</small></button>\n              <button data-engine=\"narcissus\" class=\"eng\" type=\"button\"><span class=\"tag\">FX</span><b>Firefox VPN</b><small>خاموش</small></button>\n              <button data-engine=\"tor\" class=\"eng on\" type=\"button\"><span class=\"tag\">T</span><b>Tor</b><small>فعال</small></button>\n              <button data-engine=\"hysteria2\" class=\"eng\" type=\"button\"><span class=\"tag\">H2</span><b>Hysteria2</b><small>خاموش</small></button>\n              <button data-engine=\"psiphon\" class=\"eng\" type=\"button\"><span class=\"tag\">P</span><b>Psiphon</b><small>خاموش</small></button>\n              <button data-engine=\"dnstunnel\" class=\"eng\" type=\"button\" disabled aria-disabled=\"true\" title=\"در OpenWrt پشتیبانی نمی‌شود\" style=\"opacity:.55;cursor:not-allowed\"><span class=\"tag\">DNS</span><b>DNS Tunnel</b><small>در OpenWrt پشتیبانی نمی‌شود</small></button>\n              <button data-engine=\"singbox\" class=\"eng\" type=\"button\"><span class=\"tag\">S</span><b>sing-box</b><small>خاموش</small></button>\n              <button data-engine=\"wireguard\" class=\"eng\" type=\"button\"><span class=\"tag\">WG</span><b>WireGuard</b><small>خاموش</small></button>\n              <button data-engine=\"openvpn\" class=\"eng\" type=\"button\"><span class=\"tag\">O</span><b>OpenVPN</b><small>خاموش</small></button>\n            </div>\n            <div class=\"form-grid\">\n              <button class=\"btn js-act\"><svg class=\"ic\"><use href=\"#i-power\"/></svg>راه‌اندازی دوبارهٔ موتورها</button>\n            </div>\n          </div>\n        </div>\n      </section>\n\n      <!-- ========== Windscribe ========== -->\n      <section class=\"page\" data-page=\"windscribe\">\n        <div class=\"card\">\n          <div class=\"card-h\"><div><h3>Windscribe</h3><small>گرفتن کانفیگ WireGuard از API یا فایل کانفیگ</small></div></div>\n          <div class=\"card-b\">\n            <p class=\"note\">نام کاربری و رمز Windscribe را بزنید و «گرفتن کانفیگ از API» را بزنید؛ کپچای لغزنده را حل کنید تا کانفیگ WireGuard خودکار گرفته و ذخیره شود. رمز و کد دو مرحله‌ای فقط به Windscribe فرستاده می‌شود، ذخیره نمی‌شود و در لاگ نوشته نمی‌شود. اگر authHash برنامهٔ دسکتاپ را دارید، همان را بچسبانید تا کپچا لازم نباشد. یا مثل قبل فایل WireGuard ‏(.conf) را بچسبانید.</p>\n            <div class=\"form-grid\">\n              <div class=\"field\"><label for=\"windscribe-user\">نام کاربری (username)</label><input class=\"input\" id=\"windscribe-user\" placeholder=\"نام کاربری\" autocomplete=\"username\"></div>\n              <div class=\"field\"><label for=\"windscribe-pass\">رمز عبور</label><input class=\"input\" id=\"windscribe-pass\" type=\"password\" placeholder=\"ذخیره نمی‌شود\" autocomplete=\"current-password\"></div>\n              <div class=\"field\"><label for=\"windscribe-code\">کد دو مرحله‌ای (اگر دارید)</label><input class=\"input\" id=\"windscribe-code\" type=\"password\" inputmode=\"numeric\" autocomplete=\"one-time-code\" placeholder=\"کد ۶ رقمی — ذخیره نمی‌شود\"></div>\n              <div class=\"field\"><label for=\"windscribe-server\">سرور</label>\n                <select class=\"input\" id=\"windscribe-server\">\n                  <option value=\"\">خودکار (اولین سرور رایگان)</option>\n                  <option value=\"US\">آمریکا</option>\n                  <option value=\"CA\">کانادا</option>\n                  <option value=\"GB\">انگلستان</option>\n                  <option value=\"DE\">آلمان</option>\n                  <option value=\"NL\">هلند</option>\n                  <option value=\"FR\">فرانسه</option>\n                  <option value=\"CH\">سوئیس</option>\n                </select>\n              </div>\n              <div class=\"field\"><label for=\"windscribe-custom\">سرور دستی (اختیاری)</label><input class=\"input\" id=\"windscribe-custom\" placeholder=\"مثل Toronto یا hostname سرور\"></div>\n              <div class=\"field\"><label for=\"windscribe-authhash\">authHash برنامهٔ دسکتاپ (اختیاری، بدون کپچا)</label><input class=\"input\" id=\"windscribe-authhash\" type=\"password\" placeholder=\"authHash را اینجا بچسبانید\" autocomplete=\"off\"></div>\n            </div>\n            <label class=\"check\"><input type=\"checkbox\" id=\"windscribe-aether\" checked>تیک Aether (از Aether رد شود)</label>\n            <button class=\"btn primary block js-act\" id=\"windscribe-api-fetch\">گرفتن کانفیگ از API</button>\n            <div id=\"windscribe-captcha\" class=\"ws-captcha\" style=\"display:none\">\n              <p class=\"note\">قطعهٔ کپچا را با دستگیره بکشید تا روی جای خالی تصویر بنشیند؛ وقتی رها کنید، کانفیگ گرفته می‌شود.</p>\n              <div id=\"windscribe-captcha-stage\" class=\"ws-captcha-stage\" dir=\"ltr\">\n                <img id=\"windscribe-captcha-bg\" alt=\"\">\n                <img id=\"windscribe-captcha-piece\" alt=\"\">\n              </div>\n              <div id=\"windscribe-captcha-track\" class=\"ws-captcha-track\" dir=\"ltr\">\n                <div id=\"windscribe-captcha-handle\" class=\"ws-captcha-handle\" tabindex=\"0\" role=\"slider\" aria-label=\"دستگیرهٔ کپچا\">بکشید</div>\n              </div>\n            </div>\n            <button class=\"btn block js-act\" data-file-for=\"windscribe-import\"><svg class=\"ic\"><use href=\"#i-folder\"/></svg>انتخاب فایل کانفیگ (.conf · .ovpn · .json)</button>\n            <textarea class=\"input\" id=\"windscribe-import\" rows=\"4\" placeholder=\"یا متن فایل کانفیگ را اینجا بچسبانید: WireGuard .conf یا OpenVPN .ovpn\"></textarea>\n            <button class=\"btn primary block js-act\">ذخیره و اتصال</button>\n          </div>\n        </div>\n      </section>\n\n      <!-- ========== NordVPN ========== -->\n      <section class=\"page\" data-page=\"nordvpn\">\n        <div class=\"card\">\n          <div class=\"card-h\"><div><h3>NordVPN</h3><small>Manual setup با نام کاربری/رمز یا فایل کانفیگ</small></div></div>\n          <div class=\"card-b\">\n            <p class=\"note\">نام کاربری و رمز سرویس NordVPN (از بخش Manual setup حسابتان) را وارد کنید و سرور را انتخاب کنید؛ کانفیگ سرور خودکار از Nord گرفته می‌شود. یا فایل WireGuard/OpenVPN را بچسبانید — فقط فایل بدهید، بقیه خودکار است.</p>\n            <div class=\"form-grid\">\n              <div class=\"field\"><label for=\"nordvpn-user\">نام کاربری (username)</label><input class=\"input\" id=\"nordvpn-user\" placeholder=\"نام کاربری\"></div>\n              <div class=\"field\"><label for=\"nordvpn-pass\">رمز عبور</label><input class=\"input\" id=\"nordvpn-pass\" type=\"password\" placeholder=\"فقط روی روتر ذخیره می‌شود\"></div>\n              <div class=\"field\"><label for=\"nordvpn-server\">سرور</label>\n                <select class=\"input\" id=\"nordvpn-server\">\n                  <option value=\"us13531.nordvpn.com\">آمریکا (پیشنهادی)</option>\n                  <option value=\"de1000.nordvpn.com\">آلمان</option>\n                  <option value=\"nl1000.nordvpn.com\">هلند</option>\n                  <option value=\"gb2000.nordvpn.com\">انگلستان</option>\n                </select>\n              </div>\n              <div class=\"field\"><label for=\"nordvpn-custom\">سرور دستی (اختیاری)</label><input class=\"input\" id=\"nordvpn-custom\" placeholder=\"مثل us13531.nordvpn.com\"></div>\n            </div>\n            <label class=\"check\"><input type=\"checkbox\" id=\"nordvpn-aether\" checked>تیک Aether (از Aether رد شود)</label>\n            <button class=\"btn block js-act\" data-file-for=\"nordvpn-import\"><svg class=\"ic\"><use href=\"#i-folder\"/></svg>انتخاب فایل کانفیگ (.conf · .ovpn · .json)</button>\n            <textarea class=\"input\" id=\"nordvpn-import\" rows=\"4\" placeholder=\"یا متن فایل کانفیگ را اینجا بچسبانید: WireGuard .conf یا OpenVPN .ovpn\"></textarea>\n            <button class=\"btn primary block js-act\">ذخیره و اتصال</button>\n          </div>\n        </div>\n      </section>\n\n      <!-- ========== OpenVPN ========== -->\n      <section class=\"page\" data-page=\"openvpn\">\n        <div class=\"card\">\n          <div class=\"card-h\"><div><h3>OpenVPN</h3><small>اتصال با فایل .ovpn</small></div></div>\n          <div class=\"card-b\">\n            <p class=\"note\">فایل .ovpn را بچسبانید؛ اگر نام کاربری/رمز داخل فایل باشد یا یک بار اینجا ذخیره کنید، هر بار خودکار اعمال می‌شود و دیگر پرسیده نمی‌شود.</p>\n            <div class=\"form-grid\">\n              <div class=\"field\"><label for=\"openvpn-user\">نام کاربری (username)</label><input class=\"input\" id=\"openvpn-user\" placeholder=\"نام کاربری\"></div>\n              <div class=\"field\"><label for=\"openvpn-pass\">رمز عبور</label><input class=\"input\" id=\"openvpn-pass\" type=\"password\" placeholder=\"فقط روی روتر ذخیره می‌شود\"></div>\n              <div class=\"field\"><label for=\"openvpn-server\">سرور</label><select class=\"input\" id=\"openvpn-server\"><option value=\"\">داخل فایل .ovpn است</option></select></div>\n              <div class=\"field\"><label for=\"openvpn-custom\">سرور دستی (اختیاری)</label><input class=\"input\" id=\"openvpn-custom\" placeholder=\"مثل us13531.nordvpn.com\"></div>\n            </div>\n            <label class=\"check\"><input type=\"checkbox\" id=\"openvpn-aether\" checked>تیک Aether (از Aether رد شود)</label>\n            <button class=\"btn block js-act\" data-file-for=\"openvpn-import\"><svg class=\"ic\"><use href=\"#i-folder\"/></svg>انتخاب فایل کانفیگ (.conf · .ovpn · .json)</button>\n            <textarea class=\"input\" id=\"openvpn-import\" rows=\"4\" placeholder=\"یا متن فایل .ovpn را اینجا بچسبانید\"></textarea>\n            <button class=\"btn primary block js-act\">ذخیره و اتصال</button>\n          </div>\n        </div>\n      </section>\n\n            <!-- ========== Firefox VPN ========== -->\n      <section class=\"page\" data-page=\"narcissus\">\n        <div class=\"card\">\n          <div class=\"card-h\"><div><h3>Mozilla Firefox VPN (Narcissus)</h3><small>ورود دو مرحله‌ای با حساب Firefox خودتان</small></div></div>\n          <div class=\"card-b\">\n            <p class=\"note\">مرحلهٔ ۱: ایمیل و رمز را بزنید و «ارسال کد» را بزنید تا Firefox کد تأیید بفرستد. مرحلهٔ ۲: کد ایمیل یا اپ احراز هویت را بزنید و «تأیید و اتصال» را بزنید. رمز و کد ذخیره یا در لاگ نوشته نمی‌شود؛ فقط نشست تأییدشده روی روتر می‌ماند.</p>\n            <div class=\"form-grid\">\n              <div class=\"field\"><label for=\"narcissus-user\">ایمیل حساب Firefox</label><input class=\"input\" id=\"narcissus-user\" type=\"email\" placeholder=\"you@example.com\"></div>\n              <div class=\"field\"><label for=\"narcissus-pass\">رمز عبور Firefox</label><input class=\"input\" id=\"narcissus-pass\" type=\"password\" placeholder=\"ذخیره نمی‌شود\"></div>\n              <div class=\"field\"><label for=\"narcissus-server\">سرور</label>\n                <select class=\"input\" id=\"narcissus-server\">\n                  <option value=\"auto\">خودکار (بهترین سرور)</option>\n                  <option value=\"us\">آمریکا</option>\n                  <option value=\"de\">آلمان</option>\n                  <option value=\"nl\">هلند</option>\n                  <option value=\"gb\">انگلستان</option>\n                  <option value=\"fr\">فرانسه</option>\n                  <option value=\"ch\">سوئیس</option>\n                </select>\n              </div>\n            </div>\n            <label class=\"check\"><input type=\"checkbox\" id=\"narcissus-aether\" checked>تیک Aether (از Aether رد شود)</label>\n            <div class=\"form-grid\">\n              <button class=\"btn primary js-act\" id=\"narcissus-send-code\">ارسال کد</button>\n            </div>\n            <p class=\"note\" id=\"narcissus-login-note\">هنوز کدی ارسال نشده است.</p>\n            <div class=\"form-grid\">\n              <div class=\"field\"><label for=\"narcissus-code\">کد تأیید (ایمیل یا اپ احراز هویت)</label><input class=\"input\" id=\"narcissus-code\" type=\"password\" inputmode=\"numeric\" autocomplete=\"one-time-code\" placeholder=\"کد ۶ رقمی — ذخیره نمی‌شود\"></div>\n            </div>\n            <div class=\"form-grid\">\n              <button class=\"btn primary js-act\" id=\"narcissus-verify\">تأیید و اتصال</button>\n              <button class=\"btn js-act\" id=\"narcissus-resend\">ارسال دوباره کد</button>\n              <button class=\"btn danger js-act\">قطع اتصال</button>\n            </div>\n          </div>\n        </div>\n      </section>\n<!-- ========== کانفیگ‌ها ========== -->\n      <section class=\"page\" data-page=\"configs\">\n        <div class=\"card\">\n          <div class=\"card-h\">\n            <div><h3>کانفیگ‌های ذخیره‌شده</h3><small>کم‌پینگ‌ترین به‌صورت خودکار انتخاب می‌شود</small></div>\n            <div class=\"spacer\"></div>\n            <div class=\"search-box\" style=\"min-width:220px\">\n              <svg class=\"ic\"><use href=\"#i-search\"/></svg>\n              <input class=\"input\" id=\"cfg-search-full\" placeholder=\"جستجو…\">\n            </div>\n          </div>\n          <div class=\"card-b\">\n            <div class=\"cfg-list\" id=\"cfg-list-full\"></div>\n          </div>\n        </div>\n        <div class=\"card\">\n          <div class=\"card-h\"><div><h3>افزودن کانفیگ</h3><small>فایل بدهید، بقیه‌اش خودکار انجام می‌شود</small></div></div>\n          <div class=\"card-b\">\n            <button class=\"btn block js-act\" data-file-for=\"nrc2-import\" type=\"button\"><svg class=\"ic\"><use href=\"#i-folder\"/></svg>انتخاب فایل کانفیگ (.conf · .ovpn · .json)</button>\n            <textarea class=\"input\" id=\"nrc2-import\" rows=\"4\" placeholder=\"یا متن کانفیگ را بچسبانید: vless://… یا [Interface]… یا client / remote … (.ovpn) یا لینک اشتراک\"></textarea>\n            <p class=\"note\">لینک vless / vmess / trojan / ss / hysteria2 / tuic، فایل WireGuard ‏(.conf)، OpenVPN ‏(.ovpn)، JSON یا لینک اشتراک. کشیدن و رهاکردن فایل روی کادر هم کار می‌کند.</p>\n            <div class=\"form-grid\">\n              <div class=\"field\">\n                <label for=\"nrc2-name\">نام (اختیاری)</label>\n                <input class=\"input\" id=\"nrc2-name\" placeholder=\"مثلاً سرور آلمان\">\n              </div>\n              <div class=\"field\">\n                <label for=\"nrc2-provider\">سرویس‌دهنده</label>\n                <select class=\"input\" id=\"nrc2-provider\">\n                  <option value=\"auto\">خودکار</option>\n                  <option value=\"windscribe\">Windscribe (WireGuard .conf)</option>\n                  <option value=\"nordvpn\">NordVPN (WireGuard / OpenVPN)</option>\n                </select>\n              </div>\n            </div>\n            <label class=\"check\"><input type=\"checkbox\" id=\"nrc2-aether\" checked>تیک Aether (اول از Aether رد شود، بعد وصل شود)</label>\n            <button class=\"btn primary block js-act\">افزودن و اتصال</button>\n          </div>\n        </div>\n      </section>\n\n      <!-- ========== اشتراک‌ها ========== -->\n      <section class=\"page\" data-page=\"subs\">\n        <div class=\"card\">\n          <div class=\"card-h\"><div><h3>اشتراک‌ها</h3><small>به‌روزرسانی خودکار کانفیگ‌ها از لینک اشتراک</small></div></div>\n          <div class=\"card-b\">\n            <div class=\"field\">\n              <label for=\"sub-url\">لینک اشتراک</label>\n              <input class=\"input\" id=\"sub-url\" dir=\"ltr\" placeholder=\"https://…\">\n            </div>\n            <p class=\"note\">لینک اشتراک را در «افزودن کانفیگ» هم می‌توانید بچسبانید؛ اینجا فقط برای به‌روزرسانی دوره‌ای است.</p>\n            <div class=\"form-grid\">\n              <button class=\"btn js-act\"><svg class=\"ic\"><use href=\"#i-refresh\"/></svg>به‌روزرسانی اشتراک</button>\n              <button class=\"btn js-act\"><svg class=\"ic\"><use href=\"#i-plus\"/></svg>گرفتن همهٔ کانفیگ‌های NordVPN (خودکار)</button>\n            </div>\n          </div>\n        </div>\n      </section>\n\n      <!-- ========== رادار پینگ ========== -->\n      <section class=\"page\" data-page=\"radar\">\n        <div class=\"card\">\n          <div class=\"card-h\">\n            <div><h3>رادار پینگ</h3><small>پینگ واقعی همهٔ کانفیگ‌ها سنجیده می‌شود</small></div>\n            <div class=\"spacer\"></div>\n            <button class=\"btn primary sm\" id=\"btn-ping\"><svg class=\"ic\"><use href=\"#i-activity\"/></svg>سنجش پینگ همه</button>\n          </div>\n          <div class=\"card-b\">\n            <p class=\"note\">با روشن بودن «انتخاب خودکار بهترین سرور» در بخش مسیریابی، بعد از هر سنجش، کم‌پینگ‌ترین کانفیگ فعال می‌شود.</p>\n            <div class=\"cfg-list\" id=\"radar-list\"></div>\n          </div>\n        </div>\n      </section>\n\n      <!-- ========== مسیریابی ========== -->\n      <section class=\"page\" data-page=\"routing\">\n        <div class=\"card\">\n          <div class=\"card-h\"><div><h3>مسیریابی</h3><small>قوانین عبور ترافیک از تانل</small></div></div>\n          <div class=\"card-b\">\n            <div class=\"set-row\">\n              <div class=\"grow\"><b>تیک اتر پیش‌فرض</b><small>هر پروتکل از اتر رد شود، مگر خاموش باشد</small></div>\n              <button class=\"switch\" data-setting=\"aether_default\" aria-label=\"تیک اتر پیش‌فرض\"></button>\n            </div>\n            <div class=\"set-row\">\n              <div class=\"grow\"><b>عبور مستقیم شبکهٔ محلی</b><small>ماینرها و دستگاه‌های خانه مستقیم بمانند</small></div>\n              <button class=\"switch on\" data-setting=\"lan_bypass\" aria-label=\"عبور مستقیم شبکهٔ محلی\"></button>\n            </div>\n            <div class=\"set-row\">\n              <div class=\"grow\"><b>Kill Switch</b><small>اگر تانل افتاد، اینترنت قطع شود</small></div>\n              <button class=\"switch\" data-setting=\"kill_switch\" aria-label=\"Kill Switch\"></button>\n            </div>\n            <div class=\"set-row\">\n              <div class=\"grow\"><b>انتخاب خودکار بهترین سرور</b><small>بر اساس کمترین پینگ رادار</small></div>\n              <button class=\"switch\" data-setting=\"auto_best\" aria-label=\"انتخاب خودکار بهترین سرور\"></button>\n            </div>\n          </div>\n        </div>\n      </section>\n\n      <!-- ========== وای‌فای دانگل ========== -->\n      <section class=\"page\" data-page=\"wifi\">\n        <div class=\"card\">\n          <div class=\"card-h\"><div><h3>وای‌فای دانگل</h3><small>تنظیمات دانگل TL-WN821N</small></div></div>\n          <div class=\"card-b\">\n            <p class=\"note warn\" id=\"wifi-warn\">دانگل وصل نیست؛ تنظیمات را همین‌جا ذخیره کنید، هر وقت دانگل را وصل کنید AP با همین نام و رمز خودش راه می‌افتد.</p>\n            <p class=\"note\">نام وای‌فای (SSID)، رمز، کانال و روشن/خاموش بودن دانگل را اینجا عوض کنید. ذخیره که شود همان لحظه اعمال می‌شود؛ اگر با وای‌فای وصل هستید، با نام جدید دوباره وصل شوید.</p>\n            <div class=\"form-grid\">\n              <div class=\"field\">\n                <label for=\"wifi-ssid\">نام وای‌فای (SSID)</label>\n                <input class=\"input\" id=\"wifi-ssid\" maxlength=\"32\" placeholder=\"NarcicGateway\">\n              </div>\n              <div class=\"field\">\n                <label for=\"wifi-pass\">رمز وای‌فای (دست‌کم ۸ حرف؛ خالی = بدون رمز)</label>\n                <div style=\"display:flex;gap:8px;align-items:center\"><input class=\"input\" id=\"wifi-pass\" type=\"password\" placeholder=\"********\" style=\"flex:1\"><button class=\"btn sm js-act\" type=\"button\" id=\"wifi-pass-eye\" aria-label=\"نمایش رمز وای‌فای\" title=\"نمایش/پنهان رمز\"><svg class=\"ic\"><use href=\"#i-eye\"/></svg></button></div>\n              </div>\n              <div class=\"field\">\n                <label for=\"wifi-channel\">کانال</label>\n                <select class=\"input\" id=\"wifi-channel\">\n                  <option value=\"auto\" selected>خودکار (auto)</option>\n                  <option value=\"1\">کانال 1</option><option value=\"2\">کانال 2</option><option value=\"3\">کانال 3</option>\n                  <option value=\"4\">کانال 4</option><option value=\"5\">کانال 5</option><option value=\"6\">کانال 6</option>\n                  <option value=\"7\">کانال 7</option><option value=\"8\">کانال 8</option><option value=\"9\">کانال 9</option>\n                  <option value=\"10\">کانال 10</option><option value=\"11\">کانال 11</option><option value=\"12\">کانال 12</option>\n                  <option value=\"13\">کانال 13</option>\n                </select>\n              </div>\n            </div>\n            <label class=\"check\"><input type=\"checkbox\" id=\"wifi-on\" checked>وای‌فای دانگل روشن باشد</label>\n            <button class=\"btn primary block js-act\">ذخیره و اعمال</button>\n            <p class=\"note\">پورت LAN و وای‌فای دانگل یک شبکه‌اند.</p>\n          </div>\n        </div>\n      </section>\n\n      <!-- ========== لاگ ========== -->\n      <section class=\"page\" data-page=\"log\">\n        <div class=\"card\">\n          <div class=\"card-h\"><div><h3>لاگ</h3><small>همهٔ کارهای پنل و موتورها اینجا ثبت می‌شود</small></div></div>\n          <div class=\"card-b\">\n            <p class=\"note\">رمز، کد دو مرحله‌ای و متن کانفیگ در لاگ نوشته نمی‌شود.</p>\n            <div class=\"log-btns\">\n              <select class=\"input\" id=\"nrc-log-level\" aria-label=\"فیلتر لاگ\">\n                <option value=\"all\">همه لاگ</option>\n                <option value=\"error\">فقط خطاها</option>\n                <option value=\"info\">فقط اطلاع‌رسانی</option>\n                <option value=\"debug\">فقط جزئیات (DEBUG)</option>\n              </select>\n              <button class=\"btn sm js-act\" type=\"button\">تازه‌سازی</button>\n              <button class=\"btn sm js-act\" type=\"button\">پاک کردن لاگ</button>\n              <button class=\"btn sm js-act\" type=\"button\">کپی لاگ</button>\n              <button class=\"btn sm js-act\" type=\"button\" id=\"nrc-log-github\">ارسال لاگ به GitHub</button>\n            </div>\n            <p class=\"note\">ارسال مستقیم به GitHub از همین منو: رمز، کانفیگ، MAC و IP خصوصی قبل از ارسال پاک می‌شود و هیچ فایلی دانلود نمی‌شود. برای ارسال کاملاً مستقیم، توکن GitHub را یک بار اینجا وارد و ذخیره کنید؛ توکن فقط روی همین روتر می‌ماند و داخل برنامه نیست. اگر توکن نباشد، صفحه Issue با لاگ پاک‌سازی‌شده آماده باز می‌شود و فقط یک کلیک Submit می‌زنید.</p>\n            <div class=\"log-btns\"><input class=\"input\" id=\"nrc-gh-token\" type=\"password\" placeholder=\"توکن GitHub (اختیاری، فقط روی روتر)\" autocomplete=\"off\"><button class=\"btn sm js-act\" type=\"button\">ذخیره توکن گیت‌هاب</button></div>\n            <pre class=\"nrc-log\" id=\"nrc-log\">در حال خواندن لاگ…</pre>\n          </div>\n        </div>\n      </section>\n\n      <!-- ========== تنظیمات ========== -->\n      <section class=\"page\" data-page=\"settings\">\n        <div class=\"card\">\n          <div class=\"card-h\"><div><h3>تنظیمات عمومی</h3><small>رفتار کلی پنل</small></div></div>\n          <div class=\"card-b\">\n            <div class=\"set-row\">\n              <div class=\"grow\"><b>اجرای همه موتورها</b><small>Windscribe / NordVPN / Xray / sing-box / Aether / Tor با هم اجرا شوند</small></div>\n              <button class=\"switch\" data-setting=\"run_all\" aria-label=\"اجرای همه موتورها\"></button>\n            </div>\n            <div class=\"set-row\">\n              <div class=\"grow\"><b>ظاهر پنل</b><small>حالت تاریک یا روشن</small></div>\n              <div style=\"display:flex;gap:8px\">\n                <button class=\"btn sm js-theme\" data-mode=\"dark\"><svg class=\"ic\" style=\"width:14px;height:14px\"><use href=\"#i-moon\"/></svg>تاریک</button>\n                <button class=\"btn sm js-theme\" data-mode=\"light\"><svg class=\"ic\" style=\"width:14px;height:14px\"><use href=\"#i-sun\"/></svg>روشن</button><button class=\"btn sm js-lang\" data-lang=\"en\">English</button><button class=\"btn sm js-lang\" data-lang=\"fa\">فارسی</button>\n              </div>\n            </div>\n            <p class=\"note\">وای‌فای دانگل: NarcicGateway — نام، رمز و کانال آن را در صفحهٔ «وای‌فای دانگل» عوض کنید. پورت LAN و وای‌فای یک شبکه‌اند.</p>\n          </div>\n        </div>\n        <div class=\"card\">\n          <div class=\"card-h\"><div><h3>آپدیت</h3><small>دانلود و نصب آنلاین از GitHub</small></div></div>\n          <div class=\"card-b\">\n            <button id=\"narcic-update-btn\" class=\"btn js-act\" type=\"button\"><svg class=\"ic\"><use href=\"#i-refresh\"/></svg>بررسی و نصب آپدیت از GitHub</button>\n            <div class=\"update-progress\" id=\"narcic-update-progress\" hidden>\n              <div class=\"update-progress-head\"><span id=\"narcic-update-stage\">در حال دانلود…</span><b id=\"narcic-update-pct\" dir=\"ltr\">0%</b></div>\n              <div class=\"update-progress-track\" role=\"progressbar\" aria-label=\"پیشرفت آپدیت\" aria-valuemin=\"0\" aria-valuemax=\"100\" aria-valuenow=\"0\" id=\"narcic-update-bar-wrap\"><i id=\"narcic-update-bar\" style=\"width:0%\"></i></div>\n              <div class=\"update-progress-scale\" dir=\"ltr\"><span>0%</span><span>100%</span></div>\n            </div>\n          </div>\n        </div>\n        <div class=\"card\">\n          <div class=\"card-h\"><div><h3>درباره</h3><small>اطلاعات نسخه</small></div></div>\n          <div class=\"card-b\">\n            <div class=\"form-grid\" style=\"gap:8px;font-size:13px;color:var(--text-2)\">\n              <div><b style=\"color:var(--text)\">Narcic Gateway</b> 1.0.16</div>\n              <div>LuCI · OpenWrt (Kwrt 25.12)</div>\n              <div>سخت‌افزار: NanoPi R2S</div>\n              <div>وای‌فای دانگل: TP-Link TL-WN821N</div>\n            </div>\n          </div>\n        </div>\n      </section>\n\n    </div>\n\n    <footer class=\"foot\">\n      <span>Narcic Gateway 1.0.16 · Powered by LuCI · OpenWrt / Kwrt — NanoPi R2S</span>\n      <span>نسخهٔ بازطراحی‌شدهٔ تم · متصل به بک‌اند روتر</span>\n    </footer>\n  </div>\n</div>\n\n<div id=\"toast\"></div>";
+
+/* ============================ Toast ============================ */
+var Toast = {
+	show: function(root, msg, isErr) {
+		msg = String(msg == null ? '' : msg).trim();
+		if (!msg) return;
+		logPanel(isErr ? 'ERROR' : 'INFO', 'panel-toast', msg);
+		var box = root.querySelector('#toast');
+		if (!box) return;
+		var t = document.createElement('div');
+		t.className = 'toast' + (isErr ? ' err' : '');
+		t.textContent = msg;
+		box.appendChild(t);
+		setTimeout(function() { t.remove(); }, 3200);
+	}
+};
+/* Native LuCI modal confirmation (no alert/confirm). */
+function confirmModal(title, msg, okLabel) {
+	return new Promise(function(resolve) {
+		if (typeof ui === 'undefined' || !ui.showModal) { resolve(false); return; }
+		var done = false;
+		function finish(v) {
+			if (done) return;
+			done = true;
+			ui.hideModal();
+			resolve(v);
+		}
+		ui.showModal(title, [
+			E('p', {}, msg),
+			E('div', { 'class': 'right' }, [
+				E('button', { 'class': 'btn',
+					'click': function() { finish(false); } }, 'انصراف'),
+				' ',
+				E('button', { 'class': 'btn cbi-button-action important',
+					'click': function() { finish(true); } }, okLabel || 'تأیید')
+			])
+		]);
+	});
+}
+function run(root, btn, fn, okMsg, reload) {
+	if (btn) btn.disabled = true;
+	logPanel('DEBUG', 'panel-action', 'شروع اکشن پنل' + (okMsg ? ': ' + okMsg : ''));
+	return Promise.resolve().then(fn).then(function(out) {
+		logPanel('INFO', 'panel-action', 'اکشن پنل موفق بود' + (okMsg ? ': ' + okMsg : ''));
+		Toast.show(root, okMsg || (typeof out === 'string' ? out : ''));
+		if (reload && !DEMO) setTimeout(function() { location.reload(); }, 700);
+		else if (btn) btn.disabled = false;
+		return out;
+	}).catch(function(e) {
+		logPanel('ERROR', 'panel-action', 'اکشن پنل ناموفق بود: ' + (e.message || T.failed));
+		Toast.show(root, e.message || T.failed, true);
+		if (btn) btn.disabled = false;
+		throw e;
+	});
+}
+function fmtClock(sec) {
+	sec = Math.max(0, Math.floor(sec || 0));
+	var h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60), x = sec % 60;
+	return (h < 10 ? '0' : '') + h + ':' + (m < 10 ? '0' : '') + m + ':' + (x < 10 ? '0' : '') + x;
+}
+function esc(s) {
+	return String(s == null ? '' : s).replace(/[&<>"']/g, function(c) {
+		return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+	});
+}
+
+/* ============================ Config rows ============================ */
+function configRowHTML(p, withActs) {
+	var isActive = p.id === PANEL.active;
+	var code = (p.country || (p.engine || 'N').slice(0, 2)).toUpperCase();
+	var ping = parseInt(p.ping, 10);
+	var bars = [8, 13, 18, 23].map(function(h, i) {
+		var cls = !ping ? '' : (ping < [400, 250, 140, 70][i] ? 'hi' : 'lo');
+		return '<i class="' + cls + '" style="height:' + h + 'px"></i>';
+	}).join('');
+	var acts = withActs ?
+		'<div class="cfg-acts">' +
+		'<label class="check" title="تیک Aether"><input type="checkbox" data-aether-for="' +
+			esc(p.id) + '"' + (p.aether === '1' ? ' checked' : '') + '>Aether</label>' +
+		(isActive
+			? '<button class="btn sm primary" disabled>' + T.active + '</button>'
+			: '<button class="btn sm" data-select="' + esc(p.id) + '">' + T.select + '</button>') +
+		'<button class="btn sm danger" data-delete="' + esc(p.id) + '">' + T.del + '</button></div>' : '';
+	return '<div class="cfg-row' + (isActive ? ' active' : '') + '" data-cfg="' + esc(p.id) +
+		'" data-ping="' + (ping || 99999) + '" data-search="' +
+		esc(((p.name || '') + ' ' + (p.engine || '') + ' ' + (p.host || '')).toLowerCase()) + '">' +
+		'<span class="flag">' + esc(code) + '</span>' +
+		'<div class="grow"><b>' + esc(p.name || p.id) + '</b><small>' + esc(p.engine || '') +
+		(p.host ? ' · ' + esc(p.host) : '') + ' · پینگ: <b>' +
+		(ping ? ping + ' ms' : '—') + '</b></small></div>' +
+		'<span class="ping-bars">' + bars + '</span>' + acts + '</div>';
+}
+function renderConfigs(root) {
+	var rows = PANEL.profiles || [];
+	var html = rows.length ? rows.map(function(p) { return configRowHTML(p, true); }).join('')
+		: '<p class="note">' + T.emptyConfigs + '</p>';
+	var radar = rows.slice().sort(function(a, b) {
+		return (parseInt(a.ping, 10) || 99999) - (parseInt(b.ping, 10) || 99999);
+	});
+	['#cfg-list', '#cfg-list-full'].forEach(function(sel) {
+		var el = root.querySelector(sel); if (el) el.innerHTML = html;
+	});
+	var rl = root.querySelector('#radar-list');
+	if (rl) rl.innerHTML = radar.length
+		? radar.map(function(p) { return configRowHTML(p, false); }).join('')
+		: '<p class="note">' + T.emptyConfigs + '</p>';
+}
+
+/* ============================ Validation ============================ */
+function warnNote(root, pageId, msg) {
+	var page = root.querySelector('[data-page="' + pageId + '"] .card-b');
+	if (!page) return;
+	var old = page.querySelector('.note.warn.nrc-form-err');
+	if (old) old.remove();
+	if (!msg) return;
+	var n = document.createElement('p');
+	n.className = 'note warn nrc-form-err'; n.textContent = msg;
+	page.insertBefore(n, page.firstChild);
+}
+var Validate = {
+	wifi: function(ssid, pass) {
+		if (!ssid) return T.ssidEmpty;
+		if (ssid.length > 32) return T.ssidLong;
+		if (pass && pass.length < 8) return T.wifiPassShort;
+		return '';
+	},
+	email: function(v) { return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v) ? '' : T.emailBad; },
+	sub: function(v) { return /^(https:\/\/|subs:\/\/)/.test(v) ? '' : T.subBad; }
+};
+
+/* ============================ Upload ============================ */
+function readConfigFile(root, file, done) {
+	if (!file) { logPanel('DEBUG', 'panel-file', 'انتخاب فایل لغو شد'); return; }
+	logPanel('INFO', 'panel-file', 'فایل انتخاب شد: ' + file.name + ' (' + file.size + ' بایت)');
+	if (!/\.(conf|ovpn|json|txt)$/i.test(file.name)) {
+		logPanel('ERROR', 'panel-file', 'پسوند فایل کانفیگ نامعتبر است: ' + file.name);
+		Toast.show(root, T.badFile, true); return;
+	}
+	if (file.size > 1048576) {
+		logPanel('ERROR', 'panel-file', 'فایل کانفیگ خیلی بزرگ است: ' + file.size + ' بایت');
+		Toast.show(root, T.bigFile, true); return;
+	}
+	var reader = new FileReader();
+	reader.onload = function() {
+		var text = String(reader.result || '').trim();
+		if (!text) {
+			logPanel('ERROR', 'panel-file', 'فایل کانفیگ خالی است: ' + file.name);
+			Toast.show(root, T.emptyFile, true); return;
+		}
+		logPanel('INFO', 'panel-file', 'فایل خوانده شد: ' + file.name +
+			' (' + text.length + ' حرف، متن در لاگ نوشته نمی‌شود)');
+		done(text, file.name);
+	};
+	reader.onerror = function() {
+		logPanel('ERROR', 'panel-file', 'خواندن فایل کانفیگ نشد: ' + file.name);
+		Toast.show(root, T.readFail, true);
+	};
+	reader.readAsText(file);
+}
+function bindUpload(root, btn, targetId, after) {
+	var input = document.createElement('input');
+	input.type = 'file'; input.accept = '.conf,.ovpn,.json,.txt';
+	input.style.display = 'none';
+	btn.parentNode.insertBefore(input, btn.nextSibling);
+	input.addEventListener('change', function() {
+		readConfigFile(root, input.files[0], function(text, fname) {
+			var ta = root.querySelector('#' + targetId);
+			if (ta) ta.value = text;
+			if (after) after(text, fname);
+		});
+		input.value = '';
+	});
+	btn.addEventListener('click', function() {
+		logPanel('DEBUG', 'panel-file', 'دکمه انتخاب فایل کانفیگ زده شد');
+		input.click();
+	});
+	var ta = root.querySelector('#' + targetId);
+	if (ta) {
+		['dragenter', 'dragover'].forEach(function(ev) {
+			ta.addEventListener(ev, function(e) { e.preventDefault(); ta.classList.add('drag-over'); });
+		});
+		['dragleave', 'drop'].forEach(function(ev) {
+			ta.addEventListener(ev, function(e) { e.preventDefault(); ta.classList.remove('drag-over'); });
+		});
+		ta.addEventListener('drop', function(e) {
+			logPanel('INFO', 'panel-import', 'فایل کانفیگ روی کادر کشیده و رها شد');
+			var f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+			readConfigFile(root, f, function(text, fname) {
+				ta.value = text;
+				if (after) after(text, fname);
+			});
+		});
+	}
+}
+
+/* ============================ Init (modules) ============================ */
+function initPanel(root) {
+	var $ = function(s) { return root.querySelector(s); };
+	var $$ = function(s) { return Array.prototype.slice.call(root.querySelectorAll(s)); };
+	logPanel('INFO', 'panel-load', 'پنل Narcic باز شد');
+
+	/* v1.0.16 Aether page like NarcicGateway 4.3.9 (Valid source):
+	   Servers -> Add Aether manually opens AetherSheet: remark, protocol
+	   picker, transport, MASQUE SNI, fragment/ECH toggles, scan mode,
+	   obfuscation, opener, fingerprint, Psiphon/Tor carrier pickers,
+	   endpoint+port, IP version, NAT64 picker (wg-over-masque), scan
+	   button, other-settings toggle (DNS + exit location), save.
+	   Country picker (PsiphonCountryField) is a searchable radio list
+	   with Auto first. Here: same flow in Kwrt/HTML colours; Psiphon
+	   carrier is shown disabled (no psiphon-tunnel-core in Stage 1,
+	   locations are not faked), Tor carrier likewise later stage. */
+	(function() {
+		if ($('#nrc-aether-page')) return;
+		var main = root.querySelector('.main') || root.querySelector('.content') || root;
+		var page = document.createElement('section');
+		page.className = 'page'; page.setAttribute('data-page', 'aether');
+		page.id = 'nrc-aether-page';
+		var countries = [['auto','خودکار (غیر ایران)'],['GB','انگلستان GB — NAT64'],['NL','هلند NL — NAT64'],['FI','فنلاند FI — NAT64'],['US','آمریکا US — NAT64'],['DE','آلمان DE — تلاش'],['FR','فرانسه FR — تلاش'],['SE','سوئد SE — تلاش'],['CH','سوئیس CH — تلاش'],['AT','اتریش AT — تلاش'],['BE','بلژیک BE — تلاش'],['DK','دانمارک DK — تلاش'],['NO','نروژ NO — تلاش'],['IE','ایرلند IE — تلاش'],['ES','اسپانیا ES — تلاش'],['IT','ایتالیا IT — تلاش'],['PL','لهستان PL — تلاش'],['CZ','چک CZ — تلاش'],['RO','رومانی RO — تلاش'],['BG','بلغارستان BG — تلاش'],['GR','یونان GR — تلاش'],['PT','پرتغال PT — تلاش'],['HU','مجارستان HU — تلاش'],['SK','اسلواکی SK — تلاش'],['HR','کرواسی HR — تلاش'],['SI','اسلوونی SI — تلاش'],['EE','استونی EE — تلاش'],['LV','لتونی LV — تلاش'],['LT','لیتوانی LT — تلاش'],['IS','ایسلند IS — تلاش'],['LU','لوکزامبورگ LU — تلاش'],['MT','مالت MT — تلاش'],['CY','قبرس CY — تلاش'],['TR','ترکیه TR — تلاش'],['AE','امارات AE — تلاش'],['IL','اسرائیل IL — تلاش'],['GE','گرجستان GE — تلاش'],['AM','ارمنستان AM — تلاش'],['AZ','آذربایجان AZ — تلاش'],['KZ','قزاقستان KZ — تلاش'],['SG','سنگاپور SG — تلاش'],['JP','ژاپن JP — تلاش'],['HK','هنگ‌کنگ HK — تلاش'],['KR','کره جنوبی KR — تلاش'],['TW','تایوان TW — تلاش'],['IN','هند IN — تلاش'],['AU','استرالیا AU — تلاش'],['NZ','نیوزیلند NZ — تلاش'],['CA','کانادا CA — تلاش'],['BR','برزیل BR — تلاش'],['MX','مکزیک MX — تلاش'],['AR','آرژانتین AR — تلاش'],['CL','شیلی CL — تلاش'],['ZA','آفریقای جنوبی ZA — تلاش']];
+		function opts(list, sel) {
+			return list.map(function(o) {
+				return '<option value="' + o[0] + '"' + (o[0] === sel ? ' selected' : '') + '>' + o[1] + '</option>';
+			}).join('');
+		}
+		function get(k, d) { return uci.get('narcic', 'main', k) || d; }
+		var proto = get('aether_protocol', 'wg-over-masque');
+		page.innerHTML =
+		'<div class="card"><div class="card-h"><div><h3>افزودن دستی Aether</h3>' +
+		'<small>افزودن دستی تونل Aether روی شبکه WARP — مثل NarcicGateway</small></div></div>' +
+		'<div class="card-b">' +
+		'<label>نام پروفایل<input id="ae-name" class="input" value="' + get('aether_name', 'Aether') + '"></label>' +
+		'<label>پروتکل<select id="ae-protocol" class="input">' + opts([['masque','MASQUE'],['wg','WireGuard'],['gool','WARP-in-WARP'],['mim','MASQUE-in-MASQUE'],['wg-over-masque','WireGuard over MASQUE']], proto) + '</select></label>' +
+		'<div id="ae-masque-box">' +
+		'<label>انتقال (Transport)<select id="ae-transport" class="input">' + opts([['h3','HTTP/3'],['h2','HTTP/2']], get('aether_transport', 'h3')) + '</select></label>' +
+		'<label>MASQUE SNI<input id="ae-sni" class="input" value="' + get('aether_sni', 'chatgpt.com') + '"></label>' +
+		'<label class="chk"><input type="checkbox" id="ae-fragment"' + (get('aether_fragment', '0') === '1' ? ' checked' : '') + '> Fragment (فقط HTTP/2)</label>' +
+		'<label>اندازه Fragment<input id="ae-fragment-size" class="input" placeholder="8-16" value="' + get('aether_fragment_size', '') + '"></label>' +
+		'<label>تأخیر Fragment<input id="ae-fragment-delay" class="input" placeholder="2-10" value="' + get('aether_fragment_delay', '') + '"></label>' +
+		'<label class="chk"><input type="checkbox" id="ae-ech"' + (get('aether_ech', '0') === '1' ? ' checked' : '') + '> ECH</label>' +
+		'</div>' +
+		'<label>حالت اسکن<select id="ae-scan" class="input">' + opts([['turbo','Turbo'],['balanced','Balanced'],['thorough','Thorough'],['verified','Verified'],['ironclad','Ironclad']], get('aether_scan', 'balanced')) + '</select></label>' +
+		'<label>مبهم‌سازی (Obfuscation)<select id="ae-obf" class="input">' + opts([['auto','Auto'],['off','Off'],['light','Light'],['firewall','Firewall'],['balanced','Balanced'],['gfw','GFW'],['aggressive','Aggressive']], get('aether_noize', 'auto')) + '</select></label>' +
+		'<label>بازکننده (Opener)<select id="ae-opener" class="input">' + opts([['auto','Auto'],['stun','STUN'],['quic-v2','QUIC v2'],['off','Off']], get('aether_opener', 'auto')) + '</select></label>' +
+		'<label>اثر انگشت TLS<select id="ae-fingerprint" class="input">' + opts([['chrome','Chrome'],['chrome-120','Chrome 120'],['firefox','Firefox'],['semi-python','Semi-Python'],['go','Go'],['chrome-shuffle','Chrome shuffle extensions'],['chrome-120-shuffle','Chrome 120 shuffle extensions'],['firefox-shuffle','Firefox shuffle extensions'],['semi-python-shuffle','Semi-Python shuffle extensions'],['go-shuffle','Go shuffle extensions']], get('aether_fingerprint', 'chrome')) + '</select></label>' +
+		'<small>پیش‌فرض ولید: shuffle خاموش و SNI برابر chatgpt.com؛ shuffle فقط با انتخاب خودت روشن می‌شود.</small>' +
+		'<label class="chk"><input type="checkbox" id="ae-psiphon-tick"' + (get('aether_psiphon_tick', '0') === '1' ? ' checked' : '') + '> Psiphon — تیک بزن لوکیشن‌ها بیاید؛ نزن خودکار (Aether تنها)</label>' +
+		'<div id="ae-psiphon-box" class="nrc-carrier-box" style="display:none">' +
+		'<label>حالت زنجیره Psiphon<select id="ae-psiphon-mode" class="input">' + opts([['chain','Chain — سایفون داخل Aether'],['reverse','Reverse — Aether از داخل سایفون'],['only','Only — فقط سایفون']], get('aether_psiphon_mode', 'chain')) + '</select></label>' +
+		'<input id="ae-psiphon-search" class="input" placeholder="جستجوی لوکیشن سایفون…">' +
+		'<div class="nrc-loc-grid">' + [['auto', 'خودکار Auto'], ['AT', 'اتریش AT'], ['AU', 'استرالیا AU'], ['BE', 'بلژیک BE'], ['BG', 'بلغارستان BG'], ['CA', 'کانادا CA'], ['CH', 'سوئیس CH'], ['CZ', 'چک CZ'], ['DE', 'آلمان DE'], ['DK', 'دانمارک DK'], ['EE', 'استونی EE'], ['ES', 'اسپانیا ES'], ['FI', 'فنلاند FI'], ['FR', 'فرانسه FR'], ['GB', 'انگلستان GB'], ['HR', 'کرواسی HR'], ['HU', 'مجارستان HU'], ['IE', 'ایرلند IE'], ['IN', 'هند IN'], ['IT', 'ایتالیا IT'], ['JP', 'ژاپن JP'], ['KR', 'کره جنوبی KR'], ['LV', 'لتونی LV'], ['MX', 'مکزیک MX'], ['NL', 'هلند NL'], ['NO', 'نروژ NO'], ['PL', 'لهستان PL'], ['PT', 'پرتغال PT'], ['RO', 'رومانی RO'], ['RS', 'صربستان RS'], ['SE', 'سوئد SE'], ['SG', 'سنگاپور SG'], ['SK', 'اسلواکی SK'], ['UA', 'اوکراین UA'], ['US', 'آمریکا US']].map(function(c){return '<label class="nrc-loc-row"><input type="radio" name="ae-psiphon-region" value="'+c[0]+'"'+(c[0]===get('aether_psiphon_region','auto')?' checked':'')+'> '+c[1]+'</label>';}).join('') + '</div>' +
+		'</div>' +
+		'<label class="chk"><input type="checkbox" id="ae-tor-tick"' + (get('aether_tor_tick', '0') === '1' ? ' checked' : '') + '> Tor — تیک بزن لوکیشن‌ها بیاید؛ نزن خودکار (Aether تنها)</label>' +
+		'<div id="ae-tor-box" class="nrc-carrier-box" style="display:none">' +
+		'<label>حالت زنجیره Tor<select id="ae-tor-mode" class="input">' + opts([['chain','Chain — Tor داخل Aether'],['reverse','Reverse — Aether از داخل Tor'],['only','Only — فقط Tor']], get('aether_tor_mode', 'chain')) + '</select></label>' +
+		'<input id="ae-tor-search" class="input" placeholder="جستجوی لوکیشن Tor…">' +
+		'<div class="nrc-loc-grid">' + [['auto', 'خودکار Auto'], ['AT', 'اتریش AT'], ['AU', 'استرالیا AU'], ['BE', 'بلژیک BE'], ['BG', 'بلغارستان BG'], ['CA', 'کانادا CA'], ['CH', 'سوئیس CH'], ['CZ', 'چک CZ'], ['DE', 'آلمان DE'], ['DK', 'دانمارک DK'], ['EE', 'استونی EE'], ['ES', 'اسپانیا ES'], ['FI', 'فنلاند FI'], ['FR', 'فرانسه FR'], ['GB', 'انگلستان GB'], ['HR', 'کرواسی HR'], ['HU', 'مجارستان HU'], ['IE', 'ایرلند IE'], ['IN', 'هند IN'], ['IT', 'ایتالیا IT'], ['JP', 'ژاپن JP'], ['KR', 'کره جنوبی KR'], ['LV', 'لتونی LV'], ['MX', 'مکزیک MX'], ['NL', 'هلند NL'], ['NO', 'نروژ NO'], ['PL', 'لهستان PL'], ['PT', 'پرتغال PT'], ['RO', 'رومانی RO'], ['RS', 'صربستان RS'], ['SE', 'سوئد SE'], ['SG', 'سنگاپور SG'], ['SK', 'اسلواکی SK'], ['UA', 'اوکراین UA'], ['US', 'آمریکا US']].map(function(c){return '<label class="nrc-loc-row"><input type="radio" name="ae-tor-region" value="'+c[0]+'"'+(c[0]===get('aether_tor_region','auto')?' checked':'')+'> '+c[1]+'</label>';}).join('') + '</div>' +
+		'</div>' +
+		'<label>Endpoint<input id="ae-server" class="input" placeholder="خالی = اسکن خودکار" value="' + get('aether_server', '') + '"></label>' +
+		'<label>پورت<input id="ae-port" class="input" inputmode="numeric" value="' + get('aether_port', '') + '"></label>' +
+		'<label>نسخه IP<select id="ae-ip" class="input">' + opts([['v4','IPv4'],['v6','IPv6'],['both','IPv4 + IPv6']], get('aether_ip', 'v4')) + '</select></label>' +
+		'<div id="ae-nat64-box"><label>NAT64<select id="ae-nat64" class="input">' + opts([['auto','Auto'],['off','Off'],['NL','NL'],['GB','GB'],['FI','FI'],['US','US']], get('aether_nat64', 'auto')) + '</select></label></div>' +
+		'<h4>کشور خروج</h4><small>GB/NL/FI/US با NAT64؛ بقیه تلاش با exit-loc و ممکن است در دسترس نباشد. ترکیه در Aether نیست و فقط تلاش است.</small>' +
+		'<input id="nrc-exit-search" class="input" placeholder="جستجوی کشور…">' +
+		'<div id="nrc-exit-list" class="nrc-loc-grid nrc-exit-grid">' +
+		countries.map(function(c) {
+			return '<label class="nrc-loc-row nrc-exit-row" data-text="' + c[1] + ' ' + c[0] + '"><input type="radio" name="nrc-exit-loc" value="' + c[0] + '"' +
+				(c[0] === get('aether_exit_loc', 'auto') ? ' checked' : '') + '> ' + c[1] + '</label>';
+		}).join('') + '</div>' +
+		'<label class="chk"><input type="checkbox" id="ae-other"> تنظیمات دیگر</label>' +
+		'<div id="ae-other-box" style="display:none">' +
+		'<label>DNS<input id="ae-dns" class="input" placeholder="udp://1.1.1.1" value="' + get('aether_dns', '') + '"></label>' +
+		'</div>' +
+		'<button class="btn" id="ae-scan-btn">اسکن Endpoint</button> ' +
+		'<button class="btn" id="ae-save">ذخیره</button> ' +
+		'<button class="btn" id="ae-connect">ذخیره و اتصال</button>' +
+		'</div></div>';
+		main.appendChild(page);
+		/* nav entry like Narcic server list entry */
+		var nav = root.querySelector('.nav');
+		if (nav && !root.querySelector('[data-nav="aether"]')) {
+			var b = document.createElement('button');
+			b.className = 'nav-btn'; b.setAttribute('data-nav', 'aether');
+			b.textContent = 'Aether';
+			nav.appendChild(b);
+		}
+		function syncBoxes() {
+			var p = $('#ae-protocol').value;
+			var overMasque = (p === 'masque' || p === 'mim' || p === 'wg-over-masque');
+			$('#ae-masque-box').style.display = overMasque ? '' : 'none';
+			$('#ae-nat64-box').style.display = (p === 'wg-over-masque') ? '' : 'none';
+		}
+		$('#ae-protocol').addEventListener('change', syncBoxes); syncBoxes();
+		$('#ae-other').addEventListener('change', function(ev) {
+			$('#ae-other-box').style.display = ev.target.checked ? '' : 'none';
+		});
+		function syncCarriers() {
+			$('#ae-psiphon-box').style.display = $('#ae-psiphon-tick').checked ? '' : 'none';
+			$('#ae-tor-box').style.display = $('#ae-tor-tick').checked ? '' : 'none';
+		}
+		$('#ae-psiphon-tick').addEventListener('change', syncCarriers);
+		$('#ae-tor-tick').addEventListener('change', syncCarriers); syncCarriers();
+		[['#ae-psiphon-search','ae-psiphon-region'],['#ae-tor-search','ae-tor-region']].forEach(function(pair) {
+			$(pair[0]).addEventListener('input', function(ev) {
+				var q = ev.target.value.trim();
+				$$('input[name="' + pair[1] + '"]').forEach(function(r) {
+					var row = r.parentNode;
+					row.style.display = (!q || row.textContent.indexOf(q) >= 0 || row.textContent.indexOf(q.toUpperCase()) >= 0) ? '' : 'none';
+				});
+			});
+		});
+		$('#nrc-exit-search').addEventListener('input', function(ev) {
+			var q = ev.target.value.trim();
+			$$('.nrc-exit-row').forEach(function(r) {
+				r.style.display = (!q || r.getAttribute('data-text').indexOf(q) >= 0 ||
+					r.getAttribute('data-text').indexOf(q.toUpperCase()) >= 0) ? '' : 'none';
+			});
+		});
+		function saveProfile() {
+			var loc = (root.querySelector('input[name="nrc-exit-loc"]:checked') || {}).value || 'auto';
+			var lines = [
+				$('#ae-name').value, $('#ae-protocol').value, $('#ae-transport').value,
+				$('#ae-sni').value, $('#ae-fragment').checked ? '1' : '0',
+				$('#ae-fragment-size').value, $('#ae-fragment-delay').value,
+				$('#ae-ech').checked ? '1' : '0', $('#ae-scan').value, $('#ae-obf').value,
+				$('#ae-opener').value, $('#ae-fingerprint').value, $('#ae-server').value,
+				$('#ae-port').value, $('#ae-ip').value, $('#ae-nat64').value, loc,
+				$('#ae-dns').value,
+				$('#ae-psiphon-tick').checked ? '1' : '0', $('#ae-psiphon-mode').value,
+				(root.querySelector('input[name="ae-psiphon-region"]:checked') || {}).value || 'auto',
+				$('#ae-tor-tick').checked ? '1' : '0', $('#ae-tor-mode').value,
+				(root.querySelector('input[name="ae-tor-region"]:checked') || {}).value || 'auto'
+			];
+			return fs.write('/tmp/narcic-aether.txt', lines.join('\n')).then(function() {
+				return ctl(['set-aether-profile']);
+			}).then(function() {
+				logPanel('INFO', 'panel-aether', 'پروفایل Aether ذخیره شد protocol=' + lines[1] + ' exit=' + loc);
+				Toast.show(root, 'پروفایل Aether ذخیره شد');
+			});
+		}
+		$('#ae-save').addEventListener('click', function() {
+			saveProfile().catch(function() { Toast.show(root, T.failed, true); });
+		});
+		$('#ae-connect').addEventListener('click', function() {
+			saveProfile().then(function() { return NarcicAPI.call('engineConnect', { engine: 'aether' }); })
+				.then(function(out) { Toast.show(root, String(out || 'Aether متصل شد')); })
+				.catch(function(e) { Toast.show(root, e.message || T.failed, true); });
+		});
+		$('#ae-scan-btn').addEventListener('click', function() {
+			saveProfile().then(function() { return ctl(['scan']); })
+				.then(function(out) { Toast.show(root, String(out || 'اسکن انجام شد')); })
+				.catch(function(e) { Toast.show(root, e.message || T.failed, true); });
+		});
+	})();
+
+	/* ---------- Theme ---------- */
+	var themeBtn = $('#theme-btn');
+	function setTheme(mode, silent) {
+		root.setAttribute('data-theme', mode);
+		try { localStorage.setItem('nrc-theme', mode); } catch (e) {}
+		if (themeBtn) themeBtn.innerHTML =
+			'<svg class="ic"><use href="#i-' + (mode === 'dark' ? 'sun' : 'moon') + '"/></svg>';
+		if (!silent) {
+			logPanel('INFO', 'panel-theme', 'تم عوض شد: ' + mode);
+			Toast.show(root, mode === 'dark' ? T.themeDark : T.themeLight);
+		}
+	}
+	var saved = null;
+	try { saved = localStorage.getItem('nrc-theme'); } catch (e) {}
+	setTheme(saved === 'light' ? 'light' : 'dark', true);
+	if (themeBtn) themeBtn.addEventListener('click', function() {
+		setTheme(root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark');
+	});
+	$$('.js-lang').forEach(function(b){b.addEventListener('click',function(){var l=b.getAttribute('data-lang');document.documentElement.lang=l;document.documentElement.dir=(l==='fa'?'rtl':'ltr');ctl(['set-language',l]).catch(function(){});Toast.show(root,l==='fa'?'زبان: فارسی':'Language: English');});});
+	$$('.js-theme').forEach(function(b) {
+		b.addEventListener('click', function() { setTheme(b.getAttribute('data-mode')); });
+	});
+
+	/* ---------- Nav + Drawer ---------- */
+	var sidebar = $('#sidebar'), backdrop = $('#backdrop');
+	function closeDrawer() {
+		if (sidebar) sidebar.classList.remove('open');
+		if (backdrop) backdrop.classList.remove('show');
+	}
+	function go(name) {
+		currentPage = name;
+		logPanel('INFO', 'panel-page', 'صفحه باز شد: ' + name);
+		$$('.nav-btn').forEach(function(b) {
+			b.classList.toggle('on', b.getAttribute('data-nav') === name);
+		});
+		$$('.page').forEach(function(p) {
+			p.classList.toggle('on', p.getAttribute('data-page') === name);
+		});
+		var btn = root.querySelector('.nav-btn[data-nav="' + name + '"]');
+		if (btn && $('#page-title')) $('#page-title').textContent = btn.textContent.trim();
+		closeDrawer();
+		if (name === 'log') Log.load();
+	}
+	$$('.nav-btn').forEach(function(b) {
+		b.setAttribute('aria-label', b.textContent.trim());
+		b.addEventListener('click', function() { go(b.getAttribute('data-nav')); });
+	});
+	var menuBtn = $('#menu-btn');
+	if (menuBtn) menuBtn.addEventListener('click', function() {
+		sidebar.classList.toggle('open'); backdrop.classList.toggle('show');
+	});
+	if (backdrop) backdrop.addEventListener('click', closeDrawer);
+
+	/* ---------- Switches (settings) ---------- */
+	$$('.switch[data-setting]').forEach(function(sw) {
+		var key = sw.getAttribute('data-setting');
+		sw.classList.toggle('on', PANEL.settings[key] === '1');
+		sw.setAttribute('role', 'switch');
+		sw.setAttribute('aria-checked', sw.classList.contains('on') ? 'true' : 'false');
+	});
+
+	/* ---------- Fill forms from backend ---------- */
+	['windscribe', 'nordvpn', 'openvpn', 'narcissus'].forEach(function(id) {
+		var p = PANEL.providers[id] || {};
+		var u = $('#' + id + '-user'); if (u && p.username) u.value = p.username;
+		var s = $('#' + id + '-server');
+		if (s && p.server) {
+			for (var i = 0; i < s.options.length; i++)
+				if (s.options[i].value === p.server) s.value = p.server;
+		}
+		var a = $('#' + id + '-aether'); if (a && p.aether != null) a.checked = p.aether === '1';
+	});
+	var wf = PANEL.wifi || {};
+	if ($('#wifi-ssid')) $('#wifi-ssid').value = wf.ssid || 'NarcicGateway';
+	if ($('#wifi-pass')) $('#wifi-pass').value = wf.key || '';
+	if ($('#wifi-channel')) $('#wifi-channel').value = String(wf.channel || 'auto');
+	if ($('#wifi-on')) $('#wifi-on').checked = wf.present ? !!wf.enabled : true;
+	var wifiWarn = $('#wifi-warn');
+	if (wifiWarn) wifiWarn.style.display = wf.present ? 'none' : '';
+	if (wf._backend_error) Toast.show(root, wf._backend_error, true);
+	var subInput = $('#sub-url');
+	if (subInput) {
+		var savedSub = '';
+		try { savedSub = localStorage.getItem('nrc-sub-url') || ''; } catch (e) {}
+		subInput.value = PANEL.subscription || savedSub || '';
+	}
+	renderConfigs(root);
+
+	/* ---------- Connection + status polling (5s) ---------- */
+	var connected = !!PANEL.enabled, uptime0 = (PANEL.status && PANEL.status.uptime_s) || 0,
+		t0 = Date.now(), statusBackendErrShown = false;
+	function applyStatus(st) {
+		if (!st) return;
+		connected = !!st.enabled && !st.crashed &&
+			(!st.engines || !st.engine || !!st.engines[st.engine]);
+		if (typeof st.uptime_s === 'number') { uptime0 = st.uptime_s; t0 = Date.now(); }
+		var label = $('#conn-label'), state = $('#conn-state'), ring = $('#btn-connect');
+		if (label) label.textContent = connected ? T.connected : T.disconnected;
+		if (state) { state.classList.toggle('off', !connected); state.classList.toggle('ok', connected); }
+		if (ring) {
+			ring.classList.toggle('on', connected); ring.classList.toggle('off', !connected);
+			ring.setAttribute('aria-label', connected ? T.disconnect : T.connect);
+		}
+		if ($('#btn-connect-lbl')) $('#btn-connect-lbl').textContent = connected ? T.disconnect : T.connect;
+		if ($('#conn-hint')) $('#conn-hint').textContent = (st.enabled && st.crashed)
+			? ('موتور کرش کرده: ' + (st.error || 'جزئیات در صفحه لاگ'))
+			: (connected ? T.hintOn : T.hintOff) + (st.board_time ? ' · ساعت برد ' + st.board_time : '');
+		if ($('#chip-conn')) $('#chip-conn').textContent = connected ? T.chipOn : T.chipOff;
+		if ($('#conn-dot')) $('#conn-dot').className = 'dot ' + (connected ? 'ok' : 'off');
+		if (st._backend_error) {
+			if ($('#conn-hint')) $('#conn-hint').textContent = st._backend_error;
+			if (!statusBackendErrShown) {
+				statusBackendErrShown = true;
+				Toast.show(root, st._backend_error, true);
+			}
+		} else {
+			statusBackendErrShown = false;
+		}
+		/* exit_ip is the real tunnel exit IP (may be empty); wan_ip is only
+		   the router WAN address and must be labelled as such. */
+		var exitIp = (typeof st.exit_ip === 'string') ? st.exit_ip.trim() : '';
+		var hasExitIp = !!exitIp && exitIp !== '—' && exitIp !== '-';
+		var ip = hasExitIp ? exitIp : (st.wan_ip || '—');
+		['#exit-ip', '#exit-ip2'].forEach(function(sel) {
+			var el = $(sel); if (el) el.textContent = ip;
+		});
+		['#exit-ip-label', '#exit-ip2-label'].forEach(function(sel) {
+			var el = $(sel); if (el) el.textContent = hasExitIp ? T.exitIp : T.wanIp;
+		});
+		var active = (PANEL.profiles || []).filter(function(p) { return p.id === (st.profile || PANEL.active); })[0];
+		if ($('#route-badge')) $('#route-badge').textContent =
+			active ? (active.name || active.id) : (st.engine || '—');
+		if ($('#route-proto')) $('#route-proto').textContent =
+			'پروتکل ' + (st.engine || '—') +
+			(active && active.aether === '1' ? ' · تیک Aether فعال' : '');
+		if ($('#st-dl')) $('#st-dl').innerHTML = (st.rx_mb != null ? st.rx_mb : '—') + ' <span>MB</span>';
+		if ($('#st-ul')) $('#st-ul').innerHTML = (st.tx_mb != null ? st.tx_mb : '—') + ' <span>MB</span>';
+		var ping = active ? parseInt(active.ping, 10) : 0;
+		if ($('#st-ping')) $('#st-ping').innerHTML = (ping || '—') + ' <span>ms</span>';
+		if ($('#st-temp')) $('#st-temp').innerHTML =
+			(st.temp_c != null ? st.temp_c : '—') + ' <span>°C</span>';
+		if ($('#side-temp')) $('#side-temp').textContent =
+			(st.temp_c != null ? st.temp_c : '—') + '°C';
+		if ($('#side-ssid')) $('#side-ssid').textContent = wf.ssid || 'NarcicGateway';
+		if ($('#side-wifi')) $('#side-wifi').textContent =
+			'وای‌فای دانگل ' + (wf.enabled ? 'روشن' : 'خاموش');
+		/* Engines */
+		$$('.eng[data-engine]').forEach(function(tile) {
+			var id = tile.getAttribute('data-engine');
+			if (id === 'dnstunnel') {
+				tile.disabled = true;
+				tile.classList.remove('on');
+				tile.setAttribute('aria-disabled', 'true');
+				var dsmall = tile.querySelector('small');
+				if (dsmall) dsmall.textContent = T.dnsUnsupported;
+				tile.setAttribute('aria-label', 'DNS Tunnel — ' + T.dnsUnsupported);
+				return;
+			}
+			var on = !!(st.engines && st.engines[id]);
+			tile.classList.toggle('on', on);
+			var small = tile.querySelector('small');
+			if (small) small.textContent = on ? T.active : T.off;
+			tile.setAttribute('aria-label',
+				(tile.querySelector('b') || {}).textContent + ' — ' + (on ? T.active : T.off));
+		});
+	}
+	applyStatus(PANEL.status);
+	setInterval(function() {
+		var el = $('#timer');
+		if (el) el.textContent = fmtClock(connected ? uptime0 + (Date.now() - t0) / 1000 : 0);
+	}, 1000);
+	function refreshStatus() {
+		return NarcicAPI.getStatus().then(applyStatus).catch(function(e) {
+			applyStatus({ _backend_error: T.backendCtlFail +
+				((e && e.message) ? ': ' + e.message : '') });
+		});
+	}
+	if (typeof poll !== 'undefined' && poll.add) {
+		poll.add(refreshStatus, 5);
+	} else {
+		setInterval(refreshStatus, 5000);
+	}
+	var ringBtn = $('#btn-connect');
+	if (ringBtn) ringBtn.addEventListener('click', function() {
+		logPanel('INFO', 'panel-connect', connected ? 'دکمه قطع اتصال زده شد' : 'دکمه اتصال زده شد');
+		run(root, ringBtn, function() {
+			return connected ? NarcicAPI.disconnect() : NarcicAPI.connect();
+		}, connected ? 'اتصال قطع شد' : 'وصل شد', true)
+			.then(function() { return NarcicAPI.getStatus().then(applyStatus); })
+			.catch(function() {});
+	});
+
+	/* ---------- Search ---------- */
+	function bindSearch(inputSel, listSel) {
+		var inp = $(inputSel);
+		if (!inp) return;
+		inp.addEventListener('input', function() {
+			clearTimeout(window.__nrcSearchLog);
+			window.__nrcSearchLog = setTimeout(function() {
+				logPanel('DEBUG', 'panel-search', 'جستجوی کانفیگ انجام شد');
+			}, 1000);
+			var q = inp.value.trim().toLowerCase();
+			$$(listSel + ' .cfg-row').forEach(function(r) {
+				r.style.display =
+					!q || (r.getAttribute('data-search') || '').indexOf(q) >= 0 ? '' : 'none';
+			});
+		});
+	}
+	bindSearch('#cfg-search', '#cfg-list');
+	bindSearch('#cfg-search-full', '#cfg-list-full');
+
+	/* ---------- Radar ---------- */
+	var pingBtn = $('#btn-ping');
+	if (pingBtn) pingBtn.addEventListener('click', function() {
+		logPanel('INFO', 'panel-radar', 'سنجش پینگ همه زده شد');
+		var old = pingBtn.innerHTML;
+		pingBtn.disabled = true; pingBtn.textContent = T.pinging;
+		NarcicAPI.pingAll().then(function() {
+			logPanel('INFO', 'panel-radar', 'سنجش پینگ تمام شد');
+			Toast.show(root, T.pingDone);
+			if (!DEMO) setTimeout(function() { location.reload(); }, 700);
+			else {
+				/* demo: sort rows, auto_best marks first active */
+				var list = $('#radar-list');
+				var rows = $$('#radar-list .cfg-row');
+				rows.sort(function(a, b) {
+					return (+a.getAttribute('data-ping')) - (+b.getAttribute('data-ping'));
+				});
+				rows.forEach(function(r) { list.appendChild(r); });
+				if (PANEL.settings.auto_best === '1' && rows[0])
+					rows[0].classList.add('active');
+				pingBtn.disabled = false; pingBtn.innerHTML = old;
+			}
+		}).catch(function(e) {
+			Toast.show(root, e.message || T.failed, true);
+			pingBtn.disabled = false; pingBtn.innerHTML = old;
+		});
+	});
+
+	/* ---------- Log page ---------- */
+	var Log = {
+		level: 'all',
+		load: function() {
+			var pre = $('#nrc-log');
+			if (!pre) return;
+			pre.textContent = T.logLoading;
+			NarcicAPI.call('getLog', { level: Log.level }).then(function(data) {
+				var payload = (data && data.data) ? data.data : (data || {});
+				var text = (payload.log || []).join('\n');
+				var engines = payload.engines || {};
+				Object.keys(engines).forEach(function(name) {
+					if (engines[name] && engines[name].length)
+						text += '\n\n=== موتور ' + name + ' ===\n' + engines[name].join('\n');
+				});
+				pre.textContent = text || T.logEmpty;
+				pre.scrollTop = pre.scrollHeight;
+			}).catch(function(e) { pre.textContent = 'خواندن لاگ نشد: ' + e.message; });
+		}
+	};
+	var logLevelSel = $('#nrc-log-level');
+	if (logLevelSel) logLevelSel.addEventListener('change', function() {
+		Log.level = logLevelSel.value;
+		logPanel('DEBUG', 'panel-log', 'فیلتر لاگ عوض شد: ' + Log.level);
+		Log.load();
+	});
+
+	/* ---------- Import (nrc1 / nrc2) ---------- */
+	function submitImport(prefix, btn) {
+		var text = ($('#' + prefix + '-import') || {}).value || '';
+		var name = (($('#' + prefix + '-name') || {}).value || '').trim();
+		var provider = ($('#' + prefix + '-provider') || {}).value || 'auto';
+		var aether = !!($('#' + prefix + '-aether') || {}).checked;
+		text = text.trim();
+		if (!text) {
+			logPanel('ERROR', 'panel-import', 'افزودن کانفیگ با متن خالی زده شد');
+			Toast.show(root, T.emptyConfig, true); return;
+		}
+		logPanel('INFO', 'panel-import', 'افزودن کانفیگ: provider=' + provider +
+			' aether=' + (aether ? '1' : '0') + ' طول=' + text.length +
+			' حرف (متن/لینک در لاگ نوشته نمی‌شود)');
+		run(root, btn, function() {
+			return NarcicAPI.addConfig(text, name, provider, aether);
+		}, T.added, true).catch(function() {});
+	}
+
+	/* ---------- Providers ---------- */
+	function submitProvider(id, btn) {
+		var user = (($('#' + id + '-user') || {}).value || '').trim();
+		var pass = ($('#' + id + '-pass') || {}).value || '';
+		var server = ((($('#' + id + '-custom') || {}).value || '').trim()) ||
+			(($('#' + id + '-server') || {}).value || '');
+		var aether = !!($('#' + id + '-aether') || {}).checked;
+		var conf = ((($('#' + id + '-import') || {}).value || '')).trim();
+		logPanel('INFO', 'panel-provider', 'ذخیره و اتصال ' + id + ': server=' + server +
+			' aether=' + (aether ? '1' : '0') + ' کانفیگ=' + (conf ? 'داده‌شد' : 'ندارد') +
+			' رمز=' + (pass ? 'دارد' : 'ندارد') + ' (مقادیر ثبت نمی‌شوند)');
+		if (!conf && id !== 'nordvpn') {
+			logPanel('ERROR', 'panel-provider', id + ': فایل کانفیگ داده نشده بود');
+			warnNote(root, id, T.needConfig); Toast.show(root, T.needConfig, true); return;
+		}
+		if (!conf && id === 'nordvpn' && !user) {
+			logPanel('ERROR', 'panel-provider', 'nordvpn: نام کاربری و فایل کانفیگ هر دو خالی بودند');
+			warnNote(root, id, T.needNord); Toast.show(root, T.needNord, true); return;
+		}
+		warnNote(root, id, '');
+		run(root, btn, function() {
+			return NarcicAPI.saveProvider(id, { user: user, pass: pass, server: server, aether: aether })
+				.then(function() {
+					if (conf) return NarcicAPI.addConfig(conf, '', id, aether);
+					return NarcicAPI.providerConnect(id);
+				});
+		}, T.savedConnected, true).catch(function() {});
+	}
+	function ffNote(msg) {
+		var n = $('#narcissus-login-note');
+		if (n) n.textContent = msg || '';
+	}
+	/* Firefox two-step: step 1 sends the FxA code (email/TOTP),
+	   step 2 verifies it and connects. Password/code never logged. */
+	function submitFirefoxStart(btn) {
+		var user = (($('#narcissus-user') || {}).value || '').trim();
+		var passEl = $('#narcissus-pass');
+		var pass = passEl ? passEl.value : '';
+		var server = ($('#narcissus-server') || {}).value || 'auto';
+		var aether = !!($('#narcissus-aether') || {}).checked;
+		logPanel('INFO', 'panel-firefox', 'مرحلهٔ اول ورود Firefox (ارسال کد): server=' + server +
+			' aether=' + (aether ? '1' : '0') + ' رمز=' + (pass ? 'دارد' : 'ندارد') +
+			' (ایمیل/رمز در لاگ نوشته نمی‌شود)');
+		var err = Validate.email(user);
+		if (err || !pass) {
+			var msg = err || 'رمز عبور Firefox را بزنید.';
+			logPanel('ERROR', 'panel-firefox', 'Firefox: ' + (err ? 'ایمیل درست زده نشده بود' : 'رمز خالی بود'));
+			ffNote(msg); Toast.show(root, msg, true); return;
+		}
+		warnNote(root, 'narcissus', '');
+		ffNote('در حال ارسال کد…');
+		run(root, btn, function() {
+			return NarcicAPI.firefoxLoginStart(
+				{ user: user, pass: pass, server: server, aether: aether });
+		}, null, false).then(function(out) {
+			if (passEl) passEl.value = '';
+			ffNote(out);
+			logPanel('INFO', 'panel-firefox', 'مرحلهٔ اول ورود Firefox انجام شد؛ منتظر کد مرحلهٔ دوم');
+			var codeEl = $('#narcissus-code'); if (codeEl) codeEl.focus();
+		}).catch(function(e) {
+			if (passEl) passEl.value = '';
+			ffNote(e.message || T.failed);
+		});
+	}
+	function submitFirefoxVerify(btn) {
+		var codeEl = $('#narcissus-code');
+		var code = codeEl ? codeEl.value.trim() : '';
+		logPanel('INFO', 'panel-firefox', 'مرحلهٔ دوم ورود Firefox (تأیید کد): کد=' +
+			(code ? 'داده‌شد' : 'ندارد') + ' (مقدار کد در لاگ نوشته نمی‌شود)');
+		if (!code) {
+			ffNote('کد تأیید را بزنید.'); Toast.show(root, 'کد تأیید را بزنید.', true); return;
+		}
+		ffNote('در حال بررسی کد و اتصال…');
+		run(root, btn, function() {
+			return NarcicAPI.firefoxLoginVerify(code);
+		}, null, true).then(function(out) {
+			if (codeEl) codeEl.value = '';
+			ffNote(out);
+			logPanel('INFO', 'panel-firefox', 'کد Firefox تأیید و اتصال انجام شد');
+		}).catch(function(e) {
+			if (codeEl) codeEl.value = '';
+			ffNote(e.message || T.failed);
+		});
+	}
+	function submitFirefoxResend(btn) {
+		logPanel('INFO', 'panel-firefox', 'ارسال دوبارهٔ کد Firefox زده شد');
+		run(root, btn, function() {
+			return NarcicAPI.firefoxLoginResend();
+		}, null, false).then(function(out) {
+			ffNote(out);
+		}).catch(function(e) {
+			ffNote(e.message || T.failed);
+		});
+	}
+	/* ---------- Windscribe API fetch + captcha slider ---------- */
+	var wsCap = null; /* {creds, natW, natH, pieceW, top, x, trail} */
+	function wsClearSecrets() {
+		['#windscribe-code', '#windscribe-authhash'].forEach(function(sel) {
+			var el = $(sel); if (el) el.value = '';
+		});
+	}
+	function doWindscribeFetch(btn, creds, solution, trail) {
+		logPanel('INFO', 'panel-windscribe', 'گرفتن کانفیگ Windscribe از API: server=' +
+			(creds.server || 'خودکار') + ' aether=' + (creds.aether ? '1' : '0') +
+			' روش=' + (creds.authhash ? 'authHash' : (solution ? 'ورود+کپچا' : 'نشست ذخیره‌شده')) +
+			' (رمز/کد/authHash در لاگ نوشته نمی‌شود)');
+		return run(root, btn, function() {
+			return NarcicAPI.windscribeFetch({
+				user: creds.user, pass: creds.pass, code: creds.code,
+				server: creds.server, aether: creds.aether,
+				solution: solution || '', trail: trail || '',
+				authhash: creds.authhash
+			});
+		}, null, true).then(function() {
+			wsClearSecrets();
+			var box = $('#windscribe-captcha'); if (box) box.style.display = 'none';
+			wsCap = null;
+		}).catch(function() { wsClearSecrets(); });
+	}
+	function showWindscribeCaptcha(btn, creds, cap) {
+		var box = $('#windscribe-captcha'), stage = $('#windscribe-captcha-stage'),
+			bg = $('#windscribe-captcha-bg'), piece = $('#windscribe-captcha-piece'),
+			track = $('#windscribe-captcha-track'), handle = $('#windscribe-captcha-handle');
+		if (!box || !stage || !bg || !piece || !track || !handle) return;
+		wsCap = { creds: creds, btn: btn, top: +cap.top || 0, x: 0,
+			trail: [], natW: 700, natH: 400, pieceW: 240, dragging: false, moved: 0 };
+		box.style.display = '';
+		bg.onload = function() {
+			if (!wsCap) return;
+			wsCap.natW = bg.naturalWidth || 700;
+			wsCap.natH = bg.naturalHeight || 400;
+			stage.style.aspectRatio = wsCap.natW + ' / ' + wsCap.natH;
+			wsCapLayout();
+		};
+		piece.onload = function() {
+			if (!wsCap) return;
+			wsCap.pieceW = piece.naturalWidth || 240;
+			wsCapLayout();
+		};
+		bg.src = 'data:image/png;base64,' + cap.background;
+		piece.src = 'data:image/png;base64,' + cap.slider;
+		wsCapLayout();
+		box.scrollIntoView({ behavior: 'smooth', block: 'center' });
+		logPanel('INFO', 'panel-windscribe', 'کپچای لغزنده Windscribe نشان داده شد');
+	}
+	function wsCapLayout() {
+		if (!wsCap) return;
+		var stage = $('#windscribe-captcha-stage'), piece = $('#windscribe-captcha-piece'),
+			track = $('#windscribe-captcha-track'), handle = $('#windscribe-captcha-handle');
+		if (!stage || !piece || !track || !handle) return;
+		var scale = stage.clientWidth / wsCap.natW;
+		var maxX = Math.max(0, wsCap.natW - wsCap.pieceW);
+		wsCap.x = Math.max(0, Math.min(maxX, wsCap.x));
+		piece.style.width = (wsCap.pieceW * scale) + 'px';
+		piece.style.left = (wsCap.x * scale) + 'px';
+		piece.style.top = (wsCap.top * scale) + 'px';
+		var frac = maxX ? wsCap.x / maxX : 0;
+		handle.style.left = (frac * (track.clientWidth - handle.offsetWidth)) + 'px';
+		handle.setAttribute('aria-valuenow', String(Math.round(wsCap.x)));
+	}
+	function wsCapRecord(clientY) {
+		if (!wsCap) return;
+		var stage = $('#windscribe-captcha-stage');
+		var scale = stage && stage.clientWidth ? wsCap.natW / stage.clientWidth : 1;
+		var rect = stage ? stage.getBoundingClientRect() : { top: 0 };
+		var y = Math.round(Math.max(0, Math.min(wsCap.natH, (clientY - rect.top) * scale)));
+		var last = wsCap.trail[wsCap.trail.length - 1];
+		if (!last || Math.abs(last.x - wsCap.x) >= 2 || Math.abs(last.y - y) >= 4)
+			wsCap.trail.push({ x: Math.round(wsCap.x), y: y });
+	}
+	function wsCapSubmit() {
+		if (!wsCap) return;
+		var pts = wsCap.trail.slice();
+		if (!pts.length || pts[pts.length - 1].x !== Math.round(wsCap.x))
+			pts.push({ x: Math.round(wsCap.x), y: Math.round(wsCap.top) });
+		if (pts.length > 50) { /* downsample, keep first + last */
+			var slim = [];
+			for (var i = 0; i < 50; i++)
+				slim.push(pts[Math.round(i * (pts.length - 1) / 49)]);
+			pts = slim;
+		}
+		var trail = JSON.stringify({
+			x: pts.map(function(p) { return p.x; }),
+			y: pts.map(function(p) { return p.y; })
+		});
+		var btn = wsCap.btn, creds = wsCap.creds, sol = String(Math.round(wsCap.x));
+		logPanel('INFO', 'panel-windscribe', 'کپچا رها شد و برای گرفتن کانفیگ فرستاده شد');
+		doWindscribeFetch(btn, creds, sol, trail);
+	}
+	(function bindCaptcha() {
+		var track = $('#windscribe-captcha-track'), handle = $('#windscribe-captcha-handle');
+		if (!track || !handle) return;
+		function setFromClientX(clientX) {
+			var rect = track.getBoundingClientRect();
+			var span = Math.max(1, rect.width - handle.offsetWidth);
+			var frac = Math.max(0, Math.min(1,
+				(clientX - rect.left - handle.offsetWidth / 2) / span));
+			wsCap.x = frac * Math.max(0, wsCap.natW - wsCap.pieceW);
+			wsCapLayout();
+		}
+		handle.addEventListener('pointerdown', function(ev) {
+			if (!wsCap) return;
+			wsCap.dragging = true; wsCap.moved = 0; wsCap.trail = [];
+			handle.setPointerCapture(ev.pointerId);
+			wsCapRecord(ev.clientY);
+			ev.preventDefault();
+		});
+		handle.addEventListener('pointermove', function(ev) {
+			if (!wsCap || !wsCap.dragging) return;
+			var before = wsCap.x;
+			setFromClientX(ev.clientX);
+			wsCap.moved += Math.abs(wsCap.x - before);
+			wsCapRecord(ev.clientY);
+		});
+		function release(ev) {
+			if (!wsCap || !wsCap.dragging) return;
+			wsCap.dragging = false;
+			wsCapRecord(ev.clientY);
+			if (wsCap.moved < 3) {
+				Toast.show(root, 'دستگیره را بکشید تا قطعه روی جای خالی بنشیند، بعد رها کنید', true);
+				return;
+			}
+			wsCapSubmit();
+		}
+		handle.addEventListener('pointerup', release);
+		handle.addEventListener('pointercancel', function() {
+			if (wsCap) wsCap.dragging = false;
+		});
+		handle.addEventListener('keydown', function(ev) {
+			if (!wsCap) return;
+			if (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight') {
+				wsCap.x += (ev.key === 'ArrowRight' ? 5 : -5);
+				wsCapLayout();
+				wsCap.trail.push({ x: Math.round(wsCap.x), y: Math.round(wsCap.top) });
+				ev.preventDefault();
+			} else if (ev.key === 'Enter') {
+				wsCapSubmit(); ev.preventDefault();
+			}
+		});
+		window.addEventListener('resize', wsCapLayout);
+	})();
+	function submitWindscribeApi(btn) {
+		if (DEMO) {
+			logPanel('INFO', 'panel-windscribe', 'گرفتن کانفیگ Windscribe در حالت نمایشی زده شد');
+			Toast.show(root, 'حالت نمایشی است؛ گرفتن کانفیگ Windscribe فقط روی روتر کار می‌کند', true);
+			return;
+		}
+		var creds = {
+			user: (($('#windscribe-user') || {}).value || '').trim(),
+			pass: ($('#windscribe-pass') || {}).value || '',
+			code: (($('#windscribe-code') || {}).value || '').trim(),
+			server: ((($('#windscribe-custom') || {}).value || '').trim()) ||
+				(($('#windscribe-server') || {}).value || ''),
+			aether: !!($('#windscribe-aether') || {}).checked,
+			authhash: (($('#windscribe-authhash') || {}).value || '').trim()
+		};
+		warnNote(root, 'windscribe', '');
+		if (creds.authhash || !(creds.user && creds.pass)) {
+			/* Pasted authHash (captcha-free) or stored session on router. */
+			doWindscribeFetch(btn, creds, '', '');
+			return;
+		}
+		btn.disabled = true;
+		var old = btn.innerHTML;
+		btn.textContent = 'در حال گرفتن کپچا…';
+		logPanel('INFO', 'panel-windscribe', 'کپچای Windscribe درخواست شد');
+		NarcicAPI.windscribeCaptcha().then(function(cap) {
+			btn.disabled = false; btn.innerHTML = old;
+			if (!cap || !cap.background || !cap.slider) {
+				doWindscribeFetch(btn, creds, '', '');
+				return;
+			}
+			showWindscribeCaptcha(btn, creds, cap);
+		}).catch(function(e) {
+			btn.disabled = false; btn.innerHTML = old;
+			logPanel('ERROR', 'panel-windscribe', 'گرفتن کپچا نشد: ' + (e.message || T.failed));
+			Toast.show(root, e.message || T.failed, true);
+		});
+	}
+
+
+	/* ---------- Update (Settings only) ---------- */
+	var updatePoll = null;
+	function setUpdateProgress(stage, pct) {
+		pct = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)));
+		var box = $('#narcic-update-progress'), bar = $('#narcic-update-bar'),
+			wrap = $('#narcic-update-bar-wrap'), label = $('#narcic-update-stage'),
+			pctEl = $('#narcic-update-pct');
+		if (!box || !bar) return pct;
+		box.hidden = false;
+		bar.style.width = pct + '%';
+		if (wrap) wrap.setAttribute('aria-valuenow', String(pct));
+		if (label) label.textContent = stage;
+		if (pctEl) pctEl.textContent = pct + '%';
+		return pct;
+	}
+	function showUpdateStatus(st) {
+		st = String(st || '');
+		var m = st.match(/^(downloading|checking|installing):([^:\s]+)(?::(\d+))?/);
+		if (m) {
+			var pct = m[3] == null ? (m[1] === 'checking' ? 100 : 0) : Number(m[3]);
+			var stage = m[1] === 'downloading' ? 'در حال دانلود آپدیت…' :
+				m[1] === 'checking' ? 'دانلود کامل شد؛ در حال بررسی فایل…' :
+				'در حال نصب آپدیت… روتر ری‌استارت می‌شود';
+			setUpdateProgress(stage, pct);
+			return true;
+		}
+		if (/^idle:latest/.test(st)) { setUpdateProgress('آپدیت کامل شد', 100); return true; }
+		if (/^error:/.test(st)) { setUpdateProgress('خطا در آپدیت؛ لاگ را ببینید', 0); return true; }
+		return false;
+	}
+	function pollUpdate(btn, old) {
+		if (updatePoll) clearInterval(updatePoll);
+		var tries = 0, last = '';
+		var tick = function() {
+			NarcicAPI.call('updateStatus').then(function(st) {
+				st = String(st || '');
+				if (st && st !== last) { last = st; showUpdateStatus(st); }
+				if (++tries > 450 || /error:|idle:latest/.test(st)) {
+					clearInterval(updatePoll); updatePoll = null;
+					if (btn) { btn.disabled = false; btn.innerHTML = old; }
+					if (/error:/.test(st)) Toast.show(root, 'خطا در آپدیت؛ لاگ را ببینید', true);
+				}
+			}).catch(function() {
+				/* Router may be rebooting during install: keep the green
+				   bar at its last value instead of clearing it. */
+				if (++tries > 450) { clearInterval(updatePoll); updatePoll = null; }
+			});
+		};
+		tick();
+		updatePoll = setInterval(tick, 2000);
+	}
+	function doUpdate(btn) {
+		logPanel('INFO', 'panel-update', 'دکمه بررسی و نصب آپدیت از GitHub در تنظیمات زده شد');
+		btn.disabled = true;
+		var old = btn.innerHTML;
+		btn.textContent = T.updateChecking;
+		setUpdateProgress('در حال بررسی آپدیت…', 0);
+		NarcicAPI.call('updateCheck').then(function(out) {
+			out = String(out || '');
+			if (!out || out.indexOf('آخرین نسخه') >= 0) {
+				setUpdateProgress(out || 'نسخه فعلی آخرین نسخه است', 100);
+				Toast.show(root, out || 'نسخه فعلی آخرین نسخه است');
+				btn.disabled = false; btn.innerHTML = old; return;
+			}
+			return confirmModal('آپدیت Narcic', out + T.updateConfirm, 'نصب آپدیت')
+			.then(function(ok) {
+			if (!ok) {
+				logPanel('INFO', 'panel-update', 'نصب آپدیت توسط کاربر لغو شد');
+				setUpdateProgress('نصب آپدیت لغو شد', 0);
+				btn.disabled = false; btn.innerHTML = old; return;
+			}
+			logPanel('INFO', 'panel-update', 'نصب آپدیت تأیید شد: ' + out);
+			btn.textContent = 'در حال دانلود آپدیت…';
+			setUpdateProgress('در حال دانلود آپدیت…', 0);
+			return NarcicAPI.call('updateApply').then(function(o) {
+				Toast.show(root, String(o || 'دانلود آپدیت شروع شد…'));
+				pollUpdate(btn, old);
+			});
+			});
+		}).catch(function(e) {
+			setUpdateProgress('خطا در آپدیت؛ لاگ را ببینید', 0);
+			Toast.show(root, e.message || T.failed, true);
+			btn.disabled = false; btn.innerHTML = old;
+		});
+	}
+	/* Resume the green progress bar if the page reloads mid-update. */
+	(function() {
+		var btn = $('#narcic-update-btn');
+		if (!btn || DEMO) return;
+		NarcicAPI.call('updateStatus').then(function(st) {
+			if (/^(downloading|checking|installing):/.test(String(st || ''))) {
+				btn.disabled = true;
+				pollUpdate(btn, btn.innerHTML);
+			}
+		}).catch(function() {});
+	})();
+
+	/* ---------- Upload buttons ---------- */
+	$$('[data-file-for]').forEach(function(btn) {
+		var target = btn.getAttribute('data-file-for');
+		bindUpload(root, btn, target, function(text, fname) {
+			logPanel('INFO', 'panel-provider', 'فایل کانفیگ در کادر ' + target + ' گذاشته شد');
+			var prefix = target.replace(/-import$/, '');
+			var nameEl = $('#' + prefix + '-name');
+			if (nameEl && !nameEl.value.trim())
+				nameEl.value = fname.replace(/\.[^.]+$/, '');
+		});
+	});
+
+	/* ---------- Single document dispatcher ---------- */
+	root.addEventListener('click', function(ev) {
+		var sw = ev.target.closest('.switch[data-setting]');
+		if (sw) {
+			var key = sw.getAttribute('data-setting');
+			var cur = sw.classList.contains('on'), next = !cur;
+			logPanel('INFO', 'panel-setting',
+				(T.labels[key] || key) + ' (' + key + ') ' + (next ? 'روشن' : 'خاموش') + ' شد');
+			$$('.switch[data-setting="' + key + '"]').forEach(function(b) {
+				b.classList.toggle('on', next);
+				b.setAttribute('aria-checked', next ? 'true' : 'false');
+			});
+			PANEL.settings[key] = next ? '1' : '0';
+			NarcicAPI.setSetting(key, next).then(function() {
+				Toast.show(root, (T.labels[key] || key) + (next ? ' روشن شد' : ' خاموش شد'));
+			}).catch(function(e) {
+				$$('.switch[data-setting="' + key + '"]').forEach(function(b) {
+					b.classList.toggle('on', cur);
+				});
+				Toast.show(root, e.message || T.failed, true);
+			});
+			return;
+		}
+		var tile = ev.target.closest('.eng[data-engine]');
+		if (tile) {
+			var eid = tile.getAttribute('data-engine');
+			if (eid === 'dnstunnel' || tile.disabled) return;
+			logPanel('INFO', 'panel-engine', 'کاشی موتور ' + eid + ' زده شد');
+			if (T.enginePage[eid]) { go(T.enginePage[eid]); return; }
+			run(root, tile, function() {
+				return NarcicAPI.call('engineConnect', { engine: eid });
+			}, (tile.querySelector('b') || {}).textContent + ' وصل شد', true)
+				.catch(function() {});
+			return;
+		}
+		var sel = ev.target.closest('[data-select]');
+		if (sel) {
+			var sid = sel.getAttribute('data-select');
+			logPanel('INFO', 'panel-config', 'انتخاب کانفیگ ' + sid);
+			run(root, sel, function() { return NarcicAPI.selectConfig(sid); },
+				T.selected, true).catch(function() {});
+			return;
+		}
+		var del = ev.target.closest('[data-delete]');
+		if (del) {
+			var did = del.getAttribute('data-delete');
+			confirmModal('حذف کانفیگ', T.confirmDelete, 'حذف').then(function(ok) {
+				if (ok) {
+					logPanel('INFO', 'panel-config', 'حذف کانفیگ ' + did + ' تأیید شد');
+					run(root, del, function() { return NarcicAPI.deleteConfig(did); },
+						T.deleted, true).catch(function() {});
+				} else logPanel('DEBUG', 'panel-config', 'حذف کانفیگ ' + did + ' لغو شد');
+			});
+			return;
+		}
+		var b = ev.target.closest('.js-act');
+		if (!b || b.hasAttribute('data-file-for')) return;
+		var pageEl = b.closest('[data-page]');
+		var page = pageEl ? pageEl.getAttribute('data-page') : '';
+		var text = b.textContent.trim();
+		logPanel('DEBUG', 'panel-action', 'دکمه زده شد: [' + page + '] ' + text);
+		if (page === 'dashboard' && text.indexOf('افزودن') >= 0) return submitImport('nrc1', b);
+		if (page === 'configs' && text.indexOf('افزودن') >= 0) return submitImport('nrc2', b);
+		if (page === 'windscribe' && text.indexOf('API') >= 0)
+			return submitWindscribeApi(b);
+		if ((page === 'windscribe' || page === 'nordvpn' || page === 'openvpn') &&
+				text.indexOf('ذخیره') >= 0) return submitProvider(page, b);
+		if (b.id === 'narcissus-send-code') return submitFirefoxStart(b);
+		if (b.id === 'narcissus-verify') return submitFirefoxVerify(b);
+		if (b.id === 'narcissus-resend') return submitFirefoxResend(b);
+		if (page === 'narcissus' && text.indexOf('قطع') >= 0) {
+			logPanel('INFO', 'panel-connect', 'قطع اتصال Firefox زده شد');
+			return run(root, b, function() { return NarcicAPI.disconnect(); },
+				'اتصال قطع شد', true).catch(function() {});
+		}
+		if (b.id === 'narcic-update-btn') return doUpdate(b);
+		if (page === 'engines' && text.indexOf('راه‌اندازی') >= 0) {
+			return run(root, b, function() { return NarcicAPI.call('restart'); },
+				T.restarted, true).catch(function() {});
+		}
+		if (page === 'subs' && text.indexOf('به‌روزرسانی') >= 0) {
+			var url = subInput ? subInput.value.trim() : '';
+			if (url) {
+				var serr = Validate.sub(url);
+				if (serr) {
+					logPanel('ERROR', 'panel-subs', 'لینک اشتراک نامعتبر بود');
+					warnNote(root, 'subs', serr); Toast.show(root, serr, true); return;
+				}
+				try { localStorage.setItem('nrc-sub-url', url); } catch (e) {}
+				logPanel('INFO', 'panel-subs', 'به‌روزرسانی اشتراک با لینک جدید (لینک در لاگ نوشته نمی‌شود)');
+				return run(root, b, function() {
+					return NarcicAPI.addConfig(url, '', 'auto', true);
+				}, T.subUpdated, true).catch(function() {});
+			}
+			logPanel('INFO', 'panel-subs', 'به‌روزرسانی اشتراک زده شد');
+			return run(root, b, function() { return NarcicAPI.updateSubs(''); },
+				T.subUpdated, true).catch(function() {});
+		}
+		if (page === 'subs' && text.indexOf('NordVPN') >= 0) {
+			logPanel('INFO', 'panel-subs', 'گرفتن همه کانفیگ‌های NordVPN زده شد');
+			b.textContent = 'در حال گرفتن کانفیگ‌های NordVPN…';
+			return run(root, b, function() { return NarcicAPI.call('nordFetchAll'); },
+				null, true).catch(function() {});
+		}
+		if (b.id === 'wifi-pass-eye') {
+			var pw = $('#wifi-pass');
+			if (pw) {
+				var show = pw.type === 'password';
+				pw.type = show ? 'text' : 'password';
+				b.innerHTML = '<svg class="ic"><use href="#i-eye' + (show ? '-off' : '') + '"/></svg>';
+				b.setAttribute('aria-label', show ? 'پنهان کردن رمز وای‌فای' : 'نمایش رمز وای‌فای');
+				pw.focus();
+			}
+			return;
+		}
+		if (page === 'wifi' && text.indexOf('ذخیره') >= 0) {
+			var ssid = (($('#wifi-ssid') || {}).value || '').trim();
+			var pass = ($('#wifi-pass') || {}).value || '';
+			var chan = ($('#wifi-channel') || {}).value || 'auto';
+			var on = !!($('#wifi-on') || {}).checked;
+			logPanel('INFO', 'panel-wifi', 'ذخیره وای‌فای دانگل: ssid=' + ssid +
+				' channel=' + chan + ' روشن=' + (on ? '1' : '0') +
+				' رمز=' + (pass ? 'دارد' : 'ندارد') + ' (مقدار رمز ثبت نمی‌شود)');
+			var werr = Validate.wifi(ssid, pass);
+			if (werr) {
+				logPanel('ERROR', 'panel-wifi', 'اعتبارسنجی وای‌فای رد شد: ' + werr);
+				warnNote(root, 'wifi', werr); Toast.show(root, werr, true); return;
+			}
+			warnNote(root, 'wifi', '');
+			return run(root, b, function() {
+				return NarcicAPI.saveWifi({ ssid: ssid, pass: pass, channel: chan, on: on })
+					.then(function(out) {
+						if (String(out || '').trim() !== 'ok')
+							throw new Error(String(out || '').trim() || T.failed);
+					});
+			}, T.wifiSaved, true).catch(function() {});
+		}
+		if (page === 'log') {
+			if (text.indexOf('تازه‌سازی') >= 0) {
+				logPanel('DEBUG', 'panel-log', 'لاگ تازه‌سازی شد'); Log.load(); return;
+			}
+			if (text.indexOf('پاک کردن') >= 0) {
+				logPanel('INFO', 'panel-log', 'پاک کردن لاگ زده شد');
+				return run(root, b, function() { return NarcicAPI.call('logClear'); },
+					T.logCleared).then(function() { Log.load(); }).catch(function() {});
+			}
+			if (text.indexOf('ذخیره توکن') >= 0) {
+				var tokEl = $('#nrc-gh-token');
+				return run(root, b, function() {
+					return NarcicAPI.call('setGithubToken', { token: tokEl ? tokEl.value.trim() : '' }).then(function(out) {
+						if (String(out || '').trim() !== 'SAVED') throw new Error('ذخیره توکن تأیید نشد: ' + out);
+						return out;
+					});
+				}, T.ghTokenSaved).then(function() { if (tokEl) tokEl.value = ''; }).catch(function() {});
+			}
+			if (text.indexOf('GitHub') >= 0) {
+				logPanel('INFO', 'panel-log', 'ارسال لاگ به GitHub زده شد');
+				var sanitize = function(t) { return String(t || '')
+					.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '')
+					.replace(/(vless|vmess|trojan|ss|hysteria2|hy2):\/\/[^ ]+/gi, '$1://[redacted]')
+					.replace(/(password|passwd|token|secret|key)=[^ ]+/gi, '$1=[redacted]')
+					.replace(/(ghp_|github_pat_)[A-Za-z0-9_]+/g, '[token-redacted]')
+					.replace(/([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}/g, '[mac-redacted]')
+					.replace(/\b10\.\d+\.\d+\.\d+\b/g, '[private-ip]')
+					.replace(/\b192\.168\.\d+\.\d+\b/g, '[private-ip]')
+					.replace(/\b172\.(1[6-9]|2\d|3[01])\.\d+\.\d+\b/g, '[private-ip]'); };
+				/* v1.0.16: NO file download from this http LAN page - Chrome
+				   blocks blob downloads from insecure pages ("Insecure
+				   download blocked", Reza hardware photo). Only open the
+				   short GitHub Issue URL (<1900 chars, last 80 lines,
+				   truncation noted). Full log: separate Copy button. */
+				var cleanNow = sanitize((($('#nrc-log') || {}).textContent || ''));
+				var win = window.open('', '_blank');
+				return NarcicAPI.call('logGithub').then(function(out) {
+					out = String(out || '').trim();
+					if (out.indexOf('https://github.com/') === 0) {
+						Toast.show(root, T.logGithubOk);
+						if (win) win.location = out; else window.open(out, '_blank');
+						return;
+					}
+					return NarcicAPI.call('logSanitize').then(function(clean) {
+						clean = sanitize(clean || cleanNow);
+						var lines = clean.split('\n').filter(function(l) { return l.length; });
+						var tail = lines.slice(-80);
+						var mkUrl = function() {
+							var body = 'Narcic log (sanitized, last ' + tail.length + ' of ' +
+								lines.length + ' lines; full log via Copy button on router log page)\n\n```\n' +
+								tail.join('\n') + '\n```';
+							return 'https://github.com/Samdsr0971/Kwrt/issues/new?title=' +
+								encodeURIComponent('Narcic log from router') + '&body=' +
+								encodeURIComponent(body);
+						};
+						var url = mkUrl();
+						while (url.length > 1900 && tail.length > 5) { tail.shift(); url = mkUrl(); }
+						if (win) win.location = url; else window.open(url, '_blank');
+						var hint = out.indexOf('http=401') >= 0 ? ' توکن معتبر نیست.' : (out.indexOf('http=403') >= 0 || out.indexOf('http=404') >= 0) ? ' دسترسی Issues: Read and write برای ریپوی Kwrt روی توکن نیست.' : '';
+						Toast.show(root, out === 'NO_TOKEN' ? T.logGithubNoToken : (T.logGithubFail + ' [' + out + ']' + hint), out !== 'NO_TOKEN');
+						logPanel('ERROR', 'panel-log', 'ارسال لاگ به GitHub نشد: ' + out + hint);
+					});
+				}).catch(function() { if (win) win.close(); Toast.show(root, T.logGithubFail, true); });
+			}
+			if (text.indexOf('کپی') >= 0) {
+				logPanel('DEBUG', 'panel-log', 'کپی لاگ زده شد');
+				var pre = $('#nrc-log');
+				var txt = String(pre ? pre.textContent : '')
+					.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '')
+					.replace(/(password|passwd|token|secret|key)=[^ ]+/gi, '$1=[redacted]')
+					.replace(/(ghp_|github_pat_)[A-Za-z0-9_]+/g, '[token-redacted]')
+					.replace(/([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}/g, '[mac-redacted]')
+					.replace(/\b(10|192\.168|172\.(1[6-9]|2\d|3[01]))\.\d+\.\d+\.\d+\b/g, '[private-ip]');
+				var done = function() {
+					Toast.show(root, T.logCopied);
+					var old = b.textContent; b.textContent = 'کپی شد ✓';
+					setTimeout(function() { b.textContent = old; }, 1800);
+				};
+				var fallback = function() {
+					/* http LAN is not a secure context: clipboard API is
+					   unavailable, so use execCommand with a textarea. */
+					var ta = document.createElement('textarea');
+					ta.value = txt; ta.style.position = 'fixed'; ta.style.opacity = '0';
+					document.body.appendChild(ta); ta.focus(); ta.select();
+					var okCopy = false;
+					try { okCopy = document.execCommand('copy'); } catch (e) {}
+					ta.remove();
+					if (okCopy) done(); else Toast.show(root, T.logCopyFail, true);
+				};
+				if (navigator.clipboard && navigator.clipboard.writeText && window.isSecureContext)
+					navigator.clipboard.writeText(txt).then(done).catch(fallback);
+				else fallback();
+				return;
+			}
+		}
+		Toast.show(root, '«' + text + '»', true);
+	});
+	root.addEventListener('change', function(ev) {
+		var cb = ev.target.closest('[data-aether-for]');
+		if (!cb) return;
+		var id = cb.getAttribute('data-aether-for');
+		logPanel('INFO', 'panel-config', 'تیک Aether کانفیگ ' + id + ' ' +
+			(cb.checked ? 'روشن' : 'خاموش') + ' شد');
+		run(root, null, function() { return NarcicAPI.setAether(id, cb.checked); },
+			T.aetherSaved).catch(function() { cb.checked = !cb.checked; });
+	});
+}
+
+/* ============================ LuCI view ============================ */
+return view.extend({
+	load: function() {
+		logPanel('INFO', 'panel-load', 'پنل Narcic باز شد');
+		return Promise.all([
+			L.resolveDefault(uci.load('narcic'), null),
+			ctl(['status-json']).catch(function(e) {
+				var msg = T.backendCtlFail +
+					((e && e.message) ? ': ' + e.message : '');
+				logPanel('ERROR', 'panel-status', msg);
+				return JSON.stringify({ _backend_error: msg });
+			}),
+			ctl(['wifi-json']).catch(function(e) {
+				var msg = T.backendCtlFail +
+					((e && e.message) ? ': ' + e.message : '');
+				logPanel('ERROR', 'panel-wifi', msg);
+				return JSON.stringify({ _backend_error: msg });
+			})
+		]);
+	},
+	render: function(data) {
+		try { PANEL.status = JSON.parse(data[1] || '{}'); } catch (e) {
+			PANEL.status = { _backend_error: T.backendCtlFail + ': پاسخ status-json معتبر نیست' };
+		}
+		try { PANEL.wifi = JSON.parse(data[2] || '{}'); } catch (e) {
+			PANEL.wifi = { _backend_error: T.backendCtlFail + ': پاسخ wifi-json معتبر نیست' };
+		}
+		PANEL.enabled = uci.get('narcic', 'main', 'enabled') === '1';
+		PANEL.active = uci.get('narcic', 'main', 'profile') || '';
+		PANEL.subscription = uci.get('narcic', 'main', 'subscription') || '';
+		['run_all', 'aether_default', 'lan_bypass', 'kill_switch', 'auto_best']
+			.forEach(function(k) { PANEL.settings[k] = uci.get('narcic', 'main', k) || '0'; });
+		PANEL.profiles = uci.sections('narcic', 'profile').map(function(p) {
+			return { id: p['.name'], name: p.name, engine: p.engine, host: p.host,
+				ping: p.ping, aether: p.aether, country: p.country };
+		});
+		['windscribe', 'nordvpn', 'openvpn', 'narcissus'].forEach(function(id) {
+			PANEL.providers[id] = {
+				username: uci.get('narcic', id, 'username') || '',
+				server: uci.get('narcic', id, 'server') || '',
+				aether: uci.get('narcic', id, 'aether')
+			};
+		});
+		var root = E('div', { 'class': 'nrc2', 'dir': 'rtl', 'lang': 'fa',
+			'data-theme': 'dark' });
+		root.innerHTML = MARKUP;
+		var link = E('link', { 'rel': 'stylesheet', 'type': 'text/css',
+			'href': L.resource('narcic/narcic-v116.css') });
+		var wrap = E('div', {}, [link, root]);
+		setTimeout(function() { initPanel(root); }, 0);
+		return wrap;
+	},
+	handleSaveApply: null,
+	handleSave: null,
+	handleReset: null
+});
