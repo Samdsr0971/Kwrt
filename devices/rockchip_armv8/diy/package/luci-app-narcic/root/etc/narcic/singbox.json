@@ -17,7 +17,10 @@
     "tag": "backup",
     "server": "1.1.1.1",
     "detour": "aether",
-    "tls": { "enabled": true, "server_name": "cloudflare-dns.com" }
+    "tls": {
+     "enabled": true,
+     "server_name": "cloudflare-dns.com"
+    }
    },
    {
     "type": "tcp",
@@ -46,6 +49,15 @@
    "network": "udp",
    "override_address": "1.1.1.1",
    "override_port": 53
+  },
+  {
+   "type": "direct",
+   "tag": "dns-in-tcp",
+   "listen": "127.0.0.1",
+   "listen_port": 5354,
+   "network": "tcp",
+   "override_address": "1.1.1.1",
+   "override_port": 53
   }
  ],
  "outbounds": [
@@ -66,7 +78,8 @@
   "rules": [
    {
     "inbound": [
-     "dns-in"
+     "dns-in",
+     "dns-in-tcp"
     ],
     "action": "hijack-dns"
    },
