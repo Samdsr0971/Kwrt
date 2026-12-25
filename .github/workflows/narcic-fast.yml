@@ -84,6 +84,9 @@ jobs:
           grep -q 'override_destination' overlay/etc/narcic/singbox.json
           grep -q 'DNS probe OK' overlay/usr/sbin/narcic-ctl
           grep -q 'maxseg size set 1240' overlay/usr/sbin/narcic-ctl
+          grep -q 'aether_exit_loc' overlay/usr/sbin/narcic-ctl
+          grep -q 'nrc-exit-loc' overlay/www/luci-static/resources/view/narcic/dashboard-v109.js
+          grep -q 'rtl8xxxu_send_beacon_frame' overlay/usr/sbin/narcic-ctl
           ! grep -q '"inbound": \["dns-in"\], "outbound": "aether"' overlay/etc/narcic/singbox.json
           grep -q 'DNS hijack probe' overlay/usr/sbin/narcic-ctl
           grep -q -- '--gool' overlay/usr/sbin/narcic-ctl
