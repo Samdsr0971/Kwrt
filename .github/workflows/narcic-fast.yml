@@ -15,39 +15,24 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
-      - name: Cache Aether build
-        uses: actions/cache@v4
-        with:
-          path: |
-            aether-target
-            ~/.cargo/registry
-          key: aether-musl-v1
-      - name: Build Aether core (same source Valid's workflow uses)
+      - name: Fetch official Aether core (CluvexStudio v2.5.0, SHA verified)
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq cmake perl golang-go libclang-dev pkg-config qemu-user zstd
-          rustup toolchain install stable --profile minimal || true
-          rustup default stable
-          rustup target add aarch64-unknown-linux-musl
-          pip install -q --break-system-packages cargo-zigbuild || pipx install cargo-zigbuild
-          git clone --depth 1 https://github.com/patterniha/Aether.git aether-core
-          echo "AETHER_REV=$(git -C aether-core rev-parse HEAD)" >> "$GITHUB_ENV"
-      - name: Install zig
-        run: |
-          curl -fsSL https://ziglang.org/download/0.14.0/zig-linux-x86_64-0.14.0.tar.xz -o /tmp/zig.tar.xz
-          tar -xf /tmp/zig.tar.xz -C /tmp
-          echo "/tmp/zig-linux-x86_64-0.14.0" >> "$GITHUB_PATH"
-      - name: Compile Aether aarch64 musl
-        working-directory: aether-core/aether
-        env:
-          CARGO_TARGET_DIR: ${{ github.workspace }}/aether-target
-        run: |
-          cargo zigbuild --release --locked --features tor --target aarch64-unknown-linux-musl --bin aether
-          bin="$CARGO_TARGET_DIR/aarch64-unknown-linux-musl/release/aether"
-          file "$bin" | grep -i aarch64
-          mkdir -p "$GITHUB_WORKSPACE/overlay/usr/bin"
-          cp "$bin" "$GITHUB_WORKSPACE/overlay/usr/bin/aether"
-          chmod +x "$GITHUB_WORKSPACE/overlay/usr/bin/aether"
+          set -e
+          # Reza: Aether from Aether's own GitHub. Latest upstream
+          # release v2.5.0 (2026-12-12); official linux aarch64 musl
+          # archive, SHA-256 verified before use. Valid defaults kept:
+          # shuffle off (--disable-extension-permutation), SNI chatgpt.com.
+          curl -fL --retry 3 -o /tmp/aether.tar.gz \
+            https://github.com/CluvexStudio/Aether/releases/download/v2.5.0/aether-linux-aarch64-musl.tar.gz
+          echo "9641ad3fb918a67c0417ea4d64e352d348372f11027e84ebb4e17dc8e02c92f8  /tmp/aether.tar.gz" | sha256sum -c -
+          echo "AETHER_REV=CluvexStudio/Aether v2.5.0 sha256:9641ad3fb918a67c0417ea4d64e352d348372f11027e84ebb4e17dc8e02c92f8" >> "$GITHUB_ENV"
+          tar tzf /tmp/aether.tar.gz | head -30
+          mkdir -p /tmp/aether-x overlay/usr/bin
+          tar xzf /tmp/aether.tar.gz -C /tmp/aether-x
+          bin=$(find /tmp/aether-x -type f -name aether | head -1); echo "BIN=$bin"; test -n "$bin"
+          cp "$bin" overlay/usr/bin/aether; chmod +x overlay/usr/bin/aether
+          file overlay/usr/bin/aether | grep -i aarch64
+          ls -lh overlay/usr/bin/aether
       - name: Prepare Narcic overlay (only what we added)
         run: |
           set -e
