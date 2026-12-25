@@ -75,10 +75,17 @@ jobs:
             f=$(curl -fsSL "$base/$1/" | grep -o "href=\"$2[^\"]*\.apk\"" | head -1 | cut -d'"' -f2)
             echo "$1 $f"; test -n "$f"
             curl -fL -o "/tmp/apks/$f" "$base/$1/$f"
-            mkdir -p "/tmp/apks/x-$f" && tar -xzf "/tmp/apks/$f" -C "/tmp/apks/x-$f" 2>/dev/null || true
-            find "/tmp/apks/x-$f" -type f | head -20
-            cp -rf "/tmp/apks/x-$f/." overlay/ 2>/dev/null || true
           done
+          # OpenWrt 25.12 .apk is ADB v3 format; extract with apk-tools 3
+          docker run --rm -v "$PWD/overlay:/overlay" -v /tmp/apks:/apks alpine:edge sh -c '
+            cd /overlay
+            for f in /apks/*.apk; do echo "extract $f"; apk extract --allow-untrusted "$f" || exit 1; done
+            find . -maxdepth 3 -type d | head -30'
+          # apk extract may nest under package dirs; flatten known paths
+          for d in overlay/uhttpd* overlay/sing-box*; do
+            [ -d "$d" ] && cp -rf "$d/." overlay/ && rm -rf "$d"
+          done
+          find overlay -name '*uhttpd*' -o -name '*sing-box*' | head -20
           rm -f overlay/.PKGINFO overlay/.SIGN.* overlay/.pre-install overlay/.post-install 2>/dev/null || true
           chmod +x overlay/usr/sbin/uhttpd overlay/usr/bin/sing-box overlay/etc/init.d/uhttpd overlay/etc/init.d/sing-box 2>/dev/null || true
           test -x overlay/usr/sbin/uhttpd
