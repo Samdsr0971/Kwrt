@@ -62,8 +62,7 @@
     "action": "hijack-dns"
    },
    {
-    "action": "sniff",
-    "override_destination": true
+    "action": "sniff"
    },
    {
     "protocol": "dns",
