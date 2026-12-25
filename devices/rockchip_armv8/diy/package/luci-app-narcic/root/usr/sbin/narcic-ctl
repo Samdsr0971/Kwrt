@@ -684,7 +684,7 @@ update_apply(){
     log_add INFO update "installing $tag (config+identity kept)"
     stop_all >/dev/null 2>&1
     sed -i '\#^/etc/narcic/$#d; \#^/etc/config/narcic$#d; \#^/etc/narcic/aether-keys/$#d; \#^/etc/narcic/profiles/$#d' /etc/sysupgrade.conf 2>/dev/null
-    printf '/etc/config/narcic\n/etc/narcic/aether-keys/\n/etc/narcic/profiles/\n/etc/config/wireless\n' >>/etc/sysupgrade.conf
+    printf '/etc/config/narcic\n/etc/narcic/aether-keys/\n/etc/narcic/profiles/\n/etc/narcic/tailscale/\n/etc/config/wireless\n' >>/etc/sysupgrade.conf
     sync
     sysupgrade /tmp/narcic/fw.img.gz >>"$LOGF" 2>&1
     # sysupgrade reboots on success; reaching here means it failed.
@@ -907,5 +907,31 @@ case "$1" in
  update-check) update_check ;;
  update-apply) update_apply ;;
  update-status) st=$(cat /tmp/narcic/update.status 2>/dev/null || echo "idle 0"); set -- $st; echo "$1 elapsed=$(( $(date +%s) - ${2:-0} ))s version=$(cat $BASE/version 2>/dev/null)" ;;
+
+ bridge-status)
+   if ! command -v tailscale >/dev/null; then echo 'پل نصب نیست (tailscale در ایمیج نیست)'; exit 0; fi
+   if tailscale status >/tmp/narcic/ts-status.txt 2>&1; then
+     ip=$(tailscale ip -4 2>/dev/null | head -1)
+     if [ -n "$ip" ]; then echo "متصل — IP خصوصی پل: $ip (hostname: narcic-r2s)"; else echo 'در حال اتصال به Tailscale…'; fi
+   else echo 'خاموش — Auth Key بچسبان و فعال‌کردن پل را بزن'; fi ;;
+ bridge-up)
+   ensure_time
+   command -v tailscale >/dev/null || { log_add ERROR bridge "tailscale binary missing in image"; echo 'tailscale در ایمیج نیست'; exit 1; }
+   [ -s /tmp/narcic-bridge-key.txt ] || { echo 'Auth Key خالی است'; exit 1; }
+   mkdir -p "$BASE/tailscale"; chmod 700 "$BASE/tailscale"
+   mv /tmp/narcic-bridge-key.txt "$BASE/tailscale/authkey"; chmod 600 "$BASE/tailscale/authkey"
+   uci set narcic.main.bridge_enabled=1; uci commit narcic
+   log_add INFO bridge "Muse Bridge enabling (Tailscale outbound, hostname narcic-r2s, auth key stored 0600 on router only, never logged)"
+   /etc/init.d/tailscale enable >/dev/null 2>&1; /etc/init.d/tailscale restart >/dev/null 2>&1; sleep 3
+   if tailscale up --auth-key="file:$BASE/tailscale/authkey" --hostname=narcic-r2s --ssh --accept-routes=false >>"$LOGF" 2>&1; then
+     ip=$(tailscale ip -4 2>/dev/null | head -1)
+     log_add INFO bridge "Muse Bridge connected tailscale_ip=$ip hostname=narcic-r2s ssh=on"
+     echo "پل Muse وصل شد؛ IP خصوصی: $ip"
+   else log_add ERROR bridge "tailscale up failed; check auth key (not logged)"; echo 'پل وصل نشد؛ Auth Key را بررسی کن، لاگ را ببین'; exit 1; fi ;;
+ bridge-down)
+   uci set narcic.main.bridge_enabled=0; uci commit narcic
+   tailscale down >>"$LOGF" 2>&1; /etc/init.d/tailscale stop >/dev/null 2>&1
+   log_add INFO bridge "Muse Bridge disconnected by user"
+   echo 'پل Muse قطع شد' ;;
  *) echo "usage: narcic-ctl start|stop|restart|scan|status-json|log-json|log-clear|wifi-json|wifi-set|update-check|update-apply|update-status|log-text"; exit 1 ;;
 esac
