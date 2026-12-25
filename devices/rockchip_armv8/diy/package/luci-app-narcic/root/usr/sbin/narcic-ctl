@@ -118,12 +118,12 @@ NFT
   # answer yet routing was declared OK and YouTube did not open.
   dns_probe(){
     _name=$1; _q=$2; _try=0; dns_len=0
-    while [ $_try -lt 3 ]; do
-      # v1.0.15: BusyBox nc closes the UDP socket on stdin EOF before
-      # the DNS reply arrives (Reza v1.0.14: LAN DNS exchanged fine
-      # for clients, probe len=0 in ~1s). Keep stdin open while
-      # waiting for the real answer from sing-box dns-in.
-      dns_len=$({ printf "$_q"; sleep 4; } | nc -u -w 5 127.0.0.1 5353 2>/dev/null | head -c 512 | wc -c)
+    while [ $_try -lt 2 ]; do
+      # v1.0.16: BusyBox nc UDP probe never delivered a reply on
+      # Reza's R2S (v1.0.14 log: client DNS exchanged, probe len=0,
+      # rollback). Probe sing-box dns-in-tcp (5354, same hijack-dns
+      # rule) with a real length-prefixed TCP DNS query instead.
+      dns_len=$({ printf '\000\035'; printf "$_q"; } | nc -w 6 127.0.0.1 5354 2>/dev/null | head -c 512 | wc -c)
       [ "${dns_len:-0}" -gt 12 ] 2>/dev/null && break
       _try=$((_try+1)); sleep 1
     done
@@ -184,6 +184,21 @@ start_aether(){
   ae_ip=$(uci_get aether_ip); [ -n "$ae_ip" ] || ae_ip=v4
   ae_nat64=$(uci_get aether_nat64); [ -n "$ae_nat64" ] || ae_nat64=auto
   ae_dns=$(uci_get aether_dns)
+  psi_tick=$(uci_get aether_psiphon_tick); psi_mode=$(uci_get aether_psiphon_mode); psi_region=$(uci_get aether_psiphon_region)
+  tor_tick=$(uci_get aether_tor_tick); tor_mode=$(uci_get aether_tor_mode); tor_region=$(uci_get aether_tor_region)
+  [ "$psi_tick" = 1 ] || psi_mode=off; [ "$tor_tick" = 1 ] || tor_mode=off
+  case "$psi_mode" in chain|reverse|only) ;; *) psi_mode=off;; esac
+  case "$tor_mode" in chain|reverse|only) ;; *) tor_mode=off;; esac
+  case "$psi_region" in auto|[A-Z][A-Z]) ;; *) psi_region=auto;; esac
+  case "$tor_region" in auto|[A-Z][A-Z]) ;; *) tor_region=auto;; esac
+  # Valid AetherCommands.problemOf: both carriers together only nested
+  # (one chain inside, other reverse around); reverse needs MASQUE.
+  nested=0
+  if [ "$psi_mode" = off ] || [ "$tor_mode" = off ]; then nested=1;
+  elif { [ "$tor_mode" = chain ] && [ "$psi_mode" = reverse ]; } || { [ "$tor_mode" = reverse ] && [ "$psi_mode" = chain ]; }; then nested=1; fi
+  if [ $nested != 1 ]; then log_add ERROR chain "Psiphon/Tor conflict psi=$psi_mode tor=$tor_mode; both together only nested chain+reverse (Valid strategy)"; echo "$(msg 'Psiphon/Tor conflict: together only Chain+Reverse' 'تعارض سایفون/Tor: با هم فقط Chain+Reverse می‌شود')"; conn_status 'error:تعارض زنجیره سایفون/Tor'; return 1; fi
+  if { [ "$psi_mode" = reverse ] || [ "$tor_mode" = reverse ]; } && [ "$proto" = wg ]; then log_add ERROR chain "reverse carrier needs MASQUE protocol, proto=$proto"; echo "$(msg 'Reverse carrier needs MASQUE' 'حالت Reverse به پروتکل MASQUE نیاز دارد')"; conn_status 'error:Reverse به MASQUE نیاز دارد'; return 1; fi
+  log_add INFO chain "carrier order psiphon=$psi_mode region=$psi_region tor=$tor_mode region=$tor_region (tick off=auto Aether; chain=carrier inside Aether, reverse=Aether through carrier, only=carrier alone)"
   log_add INFO aether "profile proto=$proto transport=$transport scan=$scan obf=$noize opener=$opener fp=$fingerprint nat64=$ae_nat64 ip=$ae_ip" 
   exit_loc=$(uci_get aether_exit_loc); [ -n "$exit_loc" ] || exit_loc=auto
   log_add INFO aether "core=patterniha/Aether 2.5.4 shuffle=off(--disable-extension-permutation unless *-shuffle chosen) chosen exit location=$exit_loc (auto=non-IR; NAT64 only gool WireGuard-over-MASQUE inner hop GB/NL/FI/US, exit-loc separate filter)" 
@@ -201,7 +216,8 @@ start_aether(){
   # refuses an Iranian exit. Fallbacks keep the tunnel up if gool fails.
   try_aether(){ # label wait_seconds mode_flags...
     lbl=$1; wait_s=$2; shift 2
-    killall aether 2>/dev/null; sleep 1; rm -f /tmp/narcic/exit_ip /tmp/narcic/exit_loc
+    if [ "$psi_mode" = only ] || [ "$tor_mode" = only ]; then set --; lbl="$lbl-only"; fi
+    killall aether psiphon-tunnel-core lyrebird 2>/dev/null; sleep 1; rm -f /tmp/narcic/exit_ip /tmp/narcic/exit_loc
     log_add INFO aether "starting Aether mode=$lbl scan=$scan sni=$sni bind=127.0.0.1:1819"
     # Narcic AetherSheet options -> core flags (AetherCommands.kt).
     # Valid defaults: shuffle off unless a *-shuffle fingerprint was
@@ -231,7 +247,28 @@ start_aether(){
     if [ -n "$ae_server" ]; then
       if [ -n "$ae_port" ]; then set -- "$@" --peer "$ae_server:$ae_port"; else set -- "$@" --peer "$ae_server"; fi
     fi
-    /usr/bin/aether --bind 127.0.0.1:1819 "$@" \
+    # Carrier binds exactly as Valid AetherCommands.buildArguments:
+    # chain listener is the carrier bind on 1819 (app/LAN dials it),
+    # Aether own bind moves to 1820+; reverse carrier wraps tunnel.
+    _next=1820; _own=1819; _torbind=""; _psibind=""
+    _dpsi=0; _dtor=0
+    [ "$psi_mode" = chain ] && _dpsi=1
+    [ "$tor_mode" = chain ] && [ $_dpsi = 0 ] && _dtor=1
+    if [ $_dpsi = 1 ] || [ $_dtor = 1 ]; then _own=$_next; _next=$((_next+1)); fi
+    case "$tor_mode" in chain) if [ $_dtor = 1 ]; then _torbind=1819; else _torbind=$_next; _next=$((_next+1)); fi;; reverse) _torbind=$_next; _next=$((_next+1));; esac
+    case "$psi_mode" in chain) if [ $_dpsi = 1 ]; then _psibind=1819; else _psibind=$_next; _next=$((_next+1)); fi;; reverse) _psibind=0;; esac
+    case "$tor_mode" in chain) set -- "$@" --tor;; reverse) set -- "$@" --tor-reverse;; only) set -- "$@" --tor-only;; esac
+    [ -n "$_torbind" ] && set -- "$@" --tor-bind "127.0.0.1:$_torbind"
+    [ "$tor_mode" != off ] && set -- "$@" --tor-pt /usr/bin/pt/lyrebird --tor-dir "$BASE/tor"
+    case "$psi_mode" in chain) set -- "$@" --psiphon;; reverse) set -- "$@" --psiphon-reverse;; only) set -- "$@" --psiphon-only;; esac
+    [ -n "$_psibind" ] && set -- "$@" --psiphon-bind "127.0.0.1:$_psibind"
+    if [ "$psi_mode" != off ]; then
+      set -- "$@" --psiphon-mode auto --psiphon-bin /usr/bin/pt/psiphon-tunnel-core --psiphon-dir "$BASE/psiphon"
+      [ "$psi_region" != auto ] && set -- "$@" --psiphon-region "$psi_region"
+    fi
+    log_add INFO chain "launch mode=$lbl own_bind=$_own tor=$tor_mode tor_bind=${_torbind:-none} psiphon=$psi_mode psiphon_bind=${_psibind:-none} listener=1819"
+    mkdir -p "$BASE/tor" "$BASE/psiphon"
+    AETHER_TOR_COUNTRY=$([ "$tor_region" = auto ] && echo "" || echo "$tor_region") /usr/bin/aether --bind "127.0.0.1:$_own" "$@" \
       --quick-reconnect --log-level info >>"$LOGF" 2>&1 &
     echo $! >/tmp/narcic/aether.pid
     i=0; while [ $i -lt "$wait_s" ]; do port_open && break; sleep 1; i=$((i+1)); done
@@ -241,14 +278,14 @@ start_aether(){
     exloc=$(printf '%s' "$trace" | sed -n 's/^loc=//p' | head -1)
     [ -n "$ex" ] || ex=$(exit_ip)
     wan=$(wan_ip)
-    log_add INFO aether "mode=$lbl exit_ip=$ex exit_loc=${exloc:-unknown} wan=$wan"
+    log_add INFO aether "mode=$lbl exit_ip=$ex exit_loc=${exloc:-unknown} wan=$wan chain_psiphon=$psi_mode/$psi_region chain_tor=$tor_mode/$tor_region real_exit_loc=${exloc:-unknown}"
     if [ -z "$ex" ] || [ "$ex" = "$wan" ]; then
       log_add WARN aether "mode=$lbl tunnel not verified (exit=$ex wan=$wan)"; return 1
     fi
-    if [ "$exit_loc" != auto ] && [ "$lbl" != masque-plain ] && [ "$exloc" != "$exit_loc" ]; then
+    if [ "$psi_mode" != only ] && [ "$tor_mode" != only ] && [ "$exit_loc" != auto ] && [ "$lbl" != masque-plain ] && [ "$exloc" != "$exit_loc" ]; then
       log_add WARN aether "mode=$lbl exit $exloc is not chosen $exit_loc; trying next"; return 1
     fi
-    if [ "$exloc" = IR ] && [ "$lbl" != masque-plain ]; then
+    if [ "$psi_mode" != only ] && [ "$tor_mode" != only ] && [ "$exloc" = IR ] && [ "$lbl" != masque-plain ]; then
       log_add WARN aether "mode=$lbl exit is Iran (loc=IR); trying next mode for foreign exit"; return 1
     fi
     echo "$ex" >/tmp/narcic/exit_ip; echo "${exloc:-}" >/tmp/narcic/exit_loc
@@ -264,8 +301,7 @@ start_aether(){
       try_aether "gool-$exit_loc" 60 --gool --exit-loc "$exit_loc" --nat64 "$exit_loc" && ok=1 ;;
     auto) ;;
     [A-Z][A-Z])
-      try_aether "gool-$exit_loc" 60 --gool --exit-loc "$exit_loc" --nat64 GB,NL,FI,US && ok=1
-      [ $ok = 1 ] || { try_aether "masque-$exit_loc" 40 --masque --exit-loc "$exit_loc" && ok=1; }
+      try_aether "gool-$exit_loc" 35 --gool --exit-loc "$exit_loc" --nat64 GB,NL,FI,US && ok=1
       [ $ok = 1 ] || log_add WARN aether "chosen exit $exit_loc unavailable; falling back to auto non-IR (کشور انتخابی در دسترس نبود؛ خروج خودکار غیرایران)"
       ;;
     *) log_add WARN aether "invalid exit location $exit_loc; using auto"; exit_loc=auto ;;
@@ -294,6 +330,11 @@ start_aether(){
     esac
     exit_loc=$saved_loc
   fi
+  if [ $ok != 1 ] && { [ "$psi_mode" != off ] || [ "$tor_mode" != off ]; }; then
+    log_add WARN chain "carrier chain failed (psiphon=$psi_mode tor=$tor_mode); falling back to Aether alone auto non-IR"
+    psi_mode=off; tor_mode=off; exit_loc=auto
+    try_aether gool-fallback 60 --gool --exit-loc '!IR' --nat64 GB,NL,FI,US && ok=1
+  fi
   if [ $ok = 1 ]; then
     ex=$(cat /tmp/narcic/exit_ip); exloc=$(cat /tmp/narcic/exit_loc 2>/dev/null)
     if ! routing_up; then
@@ -319,7 +360,7 @@ start_aether(){
     echo "$(msg 'Aether did not connect; see Log' 'Aether وصل نشد؛ لاگ را ببینید')"; return 1
   fi
 }
-stop_all(){ conn_status 'idle:'; routing_down; killswitch_off; killall aether 2>/dev/null; rm -f /tmp/narcic/exit_ip /tmp/narcic/since /tmp/narcic/ping_ms; uci set narcic.main.enabled=0; uci commit narcic; log_add INFO narcic "stopped"; echo "$(msg 'Disconnected' 'قطع شد')"; }
+stop_all(){ conn_status 'idle:'; routing_down; killswitch_off; killall aether psiphon-tunnel-core lyrebird 2>/dev/null; rm -f /tmp/narcic/exit_ip /tmp/narcic/since /tmp/narcic/ping_ms; uci set narcic.main.enabled=0; uci commit narcic; log_add INFO narcic "stopped"; echo "$(msg 'Disconnected' 'قطع شد')"; }
 
 update_check(){
   cur=$(cat $BASE/version 2>/dev/null || echo 0.0.0)
@@ -543,7 +584,7 @@ case "$1" in
    # Lines from Aether page (Narcic AetherSheet order). Validate enums;
    # never log values that could be secrets (none here are).
    n=0; while IFS= read -r line || [ -n "$line" ]; do n=$((n+1))
-     case $n in 1) ae_v1=$line;; 2) ae_v2=$line;; 3) ae_v3=$line;; 4) ae_v4=$line;; 5) ae_v5=$line;; 6) ae_v6=$line;; 7) ae_v7=$line;; 8) ae_v8=$line;; 9) ae_v9=$line;; 10) ae_v10=$line;; 11) ae_v11=$line;; 12) ae_v12=$line;; 13) ae_v13=$line;; 14) ae_v14=$line;; 15) ae_v15=$line;; 16) ae_v16=$line;; 17) ae_v17=$line;; 18) ae_v18=$line;; esac
+     case $n in 1) ae_v1=$line;; 2) ae_v2=$line;; 3) ae_v3=$line;; 4) ae_v4=$line;; 5) ae_v5=$line;; 6) ae_v6=$line;; 7) ae_v7=$line;; 8) ae_v8=$line;; 9) ae_v9=$line;; 10) ae_v10=$line;; 11) ae_v11=$line;; 12) ae_v12=$line;; 13) ae_v13=$line;; 14) ae_v14=$line;; 15) ae_v15=$line;; 16) ae_v16=$line;; 17) ae_v17=$line;; 18) ae_v18=$line;; 19) ae_v19=$line;; 20) ae_v20=$line;; 21) ae_v21=$line;; 22) ae_v22=$line;; 23) ae_v23=$line;; 24) ae_v24=$line;; esac
    done < /tmp/narcic-aether.txt
    rm -f /tmp/narcic-aether.txt
    case "$ae_v2" in masque|wg|gool|mim|wg-over-masque) ;; *) echo "$(msg 'Invalid Aether protocol' 'پروتکل Aether درست نیست')"; exit 1;; esac
@@ -564,8 +605,15 @@ case "$1" in
    uci set narcic.main.aether_server="$ae_v13"; uci set narcic.main.aether_port="$ae_v14"
    uci set narcic.main.aether_ip="$ae_v15"; uci set narcic.main.aether_nat64="$ae_v16"
    uci set narcic.main.aether_exit_loc="$ae_v17"; uci set narcic.main.aether_dns="$ae_v18"
+  case "$ae_v19" in 1) ;; *) ae_v19=0;; esac; case "$ae_v22" in 1) ;; *) ae_v22=0;; esac
+  case "$ae_v20" in chain|reverse|only) ;; *) ae_v20=chain;; esac
+  case "$ae_v23" in chain|reverse|only) ;; *) ae_v23=chain;; esac
+  case "$ae_v21" in auto|[A-Z][A-Z]) ;; *) ae_v21=auto;; esac
+  case "$ae_v24" in auto|[A-Z][A-Z]) ;; *) ae_v24=auto;; esac
+  uci set narcic.main.aether_psiphon_tick="$ae_v19"; uci set narcic.main.aether_psiphon_mode="$ae_v20"; uci set narcic.main.aether_psiphon_region="$ae_v21"
+  uci set narcic.main.aether_tor_tick="$ae_v22"; uci set narcic.main.aether_tor_mode="$ae_v23"; uci set narcic.main.aether_tor_region="$ae_v24"
    uci commit narcic
-   log_add INFO aether "Aether profile saved proto=$ae_v2 transport=$ae_v3 scan=$ae_v9 exit=$ae_v17 nat64=$ae_v16"
+   log_add INFO aether "Aether profile saved proto=$ae_v2 transport=$ae_v3 scan=$ae_v9 exit=$ae_v17 nat64=$ae_v16 psiphon_tick=$ae_v19/$ae_v20/$ae_v21 tor_tick=$ae_v22/$ae_v23/$ae_v24"
    echo ok ;;
  set-main) case "$2" in aether_exit_loc) case "$3" in auto|[A-Z][A-Z]) uci set "narcic.main.$2=$3"; uci commit narcic; echo ok;; *) echo "$(msg 'Invalid exit location' 'کشور خروج درست نیست')"; exit 1;; esac;; kill_switch|lan_bypass|aether_default|run_all|auto_best|language) uci set "narcic.main.$2=$3"; uci commit narcic; echo ok;; *) echo "$(msg 'Unknown setting' 'تنظیم ناشناخته')"; exit 1;; esac ;;
  set-language) uci set "narcic.main.language=$2"; uci commit narcic; echo ok ;;
