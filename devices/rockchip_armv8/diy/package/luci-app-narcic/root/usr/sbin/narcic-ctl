@@ -119,8 +119,8 @@ NFT
   dns_probe(){
     _name=$1; _q=$2; _try=0; dns_len=0
     while [ $_try -lt 3 ]; do
-      # v1.0.14: BusyBox nc closes the UDP socket on stdin EOF before
-      # the DNS reply arrives (Reza v1.0.13: LAN DNS exchanged fine
+      # v1.0.15: BusyBox nc closes the UDP socket on stdin EOF before
+      # the DNS reply arrives (Reza v1.0.14: LAN DNS exchanged fine
       # for clients, probe len=0 in ~1s). Keep stdin open while
       # waiting for the real answer from sing-box dns-in.
       dns_len=$({ printf "$_q"; sleep 4; } | nc -u -w 5 127.0.0.1 5353 2>/dev/null | head -c 512 | wc -c)
@@ -147,7 +147,7 @@ NFT
     log_add ERROR routing "DNS acceptance failed; not declaring connected"
     return 1
   fi
-  yt_code=$(curl -s --max-time 10 --socks5-hostname 127.0.0.1:1819 -o /dev/null -w '%{http_code}' https://www.youtube.com/generate_204 2>/dev/null)
+  yt_code=$(curl -s --max-time 6 --socks5-hostname 127.0.0.1:1819 -o /dev/null -w '%{http_code}' https://www.youtube.com/generate_204 2>/dev/null)
   log_add INFO routing "YouTube HTTP fetch via tunnel: generate_204 code=${yt_code:-none}"
   case "$yt_code" in 200|204|301|302) ;; *) log_add ERROR routing "YouTube HTTP fetch failed code=${yt_code:-none}"; return 1;; esac
   log_add INFO routing "transparent LAN routing via Aether enabled (TCP redirect + SNI domain, DNS hijack DoH via tunnel, QUIC/IPv6 rejected for fast TCP fallback, DNS+YouTube HTTP verified via tunnel)"
@@ -167,7 +167,9 @@ NFT
 }
 killswitch_off(){ nft delete table inet narcic_ks 2>/dev/null; }
 
+conn_status(){ mkdir -p /tmp/narcic; printf '%s' "$1" >/tmp/narcic/connect-status; }
 start_aether(){
+  conn_status 'connecting:در حال اتصال به Aether…'
   [ -x /usr/bin/aether ] || { log_add ERROR aether "aether binary missing"; echo "$(msg 'Aether binary missing' 'باینری Aether نیست')"; return 1; }
   mkdir -p "$BASE/aether-keys"; chmod 700 "$BASE/aether-keys"
   proto=$(uci_get aether_protocol); [ -n "$proto" ] || proto=wg-over-masque
@@ -234,7 +236,7 @@ start_aether(){
     echo $! >/tmp/narcic/aether.pid
     i=0; while [ $i -lt "$wait_s" ]; do port_open && break; sleep 1; i=$((i+1)); done
     port_open || { log_add WARN aether "mode=$lbl did not listen on 1819 in ${wait_s}s"; return 1; }
-    trace=$(curl -s --max-time 10 --socks5-hostname 127.0.0.1:1819 https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null)
+    trace=$(curl -s --max-time 6 --socks5-hostname 127.0.0.1:1819 https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null)
     ex=$(printf '%s' "$trace" | sed -n 's/^ip=//p' | head -1)
     exloc=$(printf '%s' "$trace" | sed -n 's/^loc=//p' | head -1)
     [ -n "$ex" ] || ex=$(exit_ip)
@@ -259,11 +261,11 @@ start_aether(){
   # non-IR with a clear log line, never a fake location.
   case "$exit_loc" in
     GB|NL|FI|US)
-      try_aether "gool-$exit_loc" 90 --gool --exit-loc "$exit_loc" --nat64 "$exit_loc" && ok=1 ;;
+      try_aether "gool-$exit_loc" 60 --gool --exit-loc "$exit_loc" --nat64 "$exit_loc" && ok=1 ;;
     auto) ;;
     [A-Z][A-Z])
-      try_aether "gool-$exit_loc" 90 --gool --exit-loc "$exit_loc" --nat64 GB,NL,FI,US && ok=1
-      [ $ok = 1 ] || { try_aether "masque-$exit_loc" 60 --masque --exit-loc "$exit_loc" && ok=1; }
+      try_aether "gool-$exit_loc" 60 --gool --exit-loc "$exit_loc" --nat64 GB,NL,FI,US && ok=1
+      [ $ok = 1 ] || { try_aether "masque-$exit_loc" 40 --masque --exit-loc "$exit_loc" && ok=1; }
       [ $ok = 1 ] || log_add WARN aether "chosen exit $exit_loc unavailable; falling back to auto non-IR (کشور انتخابی در دسترس نبود؛ خروج خودکار غیرایران)"
       ;;
     *) log_add WARN aether "invalid exit location $exit_loc; using auto"; exit_loc=auto ;;
@@ -271,23 +273,23 @@ start_aether(){
   if [ $ok != 1 ]; then
     saved_loc=$exit_loc; exit_loc=auto
     case "$proto" in
-      wg|wireguard) try_aether wg 60 --protocol wg && ok=1
-        [ $ok = 1 ] || { log_add WARN aether "WireGuard failed; falling back to gool foreign exit"; try_aether gool 90 --gool --exit-loc '!IR' --nat64 GB,NL,FI,US && ok=1; } ;;
-      gool) try_aether gool-classic 90 --protocol gool --gool-classic --exit-loc '!IR' && ok=1
-        [ $ok = 1 ] || { try_aether gool 90 --gool --exit-loc '!IR' --nat64 GB,NL,FI,US && ok=1; } ;;
-      mim) try_aether mim 90 --protocol mim --exit-loc '!IR' && ok=1
-        [ $ok = 1 ] || { try_aether gool 90 --gool --exit-loc '!IR' --nat64 GB,NL,FI,US && ok=1; } ;;
-      masque) try_aether masque-exitloc 60 --masque --exit-loc '!IR' && ok=1
-        [ $ok = 1 ] || { try_aether gool 90 --gool --exit-loc '!IR' --nat64 GB,NL,FI,US && ok=1; }
-        [ $ok = 1 ] || { log_add WARN aether "foreign-exit modes failed; falling back to plain MASQUE (exit may be Iran)"; try_aether masque-plain 45 --masque && ok=1; } ;;
+      wg|wireguard) try_aether wg 45 --protocol wg && ok=1
+        [ $ok = 1 ] || { log_add WARN aether "WireGuard failed; falling back to gool foreign exit"; try_aether gool 60 --gool --exit-loc '!IR' --nat64 GB,NL,FI,US && ok=1; } ;;
+      gool) try_aether gool-classic 60 --protocol gool --gool-classic --exit-loc '!IR' && ok=1
+        [ $ok = 1 ] || { try_aether gool 60 --gool --exit-loc '!IR' --nat64 GB,NL,FI,US && ok=1; } ;;
+      mim) try_aether mim 60 --protocol mim --exit-loc '!IR' && ok=1
+        [ $ok = 1 ] || { try_aether gool 60 --gool --exit-loc '!IR' --nat64 GB,NL,FI,US && ok=1; } ;;
+      masque) try_aether gool 60 --gool --exit-loc '!IR' --nat64 GB,NL,FI,US && ok=1
+        [ $ok = 1 ] || { try_aether masque-exitloc 40 --masque --exit-loc '!IR' && ok=1; }
+        [ $ok = 1 ] || { log_add WARN aether "foreign-exit modes failed; falling back to plain MASQUE (exit may be Iran)"; try_aether masque-plain 30 --masque && ok=1; } ;;
       *)
         case "$ae_nat64" in
-          off) try_aether gool 90 --gool --exit-loc '!IR' && ok=1 ;;
-          NL|GB|FI|US) try_aether "gool-$ae_nat64" 90 --gool --exit-loc '!IR' --nat64 "$ae_nat64" && ok=1 ;;
-          *) try_aether gool 90 --gool --exit-loc '!IR' --nat64 GB,NL,FI,US && ok=1 ;;
+          off) try_aether gool 60 --gool --exit-loc '!IR' && ok=1 ;;
+          NL|GB|FI|US) try_aether "gool-$ae_nat64" 60 --gool --exit-loc '!IR' --nat64 "$ae_nat64" && ok=1 ;;
+          *) try_aether gool 60 --gool --exit-loc '!IR' --nat64 GB,NL,FI,US && ok=1 ;;
         esac
-        [ $ok = 1 ] || { try_aether masque-exitloc 60 --masque --exit-loc '!IR' && ok=1; }
-        [ $ok = 1 ] || { log_add WARN aether "foreign-exit modes failed; falling back to plain MASQUE (exit may be Iran, YouTube may stay blocked)"; try_aether masque-plain 45 --masque && ok=1; }
+        [ $ok = 1 ] || { try_aether masque-exitloc 40 --masque --exit-loc '!IR' && ok=1; }
+        [ $ok = 1 ] || { log_add WARN aether "foreign-exit modes failed; falling back to plain MASQUE (exit may be Iran, YouTube may stay blocked)"; try_aether masque-plain 30 --masque && ok=1; }
         ;;
     esac
     exit_loc=$saved_loc
@@ -297,6 +299,7 @@ start_aether(){
     if ! routing_up; then
       routing_down; killswitch_off; rm -f /tmp/narcic/exit_ip /tmp/narcic/exit_loc /tmp/narcic/since
       uci set narcic.main.enabled=0; uci commit narcic
+      conn_status "error:Aether بالا آمد ولی مسیریابی LAN نشد؛ لاگ را ببینید"
       log_add ERROR routing "LAN routing failed; rolled back, LAN restored direct"
       nfterr=$(tr '\n' ' ' </tmp/narcic/nft-error.txt 2>/dev/null | cut -c1-220)
       echo "$(msg "Aether up but LAN routing failed at stage $ROUTE_STAGE: $nfterr" "Aether بالا آمد ولی مسیریابی LAN در مرحله $ROUTE_STAGE نشد: $nfterr")"; return 1
@@ -306,15 +309,17 @@ start_aether(){
     [ -n "$t" ] && awk -v t="$t" 'BEGIN{printf "%d", t*1000}' >/tmp/narcic/ping_ms
     killswitch_off
     uci set narcic.main.enabled=1; uci commit narcic
+    conn_status "ok:Aether متصل شد (خروج ${exloc:-?})"
     log_add INFO aether "connected, exit IP verified loc=${exloc:-unknown}"
     echo "$(msg "Aether connected (exit ${exloc:-?})" "Aether متصل شد (خروج ${exloc:-?})")"
   else
     killswitch_off
+    conn_status "error:Aether وصل نشد؛ لاگ را ببینید"
     log_add ERROR aether "no Aether mode verified (gool/masque); see Log"
     echo "$(msg 'Aether did not connect; see Log' 'Aether وصل نشد؛ لاگ را ببینید')"; return 1
   fi
 }
-stop_all(){ routing_down; killswitch_off; killall aether 2>/dev/null; rm -f /tmp/narcic/exit_ip /tmp/narcic/since /tmp/narcic/ping_ms; uci set narcic.main.enabled=0; uci commit narcic; log_add INFO narcic "stopped"; echo "$(msg 'Disconnected' 'قطع شد')"; }
+stop_all(){ conn_status 'idle:'; routing_down; killswitch_off; killall aether 2>/dev/null; rm -f /tmp/narcic/exit_ip /tmp/narcic/since /tmp/narcic/ping_ms; uci set narcic.main.enabled=0; uci commit narcic; log_add INFO narcic "stopped"; echo "$(msg 'Disconnected' 'قطع شد')"; }
 
 update_check(){
   cur=$(cat $BASE/version 2>/dev/null || echo 0.0.0)
@@ -390,6 +395,13 @@ update_apply(){
 }
 
 case "$1" in
+ start-bg|engine-connect-bg|restart-bg|scan-bg)
+   if [ -n "$2" ] && [ "$2" != aether ]; then echo "$(msg 'This engine comes in a later stage; Stage 1 is Aether only' 'این موتور در مرحله بعد می‌آید؛ مرحله ۱ فقط Aether است')"; exit 1; fi
+   if [ -f /tmp/narcic/connect.pid ] && kill -0 "$(cat /tmp/narcic/connect.pid)" 2>/dev/null; then echo 'در حال اتصال…'; exit 0; fi
+   conn_status 'connecting:در حال اتصال به Aether…'
+   case "$1" in restart-bg) act=restart;; scan-bg) act=scan;; *) act=start;; esac
+   nohup "$0" "$act" >/tmp/narcic/connect.out 2>&1 & echo $! >/tmp/narcic/connect.pid
+   echo 'در حال اتصال…' ;;
  start|engine-connect) if [ -z "$2" ] || [ "$2" = aether ]; then start_aether; else echo "$(msg 'This engine comes in a later stage; Stage 1 is Aether only' 'این موتور در مرحله بعد می‌آید؛ مرحله ۱ فقط Aether است')"; log_add WARN engine "engine $2 requested before its stage"; exit 1; fi ;;
  stop) stop_all ;;
  restart) stop_all >/dev/null; start_aether ;;
@@ -400,8 +412,9 @@ case "$1" in
    temp=$(cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null); [ -n "$temp" ] && temp=$((temp/1000)) || temp=0
    tx=$(awk '/br-lan/{print $2}' /proc/net/dev); rx=$(awk '/br-lan/{print $10}' /proc/net/dev)
    ping=$(cat /tmp/narcic/ping_ms 2>/dev/null || echo 0)
-   printf '{"enabled":%s,"engine":"aether","profile":"aether","wan_ip":"%s","exit_ip":"%s","exit_loc":"%s","uptime_s":%s,"rx_mb":%s,"tx_mb":%s,"temp_c":%s,"version":"%s","language":"%s","engines":{"aether":%s},"profiles":[{"id":"aether","name":"aether","engine":"aether","ping":%s}],"settings":{"kill_switch":%s,"lan_bypass":%s,"aether_default":%s}}\n' \
-     "$en" "$wan" "$ex" "$exloc" "$up" "$((${rx:-0}/1048576))" "$((${tx:-0}/1048576))" "$temp" "$(cat $BASE/version)" "$LANG_SEL" "$en" "${ping:-0}" "$(uci_get kill_switch)" "$(uci_get lan_bypass)" "$(uci_get aether_default)" ;;
+   cs=$(cat /tmp/narcic/connect-status 2>/dev/null); cstate=${cs%%:*}; cmsg=${cs#*:}; [ "$cstate" = "$cs" ] && cmsg=""; cmsg=$(printf '%s' "$cmsg" | tr -d '"\\')
+   printf '{"enabled":%s,"connect_state":"%s","connect_msg":"%s","engine":"aether","profile":"aether","wan_ip":"%s","exit_ip":"%s","exit_loc":"%s","uptime_s":%s,"rx_mb":%s,"tx_mb":%s,"temp_c":%s,"version":"%s","language":"%s","engines":{"aether":%s},"profiles":[{"id":"aether","name":"aether","engine":"aether","ping":%s}],"settings":{"kill_switch":%s,"lan_bypass":%s,"aether_default":%s}}\n' \
+     "$en" "${cstate:-idle}" "$cmsg" "$wan" "$ex" "$exloc" "$up" "$((${rx:-0}/1048576))" "$((${tx:-0}/1048576))" "$temp" "$(cat $BASE/version)" "$LANG_SEL" "$en" "${ping:-0}" "$(uci_get kill_switch)" "$(uci_get lan_bypass)" "$(uci_get aether_default)" ;;
  log-add) shift; lvl=$1; src=$2; shift 2; log_add "$lvl" "$src" "$*" ;;
  log-text|log-json)
    # v1.0.6 log fix: plain text first (no JSON to break), capped at 220
