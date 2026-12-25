@@ -10,7 +10,7 @@ LANG_SEL=$(uci_get language); [ -n "$LANG_SEL" ] || LANG_SEL=en
 msg(){ if [ "$LANG_SEL" = fa ]; then printf '%s' "$2"; else printf '%s' "$1"; fi; }
 redact(){ sed -E 's#(vless|vmess|trojan|ss|hysteria2|hy2)://[^ ]+#\1://[redacted]#g; s/(password|passwd|token|secret|key)=[^ ]+/\1=[redacted]/gi'; }
 log_add(){ # level source message
-  ts=$(TZ='Asia/Tehran' date '+%Y-%m-%d %H:%M:%S' 2>/dev/null || date '+%Y-%m-%d %H:%M:%S')
+  ts=$(TZ='<+0330>-3:30' date '+%Y-%m-%d %H:%M:%S' 2>/dev/null || date '+%Y-%m-%d %H:%M:%S')
   printf '%s [%s] [%s] %s\n' "$ts" "$1" "$2" "$3" | redact >>"$LOGF"
   # cap ~512KB, keep tail (protect SD)
   sz=$(wc -c <"$LOGF" 2>/dev/null || echo 0); if [ "$sz" -gt 524288 ]; then tail -n 2000 "$LOGF" >"$LOGF.t" && mv "$LOGF.t" "$LOGF"; fi
@@ -171,25 +171,49 @@ killswitch_armed(){ nft list table inet narcic_ks >/dev/null 2>&1 && echo 1 || e
 
 conn_status(){ mkdir -p /tmp/narcic; printf '%s' "$1" >/tmp/narcic/connect-status; }
 ensure_time(){
-  # v1.0.18: router clock was UTC/Shanghai (log Dec23 vs system Dec26,
-  # 8h offset; no tzdata). Force Asia/Tehran + NTP; zoneinfo-asia shipped.
-  if [ "$(uci -q get system.@system[0].zonename)" != "Asia/Tehran" ]; then
-    uci set system.@system[0].zonename='Asia/Tehran'; uci set system.@system[0].timezone='<+0330>-3:30'; uci commit system
-    log_add INFO time "timezone set to Asia/Tehran (was wrong; log timestamps now consistent)"
+  # v1.0.19: system logger stayed Shanghai (+8) while panel log was
+  # Tehran, and RTC was stale Dec23 until NTP jumped to Dec26.
+  uci set system.@system[0].zonename='Asia/Tehran'; uci set system.@system[0].timezone='<+0330>-3:30'; uci commit system 2>/dev/null
+  [ -f /usr/share/zoneinfo/Asia/Tehran ] && ln -sf /usr/share/zoneinfo/Asia/Tehran /etc/localtime
+  printf '<+0330>-3:30\n' >/etc/TZ
+  if [ ! -f /tmp/narcic/tz-applied ]; then
+    touch /tmp/narcic/tz-applied
+    /etc/init.d/log restart >/dev/null 2>&1
+    log_add INFO time "timezone Asia/Tehran applied to panel+system (localtime/TZ), router time now $(TZ='<+0330>-3:30' date '+%Y-%m-%d %H:%M:%S %Z')"
+    uci set system.ntp.enabled='1'; uci set system.ntp.enable_server='0'
+    uci -q delete system.ntp.server; uci add_list system.ntp.server='0.openwrt.pool.ntp.org'; uci add_list system.ntp.server='1.openwrt.pool.ntp.org'; uci commit system 2>/dev/null
+    ( /etc/init.d/sysntpd restart >/dev/null 2>&1; sleep 8
+      hdr=$(curl -sI --max-time 8 https://api.github.com 2>/dev/null | sed -n 's/^[Dd]ate: //p' | tr -d '\r')
+      if [ -n "$hdr" ]; then
+        ref=$(date -u -d "$hdr" +%s 2>/dev/null); now=$(date +%s)
+        diff=$((now>ref?now-ref:ref-now))
+        if [ -n "$ref" ] && [ "$diff" -gt 300 ]; then
+          date -u -s "@$ref" >/dev/null 2>&1
+          log_add WARN time "clock was stale, corrected from HTTPS Date; Tehran time now $(TZ='<+0330>-3:30' date '+%Y-%m-%d %H:%M:%S')"
+        else log_add INFO time "NTP/clock verified against HTTPS Date, Tehran time $(TZ='<+0330>-3:30' date '+%Y-%m-%d %H:%M:%S')"; fi
+      else log_add WARN time "NTP kicked, HTTPS clock verify unavailable; Tehran time $(TZ='<+0330>-3:30' date '+%Y-%m-%d %H:%M:%S')"; fi
+    ) >/dev/null 2>&1 &
   fi
-  if [ ! -f /tmp/narcic/ntp-kicked ]; then
-    touch /tmp/narcic/ntp-kicked
-    uci set system.ntp.enabled='1'; uci set system.ntp.enable_server='0'; uci commit system 2>/dev/null
-    ( /etc/init.d/sysntpd restart >/dev/null 2>&1; sleep 2; log_add INFO time "NTP sync kicked (sysntpd), router time now $(TZ='Asia/Tehran' date '+%Y-%m-%d %H:%M:%S %Z' 2>/dev/null)" ) >/dev/null 2>&1 &
-  fi
-  # odhcpd 'No default route present, ra_lifetime=0': WAN has no IPv6
-  # default route while LAN RA was on. IPv6 is blocked in tunnel routing
-  # anyway, so stop advertising RA/DHCPv6 on LAN (warn disappears).
   if [ "$(uci -q get dhcp.lan.ra)" != "disabled" ]; then
     uci set dhcp.lan.ra='disabled'; uci set dhcp.lan.dhcpv6='disabled'; uci commit dhcp
     /etc/init.d/odhcpd restart >/dev/null 2>&1
     log_add INFO time "odhcpd: LAN IPv6 RA/DHCPv6 disabled (no WAN IPv6 default route caused ra_lifetime warn)"
   fi
+}
+launch_bg(){
+  _act=$1; _pidf=$2
+  if [ -f "$_pidf" ]; then
+    _p=$(cat "$_pidf" 2>/dev/null)
+    if [ -n "$_p" ] && kill -0 "$_p" 2>/dev/null && tr '\0' ' ' </proc/$_p/cmdline 2>/dev/null | grep -q narcic-ctl; then
+      log_add WARN backend "$_act already running pid=$_p; click ignored (see live log)"; return 2
+    fi
+    log_add WARN backend "stale $_act pidfile pid=${_p:-none} cleared"
+    rm -f "$_pidf"
+  fi
+  ( trap '' HUP; log_add INFO backend "$_act backend started pid=$$"; "$0" "$_act"; _rc=$?; log_add INFO backend "$_act backend finished exit=$_rc"; rm -f "$_pidf" ) >>/tmp/narcic/connect.out 2>&1 &
+  echo $! >"$_pidf"
+  log_add INFO backend "$_act launched in background pid=$(cat "$_pidf")"
+  return 0
 }
 start_aether(){
   if [ "$1" = scan-bg ]; then scan_status 'scanning:در حال اسکن Endpointها…'; log_add INFO scan "scan button clicked (background)"; else conn_status 'connecting:در حال اتصال به Aether…'; fi
@@ -492,7 +516,7 @@ wg_import_connect(){ # name aether_tick provider ; text in /tmp/narcic-import.tx
   grep -qx '/etc/narcic/profiles/' /etc/sysupgrade.conf 2>/dev/null || echo '/etc/narcic/profiles/' >>/etc/sysupgrade.conf
   log_add INFO wireguard "WireGuard profile saved profile=$safe provider=$provider endpoint_host=$ephost endpoint_port=$epport aether_tick=$tick (keys/contents not logged); connecting in background"
   conn_status "connecting:کانفیگ WireGuard ذخیره شد؛ در حال اتصال در پس‌زمینه…"
-  nohup "$0" wg-connect >/tmp/narcic/wg-connect.out 2>&1 & echo $! >/tmp/narcic/connect.pid
+  launch_bg wg-connect /tmp/narcic/connect.pid || true
   echo "کانفیگ WireGuard ذخیره شد و اتصال در پس‌زمینه شروع شد؛ وضعیت و لاگ زنده را ببینید"
 }
 wg_connect(){
@@ -640,10 +664,9 @@ case "$1" in
  start-bg|engine-connect-bg|restart-bg|scan-bg)
    ensure_time
    if [ -n "$2" ] && [ "$2" != aether ]; then echo "$(msg 'This engine comes in a later stage; Stage 1 is Aether only' 'این موتور در مرحله بعد می‌آید؛ مرحله ۱ فقط Aether است')"; exit 1; fi
-   if [ -f /tmp/narcic/connect.pid ] && kill -0 "$(cat /tmp/narcic/connect.pid)" 2>/dev/null; then echo 'در حال اتصال…'; exit 0; fi
-   if [ "$1" = scan-bg ]; then scan_status 'scanning:در حال اسکن Endpointها…'; log_add INFO scan "scan button clicked (background)"; else conn_status 'connecting:در حال اتصال به Aether…'; fi
-   case "$1" in restart-bg) act=restart;; scan-bg) act=scan;; *) act=start;; esac
-   nohup "$0" "$act" >/tmp/narcic/connect.out 2>&1 & echo $! >/tmp/narcic/connect.pid
+   case "$1" in restart-bg) act=restart; pidf=/tmp/narcic/connect.pid;; scan-bg) act=scan; pidf=/tmp/narcic/scan.pid;; *) act=start; pidf=/tmp/narcic/connect.pid;; esac
+   if [ "$1" = scan-bg ]; then scan_status 'scanning:در حال اسکن Endpointها…'; log_add INFO scan "scan button clicked (background)"; else conn_status 'connecting:در حال اتصال به Aether…'; log_add INFO backend "connect button clicked proto=$(uci_get aether_protocol) (background)"; fi
+   launch_bg "$act" "$pidf" || true
    if [ "$1" = scan-bg ]; then echo 'در حال اسکن…'; else echo 'در حال اتصال…'; fi ;;
  start|engine-connect) if [ -z "$2" ] || [ "$2" = aether ]; then start_aether; else echo "$(msg 'This engine comes in a later stage; Stage 1 is Aether only' 'این موتور در مرحله بعد می‌آید؛ مرحله ۱ فقط Aether است')"; log_add WARN engine "engine $2 requested before its stage"; exit 1; fi ;;
  stop) stop_all ;;
@@ -651,7 +674,7 @@ case "$1" in
  scan) scan_aether ;;
  scan-status) st=$(cat /tmp/narcic/scan-status 2>/dev/null); [ -n "$st" ] || st='idle:'; printf '%s\n' "$st"; cat "$BASE/scan-endpoints.txt" 2>/dev/null; exit 0 ;;
  identity-status) identity_lines ;;
- register-keys) echo registering >/tmp/narcic/identity-status; nohup "$0" register-keys-run >/tmp/narcic/register.out 2>&1 & echo 'در حال گرفتن کلیدها در پس‌زمینه…' ;;
+ register-keys) echo registering >/tmp/narcic/identity-status; launch_bg register-keys-run /tmp/narcic/register.pid || true echo 'در حال گرفتن کلیدها در پس‌زمینه…' ;;
  register-keys-run) register_keys ;;
  killswitch-toggle)
    if [ "$(uci_get kill_switch)" = 1 ]; then uci set narcic.main.kill_switch=0; uci commit narcic; killswitch_off; log_add INFO killswitch "kill switch toggle OFF by user; released"; echo "Kill Switch خاموش شد؛ اینترنت مستقیم آزاد است";
