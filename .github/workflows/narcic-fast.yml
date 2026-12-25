@@ -200,7 +200,7 @@ jobs:
           tag_name: v1.0.11
           name: Narcic Kwrt v1.0.11 - Log to GitHub without download (ready to test)
           body: |
-            Log-to-GitHub fixed: no auto file download from the http LAN page (Chrome blocked it as insecure download). Button only opens the short GitHub Issue URL (sanitized, last 80 lines); separate Copy log button copies the sanitized full log. Download-log button removed. Preserved v1.0.10: Aether page like NarcicGateway, foreign exit, DNS/YouTube acceptance, eye password, dongle save/apply, Settings-only update with green bars, modem bypass. Test: update from Settings, green v1.0.11 badge, press Send log to GitHub (Issue page opens, no download blocked), Copy log, Aether connect, YouTube + modem page.
+            Log-to-GitHub direct from menu, no download at all (Chrome blocked blob download from http page). With a GitHub token entered once on the router (stored only on router, never embedded/logged) the sanitized log is sent directly via GitHub API as an Issue; without token a short prefilled Issue page opens for one Submit click. Separate Copy log button copies sanitized full log. Preserved v1.0.10: Aether page like NarcicGateway, foreign exit, DNS/YouTube acceptance, eye password, dongle save/apply, Settings-only update with green bars, modem bypass. Test: update from Settings, green v1.0.11 badge, press Send log to GitHub (Issue page opens, no download blocked), Copy log, Aether connect, YouTube + modem page.
             Assembled with Kwrt ImageBuilder (prebuilt Kwrt) + Narcic overlay only; ready to test, not hardware-confirmed.
             Aether core rev: ${{ env.AETHER_REV }}
           files: out/*
