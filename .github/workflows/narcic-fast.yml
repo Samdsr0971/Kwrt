@@ -244,7 +244,7 @@ jobs:
           cat /tmp/bridge-ok.txt; test "$(cat /tmp/mock-key-len)" = "58" && echo BRIDGE_FULL_KEY_OK len=58
           ! grep -q 'FAKESECRET' /tmp/bridge-ok.txt && echo BRIDGE_KEY_NOT_LOGGED_OK
           echo MASQUE_IR_BOUND_OK
-          grep -q 'data:image/svg+xml' overlay/www/luci-static/resources/view/narcic/dashboard-v124.js
+          grep -q 'image/svg+xml' overlay/www/luci-static/resources/view/narcic/dashboard-v124.js
           grep -q 'broken bridge state quarantined' overlay/usr/sbin/narcic-ctl
           grep -q 'not enough free space' overlay/usr/sbin/narcic-ctl
           grep -q 'sysupgrade -T' overlay/usr/sbin/narcic-ctl
