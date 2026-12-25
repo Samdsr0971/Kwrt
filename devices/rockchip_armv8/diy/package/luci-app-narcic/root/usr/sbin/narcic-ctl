@@ -283,7 +283,7 @@ update_apply(){
     log_add INFO update "installing $tag (config+identity kept)"
     stop_all >/dev/null 2>&1
     sed -i '\#^/etc/narcic/$#d; \#^/etc/config/narcic$#d; \#^/etc/narcic/aether-keys/$#d' /etc/sysupgrade.conf 2>/dev/null
-    printf '/etc/config/narcic\n/etc/narcic/aether-keys/\n' >>/etc/sysupgrade.conf
+    printf '/etc/config/narcic\n/etc/narcic/aether-keys/\n/etc/config/wireless\n' >>/etc/sysupgrade.conf
     sync
     sysupgrade /tmp/narcic/fw.img.gz >>"$LOGF" 2>&1
     # sysupgrade reboots on success; reaching here means it failed.
@@ -343,17 +343,71 @@ case "$1" in
    url=$(printf '%s' "$resp" | sed -n 's/.*"html_url": *"\([^"]*\)".*/\1/p' | head -1)
    if [ -n "$url" ]; then log_add INFO log "sanitized log sent to GitHub issue"; echo "$url";
    else log_add ERROR log "GitHub log send failed: $(printf '%s' "$resp" | head -c 200 | sanitize_log)"; echo "ERROR"; fi ;;
- wifi-json)
-   ssid=$(uci -q get wireless.@wifi-iface[0].ssid); ch=$(uci -q get wireless.@wifi-device[0].channel)
-   dongle=0; ls /sys/class/ieee80211/*/device/driver >/dev/null 2>&1 && dongle=1
-   printf '{"ssid":"%s","channel":"%s","dongle":%s,"on":1}\n' "$(json_esc "$ssid")" "$ch" "$dongle" ;;
- wifi-set)
-   ssid=$(sed -n 1p /tmp/narcic-wifi.txt); pass=$(sed -n 2p /tmp/narcic-wifi.txt); ch=$(sed -n 3p /tmp/narcic-wifi.txt); on=$(sed -n 4p /tmp/narcic-wifi.txt)
-   [ -n "$ssid" ] && uci set wireless.@wifi-iface[0].ssid="$ssid"
-   [ -n "$pass" ] && { uci set wireless.@wifi-iface[0].encryption=psk2; uci set wireless.@wifi-iface[0].key="$pass"; }
-   [ -n "$ch" ] && uci set wireless.@wifi-device[0].channel="$ch"
-   uci set wireless.@wifi-device[0].disabled=$([ "$on" = 1 ] && echo 0 || echo 1)
-   uci commit wireless; wifi reload >/dev/null 2>&1; log_add INFO wifi "dongle Wi-Fi settings saved"; echo ok ;;
+ wifi-json|wifi-set)
+   # Find the dongle AP interface (mode=ap), not blindly @wifi-iface[0].
+   [ -s /etc/config/wireless ] || wifi config >/dev/null 2>&1
+   iface=""; dev=""
+   for sec in $(uci -q show wireless | sed -n "s/^wireless\.\([^.=]*\)=wifi-iface$/\1/p"); do
+     if [ "$(uci -q get wireless.$sec.mode)" = ap ]; then iface=$sec; break; fi
+     [ -z "$iface" ] && iface=$sec
+   done
+   [ -n "$iface" ] && dev=$(uci -q get "wireless.$iface.device")
+   [ -n "$dev" ] || dev=$(uci -q show wireless | sed -n "s/^wireless\.\([^.=]*\)=wifi-device$/\1/p" | head -1)
+   if [ "$1" = wifi-json ]; then
+     ssid=$(uci -q get "wireless.$iface.ssid"); key=$(uci -q get "wireless.$iface.key")
+     ch=$(uci -q get "wireless.$dev.channel"); [ -n "$ch" ] || ch=auto
+     dis=$(uci -q get "wireless.$dev.disabled"); en=1; [ "$dis" = 1 ] && en=0
+     dongle=0; ls /sys/class/ieee80211/*/device/driver >/dev/null 2>&1 && dongle=1
+     present=0; [ -n "$iface" ] && present=1
+     printf '{"ssid":"%s","key":"%s","channel":"%s","dongle":%s,"present":%s,"enabled":%s,"on":%s}\n' \
+       "$(json_esc "$ssid")" "$(json_esc "$key")" "$ch" "$dongle" "$present" "$en" "$en"
+     exit 0
+   fi
+   ssid=$(sed -n 1p /tmp/narcic-wifi.txt); pass=$(sed -n 2p /tmp/narcic-wifi.txt)
+   ch=$(sed -n 3p /tmp/narcic-wifi.txt); on=$(sed -n 4p /tmp/narcic-wifi.txt)
+   rm -f /tmp/narcic-wifi.txt
+   if [ -z "$iface" ] || [ -z "$dev" ]; then
+     log_add ERROR wifi "dongle AP interface/device not found in wireless config"
+     echo "$(msg 'Dongle Wi-Fi interface not found; see Log' 'رابط وای‌فای دانگل پیدا نشد؛ لاگ را ببینید')"; exit 1
+   fi
+   if [ -z "$ssid" ] || [ "${#ssid}" -gt 32 ]; then echo "$(msg 'SSID must be 1-32 characters' 'نام وای‌فای باید ۱ تا ۳۲ حرف باشد')"; exit 1; fi
+   if [ -n "$pass" ] && { [ "${#pass}" -lt 8 ] || [ "${#pass}" -gt 63 ]; }; then
+     echo "$(msg 'Wi-Fi password must be 8-63 characters (or empty for open)' 'رمز وای‌فای باید ۸ تا ۶۳ حرف باشد (یا خالی برای بدون رمز)')"; exit 1
+   fi
+   uci set "wireless.$iface.mode=ap"
+   uci set "wireless.$iface.network=lan"
+   uci set "wireless.$iface.device=$dev"
+   uci set "wireless.$iface.ssid=$ssid"
+   uci -q delete "wireless.$iface.disabled"
+   if [ -n "$pass" ]; then
+     uci set "wireless.$iface.encryption=psk2"; uci set "wireless.$iface.key=$pass"
+   else
+     uci set "wireless.$iface.encryption=none"; uci -q delete "wireless.$iface.key"
+   fi
+   case "$ch" in
+     auto|"") : ;;  # keep current channel; 'auto' is not a valid uci value here
+     [1-9]|1[0-3]) uci set "wireless.$dev.channel=$ch" ;;
+     *) echo "$(msg 'Invalid Wi-Fi channel' 'کانال وای‌فای درست نیست')"; exit 1 ;;
+   esac
+   [ -n "$(uci -q get wireless.$dev.country)" ] || uci set "wireless.$dev.country=IR"
+   uci set "wireless.$dev.disabled=$([ "$on" = 1 ] && echo 0 || echo 1)"
+   if ! uci commit wireless; then
+     log_add ERROR wifi "uci commit wireless failed"
+     echo "$(msg 'Saving Wi-Fi failed; see Log' 'ذخیره وای‌فای نشد؛ لاگ را ببینید')"; exit 1
+   fi
+   # Persist across sysupgrade/online update.
+   grep -qx '/etc/config/wireless' /etc/sysupgrade.conf 2>/dev/null || echo '/etc/config/wireless' >>/etc/sysupgrade.conf
+   # Verify read-back before claiming success (password value never logged).
+   rb_ssid=$(uci -q get "wireless.$iface.ssid"); rb_enc=$(uci -q get "wireless.$iface.encryption")
+   rb_key=$(uci -q get "wireless.$iface.key")
+   if [ "$rb_ssid" != "$ssid" ] || { [ -n "$pass" ] && [ "$rb_key" != "$pass" ]; }; then
+     log_add ERROR wifi "Wi-Fi read-back mismatch ssid=$rb_ssid enc=$rb_enc"
+     echo "$(msg 'Wi-Fi save did not persist; see Log' 'ذخیره وای‌فای ماندگار نشد؛ لاگ را ببینید')"; exit 1
+   fi
+   log_add INFO wifi "dongle Wi-Fi saved ssid=$ssid enc=$rb_enc channel=$(uci -q get wireless.$dev.channel) on=$on (password not logged)"
+   # Reload after replying, so the client gets feedback before Wi-Fi drops.
+   ( sleep 2; wifi reload >>"$LOGF" 2>&1 || wifi up >>"$LOGF" 2>&1 ) >/dev/null 2>&1 &
+   echo ok ;;
  set-main) case "$2" in kill_switch|lan_bypass|aether_default|run_all|auto_best|language) uci set "narcic.main.$2=$3"; uci commit narcic; echo ok;; *) echo "$(msg 'Unknown setting' 'تنظیم ناشناخته')"; exit 1;; esac ;;
  set-language) uci set "narcic.main.language=$2"; uci commit narcic; echo ok ;;
  select|delete|set-aether|import-connect|ping-all|sub-update|save-provider|provider-connect|nord-fetch-all|firefox-login-start|firefox-login-verify|firefox-login-resend|windscribe-captcha|windscribe-fetch)
