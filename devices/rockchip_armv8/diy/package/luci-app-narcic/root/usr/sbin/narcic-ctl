@@ -165,6 +165,8 @@ start_aether(){
   scan=$(uci_get aether_scan); [ -n "$scan" ] || scan=balanced
   noize=$(uci_get aether_noize); [ -n "$noize" ] || noize=balanced
   sni=$(uci_get aether_sni); [ -n "$sni" ] || sni=chatgpt.com
+  exit_loc=$(uci_get aether_exit_loc); [ -n "$exit_loc" ] || exit_loc=auto
+  log_add INFO aether "chosen exit location=$exit_loc (auto=non-IR; GB/NL/FI/US via NAT64, others exit-loc attempt)" 
   # Identity: core registers/enrolls on first run into config in keys dir (AetherCommands --register strategy)
   cd "$BASE/aether-keys" || return 1
   if ! ls "$BASE/aether-keys"/*.json >/dev/null 2>&1; then
@@ -197,6 +199,9 @@ start_aether(){
     if [ -z "$ex" ] || [ "$ex" = "$wan" ]; then
       log_add WARN aether "mode=$lbl tunnel not verified (exit=$ex wan=$wan)"; return 1
     fi
+    if [ "$exit_loc" != auto ] && [ "$lbl" != masque-plain ] && [ "$exloc" != "$exit_loc" ]; then
+      log_add WARN aether "mode=$lbl exit $exloc is not chosen $exit_loc; trying next"; return 1
+    fi
     if [ "$exloc" = IR ] && [ "$lbl" != masque-plain ]; then
       log_add WARN aether "mode=$lbl exit is Iran (loc=IR); trying next mode for foreign exit"; return 1
     fi
@@ -204,16 +209,34 @@ start_aether(){
     return 0
   }
   ok=0
-  case "$proto" in
-    wireguard|wg) try_aether wg 60 --wg && ok=1 ;;
-    gool) try_aether gool 90 --gool --exit-loc '!IR' --nat64 GB,NL,FI,US && ok=1 ;;
-    mim) try_aether mim 90 --mim --exit-loc '!IR' && ok=1 ;;
-    *)
-      try_aether gool 90 --gool --exit-loc '!IR' --nat64 GB,NL,FI,US && ok=1
-      [ $ok = 1 ] || { try_aether masque-exitloc 60 --masque --exit-loc '!IR' && ok=1; }
-      [ $ok = 1 ] || { log_add WARN aether "foreign-exit modes failed; falling back to plain MASQUE (exit may be Iran, YouTube may stay blocked)"; try_aether masque-plain 45 --masque && ok=1; }
+  # NAT64 regions in Aether core are only GB/NL/FI/US. Other countries
+  # are an --exit-loc attempt: core refuses other exits and retries,
+  # so they may take long or be unavailable; then fall back to auto
+  # non-IR with a clear log line, never a fake location.
+  case "$exit_loc" in
+    GB|NL|FI|US)
+      try_aether "gool-$exit_loc" 90 --gool --exit-loc "$exit_loc" --nat64 "$exit_loc" && ok=1 ;;
+    auto) ;;
+    [A-Z][A-Z])
+      try_aether "gool-$exit_loc" 90 --gool --exit-loc "$exit_loc" --nat64 GB,NL,FI,US && ok=1
+      [ $ok = 1 ] || { try_aether "masque-$exit_loc" 60 --masque --exit-loc "$exit_loc" && ok=1; }
+      [ $ok = 1 ] || log_add WARN aether "chosen exit $exit_loc unavailable; falling back to auto non-IR (کشور انتخابی در دسترس نبود؛ خروج خودکار غیرایران)"
       ;;
+    *) log_add WARN aether "invalid exit location $exit_loc; using auto"; exit_loc=auto ;;
   esac
+  if [ $ok != 1 ]; then
+    saved_loc=$exit_loc; exit_loc=auto
+    case "$proto" in
+      wireguard|wg) try_aether wg 60 --wg && ok=1 ;;
+      mim) try_aether mim 90 --mim --exit-loc '!IR' && ok=1 ;;
+      *)
+        try_aether gool 90 --gool --exit-loc '!IR' --nat64 GB,NL,FI,US && ok=1
+        [ $ok = 1 ] || { try_aether masque-exitloc 60 --masque --exit-loc '!IR' && ok=1; }
+        [ $ok = 1 ] || { log_add WARN aether "foreign-exit modes failed; falling back to plain MASQUE (exit may be Iran, YouTube may stay blocked)"; try_aether masque-plain 45 --masque && ok=1; }
+        ;;
+    esac
+    exit_loc=$saved_loc
+  fi
   if [ $ok = 1 ]; then
     ex=$(cat /tmp/narcic/exit_ip); exloc=$(cat /tmp/narcic/exit_loc 2>/dev/null)
     if ! routing_up; then
@@ -331,7 +354,7 @@ case "$1" in
    { echo "=== Narcic $(cat $BASE/version 2>/dev/null) log ==="; tail -n 120 "$LOGF" 2>/dev/null;
      echo "=== system ==="; logread 2>/dev/null | tail -n 70 | sed 's/^/[system] /';
      echo "=== kernel ==="; dmesg 2>/dev/null | tail -n 30 | sed 's/^/[kernel] /'; } \
-     | strip_ansi | tr -d '\000-\010\013\014\016-\037' > /tmp/narcic/logall.txt
+     | strip_ansi | grep -v 'rtl8xxxu_send_beacon_frame' | tr -d '\000-\010\013\014\016-\037' > /tmp/narcic/logall.txt
    lvl=${2:-all}
    if [ "$lvl" != all ]; then grep -i "\[$lvl\]\|===" /tmp/narcic/logall.txt > /tmp/narcic/logf.txt 2>/dev/null && mv /tmp/narcic/logf.txt /tmp/narcic/logall.txt; fi
    if [ "$1" = log-json ]; then
@@ -427,7 +450,7 @@ case "$1" in
    # Reload after replying, so the client gets feedback before Wi-Fi drops.
    ( sleep 2; wifi reload >>"$LOGF" 2>&1 || wifi up >>"$LOGF" 2>&1 ) >/dev/null 2>&1 &
    echo ok ;;
- set-main) case "$2" in kill_switch|lan_bypass|aether_default|run_all|auto_best|language) uci set "narcic.main.$2=$3"; uci commit narcic; echo ok;; *) echo "$(msg 'Unknown setting' 'تنظیم ناشناخته')"; exit 1;; esac ;;
+ set-main) case "$2" in aether_exit_loc) case "$3" in auto|[A-Z][A-Z]) uci set "narcic.main.$2=$3"; uci commit narcic; echo ok;; *) echo "$(msg 'Invalid exit location' 'کشور خروج درست نیست')"; exit 1;; esac;; kill_switch|lan_bypass|aether_default|run_all|auto_best|language) uci set "narcic.main.$2=$3"; uci commit narcic; echo ok;; *) echo "$(msg 'Unknown setting' 'تنظیم ناشناخته')"; exit 1;; esac ;;
  set-language) uci set "narcic.main.language=$2"; uci commit narcic; echo ok ;;
  select|delete|set-aether|import-connect|ping-all|sub-update|save-provider|provider-connect|nord-fetch-all|firefox-login-start|firefox-login-verify|firefox-login-resend|windscribe-captcha|windscribe-fetch)
    log_add WARN stage "$1 requested; comes in a later stage (Stage 1 = Aether only)"
