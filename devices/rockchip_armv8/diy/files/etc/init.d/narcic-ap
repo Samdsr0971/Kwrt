@@ -93,7 +93,14 @@ setup_ap() {
 start() {
 	# Re-run if marker exists but wireless config vanished / dongle added later.
 	if [ -f /etc/narcic-ap.done ] && [ -s /etc/config/wireless ]; then
-		nlog INFO "AP از قبل تنظیم شده است؛ شروع دوباره لازم نیست"
+		# After sysupgrade the marker+config survive but radio may be
+		# disabled/down: always re-enable and bring Wi-Fi up (this was
+		# the dongle-dead-after-update fault). SSID/pass/channel kept.
+		for sec in $(uci -q show wireless | sed -n "s/^wireless\.\([^.=]*\)=wifi-device$/\1/p"); do uci set "wireless.$sec.disabled=0"; done
+		for sec in $(uci -q show wireless | sed -n "s/^wireless\.\([^.=]*\)=wifi-iface$/\1/p"); do uci -q delete "wireless.$sec.disabled"; done
+		uci commit wireless
+		nlog INFO "AP از قبل تنظیم شده؛ رادیو فعال و Wi-Fi بالا آورده می‌شود (SSID/رمز/کانال حفظ شد)"
+		( wifi reload >/dev/null 2>&1 || wifi up >/dev/null 2>&1 ) >/dev/null 2>&1 &
 		return 0
 	fi
 	nlog INFO "تنظیم AP دانگل شروع شد"
