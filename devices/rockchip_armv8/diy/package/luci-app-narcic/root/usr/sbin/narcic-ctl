@@ -122,30 +122,69 @@ start_aether(){
 stop_all(){ routing_down; killswitch_off; killall aether 2>/dev/null; rm -f /tmp/narcic/exit_ip /tmp/narcic/since /tmp/narcic/ping_ms; uci set narcic.main.enabled=0; uci commit narcic; log_add INFO narcic "stopped"; echo "$(msg 'Disconnected' 'قطع شد')"; }
 
 update_check(){
-  cur=$(cat $BASE/version 2>/dev/null || echo 1.0.0)
-  api=$(curl -s --max-time 20 https://api.github.com/repos/Samdsr0971/Kwrt/releases/latest) || api=""
-  if [ -z "$api" ] && connected; then api=$(curl -s --max-time 20 --socks5-hostname 127.0.0.1:1819 https://api.github.com/repos/Samdsr0971/Kwrt/releases/latest); fi
+  cur=$(cat $BASE/version 2>/dev/null || echo 0.0.0)
+  api=$(curl -fsSL --connect-timeout 10 --max-time 25 https://api.github.com/repos/Samdsr0971/Kwrt/releases/latest) || api=""
+  if [ -z "$api" ] && connected; then api=$(curl -fsSL --connect-timeout 10 --max-time 25 --socks5-hostname 127.0.0.1:1819 https://api.github.com/repos/Samdsr0971/Kwrt/releases/latest); fi
   tag=$(printf '%s' "$api" | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -1)
   url=$(printf '%s' "$api" | grep -o 'https://[^"]*sysupgrade[^"]*\.img\.gz' | head -1)
   size=$(printf '%s' "$api" | sed -n 's/.*"size": *\([0-9]*\).*/\1/p' | head -1)
-  printf '%s\n%s\n%s\n' "$tag" "$url" "$size" >/tmp/narcic/update.info
-  if [ -z "$tag" ]; then log_add ERROR update "GitHub release check failed"; echo "$(msg 'Update check failed; see Log' 'بررسی آپدیت نشد؛ لاگ را ببینید')"; return 1; fi
-  if [ "v$cur" = "$tag" ] || [ "$cur" = "$tag" ]; then echo "$(msg "Current version $cur is latest" "نسخه فعلی $cur آخرین است")";
-  else echo "$(msg "Update available: $tag" "آپدیت موجود است: $tag")"; fi
+  digest=$(printf '%s' "$api" | sed -n 's/.*"digest": *"sha256:\([0-9a-f]*\)".*/\1/p' | head -1)
+  printf '%s\n%s\n%s\n%s\n' "$tag" "$url" "$size" "$digest" >/tmp/narcic/update.info
+  if [ -z "$tag" ] || [ -z "$url" ]; then log_add ERROR update "GitHub release check failed"; echo "$(msg 'Update check failed; see Log' 'بررسی آپدیت نشد؛ لاگ را ببینید')"; return 1; fi
+  if [ "v$cur" = "$tag" ] || [ "$cur" = "$tag" ]; then echo "$(msg "Current version $cur is latest" "نسخه فعلی $cur آخرین نسخه است")";
+  else echo "$(msg "Update available: $tag (current $cur)" "آپدیت موجود است: $tag (فعلی $cur)")"; fi
 }
+upd_status(){ printf '%s %s\n' "$1" "$(date +%s)" >/tmp/narcic/update.status; }
 update_apply(){
-  [ -f /tmp/narcic/update.info ] || update_check >/dev/null
+  if [ -f /tmp/narcic/update.lock ]; then
+    started=$(cat /tmp/narcic/update.lock 2>/dev/null || echo 0); now=$(date +%s)
+    if [ $((now-started)) -lt 900 ]; then echo "$(msg 'Update already in progress' 'آپدیت در حال انجام است')"; return 0; fi
+    rm -f /tmp/narcic/update.lock
+  fi
+  update_check >/dev/null || { upd_status "error:check-failed"; echo "$(msg 'Update check failed; see Log' 'بررسی آپدیت نشد؛ لاگ را ببینید')"; return 1; }
   tag=$(sed -n 1p /tmp/narcic/update.info); url=$(sed -n 2p /tmp/narcic/update.info)
-  [ -n "$url" ] || { echo "$(msg 'No update file found' 'فایل آپدیت پیدا نشد')"; return 1; }
-  ( echo "downloading $tag" >/tmp/narcic/update.status
-    curl -L -C - --retry 3 -o /tmp/narcic/fw.img.gz "$url" >>"$LOGF" 2>&1 || curl -L -C - --socks5-hostname 127.0.0.1:1819 -o /tmp/narcic/fw.img.gz "$url" >>"$LOGF" 2>&1
-    if sysupgrade -T /tmp/narcic/fw.img.gz >>"$LOGF" 2>&1; then
-      echo "installing" >/tmp/narcic/update.status; log_add INFO update "installing $tag (settings kept)"
-      printf '/etc/narcic/\n/etc/config/narcic\n' >>/etc/sysupgrade.conf
-      sysupgrade -k /tmp/narcic/fw.img.gz
-    else echo "error: image check failed" >/tmp/narcic/update.status; log_add ERROR update "sysupgrade -T failed for $tag"; fi
+  size=$(sed -n 3p /tmp/narcic/update.info); digest=$(sed -n 4p /tmp/narcic/update.info)
+  cur=$(cat $BASE/version 2>/dev/null || echo 0.0.0)
+  if [ "v$cur" = "$tag" ]; then upd_status "idle:latest-$tag"; echo "$(msg "Current version $cur is latest" "نسخه فعلی $cur آخرین نسخه است")"; return 0; fi
+  date +%s >/tmp/narcic/update.lock
+  ( trap 'rm -f /tmp/narcic/update.lock' EXIT
+    upd_status "downloading:$tag:0"
+    rm -f /tmp/narcic/fw.img.gz
+    # Download with hard timeouts; progress written by size watcher below.
+    ( while [ -f /tmp/narcic/update.lock ]; do
+        got=$(wc -c </tmp/narcic/fw.img.gz 2>/dev/null || echo 0)
+        if [ -n "$size" ] && [ "$size" -gt 0 ] 2>/dev/null; then pct=$((got*100/size)); else pct=0; fi
+        case "$(cat /tmp/narcic/update.status 2>/dev/null)" in downloading:*) upd_status "downloading:$tag:$pct";; *) break;; esac
+        sleep 2
+      done ) &
+    if ! curl -fL --connect-timeout 15 --max-time 600 --retry 2 -o /tmp/narcic/fw.img.gz "$url" >>"$LOGF" 2>&1; then
+      curl -fL --connect-timeout 15 --max-time 600 --socks5-hostname 127.0.0.1:1819 -o /tmp/narcic/fw.img.gz "$url" >>"$LOGF" 2>&1 || { upd_status "error:download-failed"; log_add ERROR update "download failed for $tag"; exit 1; }
+    fi
+    got=$(wc -c </tmp/narcic/fw.img.gz 2>/dev/null || echo 0)
+    if [ -n "$size" ] && [ "$got" != "$size" ]; then upd_status "error:size-mismatch"; log_add ERROR update "size mismatch got=$got want=$size"; exit 1; fi
+    if [ -n "$digest" ]; then
+      actual=$(sha256sum /tmp/narcic/fw.img.gz | awk '{print $1}')
+      if [ "$actual" != "$digest" ]; then upd_status "error:sha256-mismatch"; log_add ERROR update "sha256 mismatch for $tag"; exit 1; fi
+    fi
+    upd_status "checking:$tag"
+    if ! sysupgrade -T /tmp/narcic/fw.img.gz >>"$LOGF" 2>&1; then
+      upd_status "error:image-check-failed"; log_add ERROR update "sysupgrade -T failed for $tag"; exit 1
+    fi
+    # Fast install stage: stop engines/routing first so sysupgrade does
+    # not wait on them, keep ONLY config + Aether identity (preserving all
+    # of /etc/narcic restored the old version file over the new image),
+    # and do NOT use -k (package-restore made first boot crawl).
+    upd_status "installing:$tag"
+    log_add INFO update "installing $tag (config+identity kept)"
+    stop_all >/dev/null 2>&1
+    sed -i '\#^/etc/narcic/$#d; \#^/etc/config/narcic$#d; \#^/etc/narcic/aether-keys/$#d' /etc/sysupgrade.conf 2>/dev/null
+    printf '/etc/config/narcic\n/etc/narcic/aether-keys/\n' >>/etc/sysupgrade.conf
+    sync
+    sysupgrade /tmp/narcic/fw.img.gz >>"$LOGF" 2>&1
+    # sysupgrade reboots on success; reaching here means it failed.
+    upd_status "error:sysupgrade-failed"; log_add ERROR update "sysupgrade returned without reboot for $tag"
   ) >/dev/null 2>&1 &
-  echo "$(msg 'Update downloading in background' 'آپدیت در پس‌زمینه دانلود می‌شود')"
+  echo "$(msg "Update $tag downloading in background" "آپدیت $tag در پس‌زمینه دانلود می‌شود")"
 }
 
 case "$1" in
@@ -188,6 +227,6 @@ case "$1" in
    echo "$(msg 'This comes in a later stage; Stage 1 is Aether only' 'این در مرحله بعد می‌آید؛ مرحله ۱ فقط Aether است')"; exit 1 ;;
  update-check) update_check ;;
  update-apply) update_apply ;;
- update-status) cat /tmp/narcic/update.status 2>/dev/null || echo idle ;;
+ update-status) st=$(cat /tmp/narcic/update.status 2>/dev/null || echo "idle 0"); set -- $st; echo "$1 elapsed=$(( $(date +%s) - ${2:-0} ))s version=$(cat $BASE/version 2>/dev/null)" ;;
  *) echo "usage: narcic-ctl start|stop|restart|scan|status-json|log-json|log-clear|wifi-json|wifi-set|update-check|update-apply|update-status"; exit 1 ;;
 esac
