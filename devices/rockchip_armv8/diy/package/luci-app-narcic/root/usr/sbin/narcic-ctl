@@ -53,7 +53,7 @@ routing_up(){
   fi
   log_add INFO routing "sing-box listening on 12345/tcp + 5353/udp"
   ROUTE_STAGE=nft-check
-  # v1.0.6: explicit tcp/udp matches (meta l4proto + redirect was rejected
+  # v1.0.6/v1.0.7: explicit tcp/udp matches (meta l4proto + redirect was rejected
   # at nft-apply on Reza's R2S), priority -110 so this NAT decision runs
   # before fw4 dstnat (-100); private/modem destinations bypass the
   # tunnel and are masqueraded in postrouting so the modem page (e.g.
@@ -65,14 +65,14 @@ table inet narcic {
  chain prerouting {
   type nat hook prerouting priority -110; policy accept;
   iifname != "br-lan" return
-  udp dport 53 redirect to :5353
+  udp dport 53 counter redirect to :5353
   ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 127.0.0.0/8 } return
-  tcp dport 1-65535 redirect to :12345
+  tcp dport 1-65535 counter redirect to :12345
  }
  chain forward {
   type filter hook forward priority -10; policy accept;
-  iifname "br-lan" udp dport 443 drop
-  meta nfproto ipv6 iifname "br-lan" oifname != "br-lan" drop
+  iifname "br-lan" udp dport 443 counter reject with icmp type port-unreachable
+  meta nfproto ipv6 iifname "br-lan" oifname != "br-lan" counter reject with icmpv6 type admin-prohibited
  }
  chain postrouting {
   type nat hook postrouting priority 110; policy accept;
@@ -99,15 +99,27 @@ NFT
   fi
   log_add INFO routing "nft rules applied: $(nft list table inet narcic 2>/dev/null | wc -l) lines"
   ROUTE_STAGE=verify-dns
-  # Prove the DNS path through the tunnel before claiming connected:
-  # query via sing-box DNS redirect target through Aether SOCKS.
+  # v1.0.7: LAN DNS is hijacked by sing-box and resolved with DoH over
+  # Aether TCP. Before, dns-in was routed as raw UDP/53 through the
+  # SOCKS outbound, so name resolution could fail while Aether itself
+  # showed connected and YouTube never opened on LAN clients.
+  # Probe the sing-box DNS port with a real A query for youtube.com.
+  dns_len=$(printf '\022\064\001\000\000\001\000\000\000\000\000\000\007youtube\003com\000\000\001\000\001' | nc -u -w 4 127.0.0.1 5353 2>/dev/null | wc -c)
+  if [ "${dns_len:-0}" -gt 12 ] 2>/dev/null; then
+    log_add INFO routing "DNS hijack probe OK (youtube.com answer $dns_len bytes via DoH/Aether)"
+  else
+    log_add WARN routing "DNS hijack probe gave no answer (len=${dns_len:-0}); check sing-box lines above"
+  fi
   if ! curl -s --max-time 8 --socks5-hostname 127.0.0.1:1819 -o /dev/null https://www.youtube.com/generate_204; then
     log_add ERROR routing "YouTube check through Aether SOCKS failed"
     return 1
   fi
-  log_add INFO routing "transparent LAN routing via Aether enabled (TCP redirect, DNS via tunnel, QUIC/IPv6 blocked, YouTube reachable via SOCKS)"
+  log_add INFO routing "transparent LAN routing via Aether enabled (TCP redirect + SNI domain, DNS hijack DoH via tunnel, QUIC/IPv6 rejected for fast TCP fallback, YouTube reachable via SOCKS)"
 }
-routing_down(){ nft delete table inet narcic 2>/dev/null; ip rule del fwmark 1 table 100 2>/dev/null; killall sing-box 2>/dev/null; }
+routing_down(){
+  # Log redirect counters so the Log proves whether LAN traffic hit us.
+  nft list table inet narcic 2>/dev/null | grep -E 'counter packets' | while IFS= read -r l; do log_add INFO routing "nft counter: $l"; done
+  nft delete table inet narcic 2>/dev/null; ip rule del fwmark 1 table 100 2>/dev/null; killall sing-box 2>/dev/null; }
 killswitch_on(){
   [ "$(uci_get kill_switch)" = 1 ] || return 0
   cat >/tmp/narcic/ks.nft <<'NFT'
