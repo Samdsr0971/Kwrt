@@ -16,7 +16,7 @@ log_add(){ # level source message
   sz=$(wc -c <"$LOGF" 2>/dev/null || echo 0); if [ "$sz" -gt 524288 ]; then tail -n 2000 "$LOGF" >"$LOGF.t" && mv "$LOGF.t" "$LOGF"; fi
   logger -t narcic "[$1][$2] $3" 2>/dev/null
 }
-json_esc(){ printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr '\n' ' '; }
+json_esc(){ printf '%s' "$1" | tr -d '\000-\010\013\014\016-\037' | sed 's/\\/\\\\/g; s/"/\\"/g' | tr '\n\r\t' '   '; }
 wan_ip(){ ip -4 addr show dev "$(ip route show default 2>/dev/null | awk '{print $5; exit}')" 2>/dev/null | awk '/inet /{sub(/\/.*/,"",$2); print $2; exit}'; }
 aether_pid(){ pidof aether 2>/dev/null; }
 port_open(){ netstat -lnt 2>/dev/null | grep -q '127.0.0.1:1819' || ss -lnt 2>/dev/null | grep -q ':1819'; }
@@ -184,7 +184,7 @@ update_apply(){
       actual=$(sha256sum /tmp/narcic/fw.img.gz | awk '{print $1}')
       if [ "$actual" != "$digest" ]; then upd_status "error:sha256-mismatch"; log_add ERROR update "sha256 mismatch for $tag"; exit 1; fi
     fi
-    upd_status "checking:$tag"
+    upd_status "checking:$tag:100"
     if ! sysupgrade -T /tmp/narcic/fw.img.gz >>"$LOGF" 2>&1; then
       upd_status "error:image-check-failed"; log_add ERROR update "sysupgrade -T failed for $tag"; exit 1
     fi
@@ -192,7 +192,14 @@ update_apply(){
     # not wait on them, keep ONLY config + Aether identity (preserving all
     # of /etc/narcic restored the old version file over the new image),
     # and do NOT use -k (package-restore made first boot crawl).
-    upd_status "installing:$tag"
+    upd_status "installing:$tag:0"
+    # Install progress 0->95 while sysupgrade runs (it reboots on success,
+    # so the panel shows 100% after reboot / latest-version check).
+    ( pct=0; while [ -f /tmp/narcic/update.lock ]; do
+        case "$(cat /tmp/narcic/update.status 2>/dev/null)" in installing:*) ;; *) break;; esac
+        [ "$pct" -lt 95 ] && pct=$((pct+5))
+        upd_status "installing:$tag:$pct"; sleep 3
+      done ) &
     log_add INFO update "installing $tag (config+identity kept)"
     stop_all >/dev/null 2>&1
     sed -i '\#^/etc/narcic/$#d; \#^/etc/config/narcic$#d; \#^/etc/narcic/aether-keys/$#d' /etc/sysupgrade.conf 2>/dev/null
@@ -225,7 +232,7 @@ case "$1" in
    lvl=${2:-all}; [ "$lvl" != all ] && grep -i "\[$lvl\]" /tmp/narcic/logall.txt > /tmp/narcic/logf.txt && mv /tmp/narcic/logf.txt /tmp/narcic/logall.txt
    printf '{"ok":true,"data":{"log":['; first=1
    tail -n 400 /tmp/narcic/logall.txt | while IFS= read -r line; do [ $first = 1 ] || printf ','; first=0; printf '"%s"' "$(json_esc "$line")"; done
-   printf ']}}\n' ;;
+   printf '],"engines":{}}}\n' ;;
  log-clear) : >"$LOGF"; log_add INFO log "log cleared by user"; echo ok ;;
  wifi-json)
    ssid=$(uci -q get wireless.@wifi-iface[0].ssid); ch=$(uci -q get wireless.@wifi-device[0].channel)
