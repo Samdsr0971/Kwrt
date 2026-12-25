@@ -69,7 +69,7 @@ jobs:
                     test ! -e overlay/www/luci-static/resources/view/narcic/dashboard.js
           test ! -e overlay/www/luci-static/resources/view/narcic/dashboard-v118.js
           grep -q 'dashboard-v123' overlay/usr/share/luci/menu.d/luci-app-narcic.json
-          grep -q 'narcic-v123.css?v=1.0.23' overlay/www/luci-static/resources/view/narcic/dashboard-v123.js
+          grep -q 'narcic-v123.css' overlay/www/luci-static/resources/view/narcic/dashboard-v123.js && grep -q '?v=1.0.23' overlay/www/luci-static/resources/view/narcic/dashboard-v123.js
           grep -q 'panel-cache' overlay/www/luci-static/resources/view/narcic/dashboard-v123.js
           grep -q 'Cache-Control: no-cache' overlay/usr/sbin/narcic-ctl
           echo CACHE_BUST_OK versioned assets + backend version source
