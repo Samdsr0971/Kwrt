@@ -52,28 +52,45 @@ routing_up(){
     return 1
   fi
   log_add INFO routing "sing-box listening on 12345/tcp + 5353/udp"
-  ROUTE_STAGE=nft-apply
+  ROUTE_STAGE=nft-check
+  # v1.0.6: explicit tcp/udp matches (meta l4proto + redirect was rejected
+  # at nft-apply on Reza's R2S), priority -110 so this NAT decision runs
+  # before fw4 dstnat (-100), and the exact nft error is kept in
+  # /tmp/narcic/nft-error.txt and shown to the user, not only in the log.
   cat >/tmp/narcic/nft.conf <<'NFT'
 table inet narcic {
- chain prerouting { type nat hook prerouting priority dstnat; policy accept;
+ chain prerouting {
+  type nat hook prerouting priority -110; policy accept;
   iifname != "br-lan" return
   udp dport 53 redirect to :5353
   ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 127.0.0.0/8 } return
-  meta l4proto tcp redirect to :12345 }
- chain forward { type filter hook forward priority 0; policy accept;
+  tcp dport 1-65535 redirect to :12345
+ }
+ chain forward {
+  type filter hook forward priority -10; policy accept;
   iifname "br-lan" udp dport 443 drop
-  meta nfproto ipv6 oifname != "br-lan" drop }
+  meta nfproto ipv6 iifname "br-lan" oifname != "br-lan" drop
+ }
 }
 NFT
+  rm -f /tmp/narcic/nft-error.txt
+  if ! command -v nft >/dev/null 2>&1; then
+    echo "nft binary missing" >/tmp/narcic/nft-error.txt
+    log_add ERROR routing "nft binary missing in image"; return 1
+  fi
   if ! nft -c -f /tmp/narcic/nft.conf >/tmp/narcic/nft-check.log 2>&1; then
-    log_add ERROR routing "nft check failed: $(tail -n 3 /tmp/narcic/nft-check.log | tr '\n' ' ')"
+    tail -n 5 /tmp/narcic/nft-check.log >/tmp/narcic/nft-error.txt
+    log_add ERROR routing "nft check failed: $(tr '\n' ' ' </tmp/narcic/nft-error.txt)"
     return 1
   fi
+  ROUTE_STAGE=nft-apply
   nft delete table inet narcic 2>/dev/null
   if ! nft -f /tmp/narcic/nft.conf 2>/tmp/narcic/nft-apply.log; then
-    log_add ERROR routing "nft apply failed: $(tail -n 3 /tmp/narcic/nft-apply.log | tr '\n' ' ')"
+    tail -n 5 /tmp/narcic/nft-apply.log >/tmp/narcic/nft-error.txt
+    log_add ERROR routing "nft apply failed: $(tr '\n' ' ' </tmp/narcic/nft-error.txt)"
     return 1
   fi
+  log_add INFO routing "nft rules applied: $(nft list table inet narcic 2>/dev/null | wc -l) lines"
   ROUTE_STAGE=verify-dns
   # Prove the DNS path through the tunnel before claiming connected:
   # query via sing-box DNS redirect target through Aether SOCKS.
@@ -123,7 +140,8 @@ start_aether(){
       routing_down; killswitch_off; rm -f /tmp/narcic/exit_ip /tmp/narcic/since
       uci set narcic.main.enabled=0; uci commit narcic
       log_add ERROR routing "LAN routing failed; rolled back, LAN restored direct"
-      echo "$(msg "Aether up but LAN routing failed at stage $ROUTE_STAGE; see Log" "Aether بالا آمد ولی مسیریابی LAN در مرحله $ROUTE_STAGE نشد؛ لاگ را ببینید")"; return 1
+      nfterr=$(tr '\n' ' ' </tmp/narcic/nft-error.txt 2>/dev/null | cut -c1-220)
+      echo "$(msg "Aether up but LAN routing failed at stage $ROUTE_STAGE: $nfterr" "Aether بالا آمد ولی مسیریابی LAN در مرحله $ROUTE_STAGE نشد: $nfterr")"; return 1
     fi
     echo "$ex" >/tmp/narcic/exit_ip; date +%s >/tmp/narcic/since
     t=$(curl -s -o /dev/null --max-time 8 --socks5-hostname 127.0.0.1:1819 -w '%{time_total}' https://www.youtube.com/generate_204 2>/dev/null)
@@ -226,13 +244,24 @@ case "$1" in
    printf '{"enabled":%s,"engine":"aether","profile":"aether","wan_ip":"%s","exit_ip":"%s","uptime_s":%s,"rx_mb":%s,"tx_mb":%s,"temp_c":%s,"version":"%s","language":"%s","engines":{"aether":%s},"profiles":[{"id":"aether","name":"aether","engine":"aether","ping":%s}],"settings":{"kill_switch":%s,"lan_bypass":%s,"aether_default":%s}}\n' \
      "$en" "$wan" "$ex" "$up" "$((${rx:-0}/1048576))" "$((${tx:-0}/1048576))" "$temp" "$(cat $BASE/version)" "$LANG_SEL" "$en" "${ping:-0}" "$(uci_get kill_switch)" "$(uci_get lan_bypass)" "$(uci_get aether_default)" ;;
  log-add) shift; lvl=$1; src=$2; shift 2; log_add "$lvl" "$src" "$*" ;;
- log-json)
-   # merge Narcic log + system log (OpenWrt errors) - full coverage
-   { tail -n 300 "$LOGF"; logread 2>/dev/null | tail -n 200 | sed 's/^/[system] /'; dmesg 2>/dev/null | tail -n 50 | sed 's/^/[kernel] /'; } > /tmp/narcic/logall.txt
-   lvl=${2:-all}; [ "$lvl" != all ] && grep -i "\[$lvl\]" /tmp/narcic/logall.txt > /tmp/narcic/logf.txt && mv /tmp/narcic/logf.txt /tmp/narcic/logall.txt
-   printf '{"ok":true,"data":{"log":['; first=1
-   tail -n 400 /tmp/narcic/logall.txt | while IFS= read -r line; do [ $first = 1 ] || printf ','; first=0; printf '"%s"' "$(json_esc "$line")"; done
-   printf '],"engines":{}}}\n' ;;
+ log-text|log-json)
+   # v1.0.6 log fix: plain text first (no JSON to break), capped at 220
+   # lines so rpcd/fs.exec never truncates, control chars stripped.
+   { echo "=== Narcic $(cat $BASE/version 2>/dev/null) log ==="; tail -n 120 "$LOGF" 2>/dev/null;
+     echo "=== system ==="; logread 2>/dev/null | tail -n 70 | sed 's/^/[system] /';
+     echo "=== kernel ==="; dmesg 2>/dev/null | tail -n 30 | sed 's/^/[kernel] /'; } \
+     | tr -d '\000-\010\013\014\016-\037' > /tmp/narcic/logall.txt
+   lvl=${2:-all}
+   if [ "$lvl" != all ]; then grep -i "\[$lvl\]\|===" /tmp/narcic/logall.txt > /tmp/narcic/logf.txt 2>/dev/null && mv /tmp/narcic/logf.txt /tmp/narcic/logall.txt; fi
+   if [ "$1" = log-json ]; then
+     if command -v jq >/dev/null 2>&1; then
+       jq -R -s '{ok:true,data:{log:(split("\n")|map(select(length>0))),engines:{}}}' /tmp/narcic/logall.txt
+     else
+       printf '{"ok":true,"data":{"log":["log-json needs jq; use log-text"],"engines":{}}}\n'
+     fi
+   else
+     cat /tmp/narcic/logall.txt
+   fi ;;
  log-clear) : >"$LOGF"; log_add INFO log "log cleared by user"; echo ok ;;
  wifi-json)
    ssid=$(uci -q get wireless.@wifi-iface[0].ssid); ch=$(uci -q get wireless.@wifi-device[0].channel)
@@ -253,5 +282,5 @@ case "$1" in
  update-check) update_check ;;
  update-apply) update_apply ;;
  update-status) st=$(cat /tmp/narcic/update.status 2>/dev/null || echo "idle 0"); set -- $st; echo "$1 elapsed=$(( $(date +%s) - ${2:-0} ))s version=$(cat $BASE/version 2>/dev/null)" ;;
- *) echo "usage: narcic-ctl start|stop|restart|scan|status-json|log-json|log-clear|wifi-json|wifi-set|update-check|update-apply|update-status"; exit 1 ;;
+ *) echo "usage: narcic-ctl start|stop|restart|scan|status-json|log-json|log-clear|wifi-json|wifi-set|update-check|update-apply|update-status|log-text"; exit 1 ;;
 esac
