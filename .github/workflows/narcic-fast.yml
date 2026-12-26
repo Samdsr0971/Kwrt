@@ -367,7 +367,7 @@ jobs:
           echo "$qr" | cut -d'|' -f4 | base64 -d | grep -q '<svg' && echo QR_SVG_OK
           qrcode=$(echo "$qr" | cut -d'|' -f2); [ "${#qrcode}" -eq 12 ] || { echo "QR_CODE_EMPTY_OR_INVALID len=${#qrcode}"; exit 1; }; echo QR_CODE_12_OK
           ! grep -q '| od' overlay/usr/sbin/narcic-ctl && echo QR_NO_OD_OK
-          printf '#!/bin/sh\nexit 127\n' | sudo tee /usr/bin/od >/dev/null; sudo chmod +x /usr/bin/od
+          sudo rm -f /usr/bin/od; printf '#!/bin/sh\nexit 127\n' | sudo tee /usr/bin/od >/dev/null; sudo chmod +x /usr/bin/od
           qr2=$(sh overlay/usr/sbin/narcic-ctl bridge-qr); qrcode2=$(echo "$qr2" | cut -d'|' -f2); [ "${#qrcode2}" -eq 12 ] || { echo "QR_CODE_NO_OD_FAIL len=${#qrcode2}"; exit 1; }; echo QR_CODE_WITHOUT_OD_OK
           grep -q 'coreutils-base64' .github/workflows/narcic-fast.yml && grep -q '/usr/bin/qrencode' overlay/usr/share/rpcd/acl.d/luci-app-narcic.json && echo QR_ACL_PACKAGE_OK
           # v1.0.30 sanitiser: email/tailnet/key-fragments/tailscaled public IP
