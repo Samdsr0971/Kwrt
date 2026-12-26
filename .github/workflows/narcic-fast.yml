@@ -267,6 +267,7 @@ jobs:
           # v1.0.27 MASQUE IR bound + bridge full-key mock preflight
           grep -q 'bounded stop, no endless gateway hunt' overlay/usr/sbin/narcic-ctl
           grep -q 'exitLoc default is blank' overlay/usr/sbin/narcic-ctl && grep -q 'IR accepted like NarcicGateway' overlay/usr/sbin/narcic-ctl && ! grep -q 'try_aether masque 60 --protocol masque --exit-loc' overlay/usr/sbin/narcic-ctl && echo MASQUE_NARCIC_ALIGN_OK auto=no-exit-loc IR-accepted gool=foreign
+          grep -q -- '--protocol gool --gool-classic' overlay/usr/sbin/narcic-ctl && grep -q 'aether-keys"/\*.toml' overlay/usr/sbin/narcic-ctl && grep -q 'متصل شد — خروج: ایران' overlay/usr/sbin/narcic-ctl && echo GOOL_CLASSIC_IDENTITY_LABEL_OK
           grep -q 'Auto fallback: MASQUE' overlay/usr/sbin/narcic-ctl
           grep -q 'nrc-bridge-keylen' overlay/www/luci-static/resources/view/narcic/dashboard-v127.js
           grep -q 'طول کلید' overlay/www/luci-static/resources/view/narcic/dashboard-v127.js

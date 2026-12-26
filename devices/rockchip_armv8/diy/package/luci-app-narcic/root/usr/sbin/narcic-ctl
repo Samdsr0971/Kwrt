@@ -302,7 +302,7 @@ start_aether(){
   log_add INFO aether "core=patterniha/Aether 2.5.4 shuffle=off(--disable-extension-permutation unless *-shuffle chosen) chosen exit location=$exit_loc (auto=like NarcicGateway: no --exit-loc for plain MASQUE, IR exit accepted and labelled; chosen country=--exit-loc CC bounded; gool=foreign exit; NAT64 only gool WireGuard-over-MASQUE inner hop GB/NL/FI/US)" 
   # Identity: core registers/enrolls on first run into config in keys dir (AetherCommands --register strategy)
   cd "$BASE/aether-keys" || return 1
-  if ! ls "$BASE/aether-keys"/*.json >/dev/null 2>&1; then
+  if ! ls "$BASE/aether-keys"/*.toml "$BASE/aether-keys"/*.json >/dev/null 2>&1; then
     log_add INFO aether "registering identity (AetherCommands --register all)"
     run_timeout 30 /usr/bin/aether --register all --log-level info >>"$LOGF" 2>&1 || log_add WARN aether "register returned non-zero; core will enroll on start"
   fi
@@ -449,7 +449,7 @@ start_aether(){
       fi ;;
     masque) if [ "$exit_loc" = auto ]; then try_aether masque 60 --protocol masque && ok=1; else try_aether masque 60 --protocol masque --exit-loc "$exflag" && ok=1; fi ;;
     wg) try_aether wg 60 --protocol wg --exit-loc "$exflag" && ok=1 ;;
-    wiw) try_aether gool-classic 90 --protocol gool gool-classic --wiw-scan --exit-loc "$exflag" && ok=1 ;;
+    wiw) try_aether gool-classic 90 --protocol gool --gool-classic --wiw-scan --exit-loc "$exflag" && ok=1 ;;
     gool) try_aether gool 90 --protocol gool --exit-loc "$exflag" && ok=1 ;;
     mim) try_aether mim 90 --protocol mim --mim-scan --exit-loc "$exflag" && ok=1 ;;
     wg-over-masque|*)
@@ -478,7 +478,7 @@ start_aether(){
     [ -n "$t" ] && awk -v t="$t" 'BEGIN{printf "%d", t*1000}' >/tmp/narcic/ping_ms
     killswitch_off
     uci set narcic.main.enabled=1; uci commit narcic
-    conn_status "ok:100:Aether متصل شد (خروج ${exloc:-?})"
+    if [ "$exloc" = IR ]; then conn_status "ok:100:متصل شد — خروج: ایران (مثل نارسیس؛ برای خروج خارجی gool را انتخاب کن)"; log_add WARN aether "connected with IR exit like NarcicGateway; suggest gool for foreign exit"; else conn_status "ok:100:Aether متصل شد (خروج ${exloc:-?})"; fi
     log_add INFO aether "connected, exit IP verified loc=${exloc:-unknown}"
     echo "$(msg "Aether connected (exit ${exloc:-?})" "Aether متصل شد (خروج ${exloc:-?})")"
   else
