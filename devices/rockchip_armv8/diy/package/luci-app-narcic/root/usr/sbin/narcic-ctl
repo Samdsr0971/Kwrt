@@ -127,24 +127,58 @@ routing_up(){
   # and path are byte-identical to before.
   _chain=0
   if [ "${psi_mode:-off}" = chain ] || [ "${tor_mode:-off}" = chain ]; then _chain=1; fi
+  # v1.0.34 probe transport fix: length prefix was hardcoded 29
+  # (youtube.com only; www/googlevideo queries were truncated) and
+  # BusyBox nc saw stdin EOF at once, closing before a slow chain
+  # answer could return (all 5 v1.0.33 candidates len=0 while the
+  # DE exit worked). Now: real length, stdin held open, dd single
+  # read, hard timeout bound. dns_probe_udp probes the exact LAN
+  # path (UDP 5353 hijack), dns_probe the TCP twin (5354).
   dns_probe(){
-    _name=$1; _q=$2; _try=0; dns_len=0
-    while [ $_try -lt 2 ]; do
-      # Hard bound: coreutils timeout wraps the whole probe (BusyBox
-      # nc -w alone did not end a stuck chain DNS exchange on R2S).
-      dns_len=$(run_timeout 7 sh -c '{ printf "\000\035"; printf "$1"; } | nc -w 4 127.0.0.1 5354 2>/dev/null | head -c 512 | wc -c' _ "$_q")
+    _name=$1; _q=$2; _tries=${3:-2}; _try=0; dns_len=0
+    _qlen=$(( ${#_q} / 4 )); _lo=$(printf '%03o' "$_qlen")
+    while [ $_try -lt "$_tries" ]; do
+      dns_len=$(run_timeout 9 sh -c '{ printf "\\000\\$2"; printf "$1"; sleep 6; } | nc -w 6 127.0.0.1 5354 2>/dev/null | dd bs=512 count=1 2>/dev/null | wc -c' _ "$_q" "$_lo")
+      dns_len=$(echo "${dns_len:-0}" | tr -d ' ')
       [ "${dns_len:-0}" -gt 12 ] 2>/dev/null && break
       _try=$((_try+1)); sleep 1
     done
     if [ "${dns_len:-0}" -gt 12 ] 2>/dev/null; then
-      log_add INFO routing "DNS probe OK $_name answer $dns_len bytes via tunnel"
+      log_add INFO routing "DNS probe OK $_name answer $dns_len bytes via tunnel (tcp5354)"
       return 0
     fi
-    log_add ERROR routing "DNS probe FAILED $_name (len=${dns_len:-0}) - LAN DNS not resolving through tunnel"
+    log_add ERROR routing "DNS probe FAILED $_name (len=${dns_len:-0} tcp5354) - LAN DNS not resolving through tunnel"
     return 1
+  }
+  dns_probe_udp(){
+    _name=$1; _q=$2; _try=0; dns_len=0
+    while [ $_try -lt 2 ]; do
+      dns_len=$(run_timeout 9 sh -c '{ printf "$1"; sleep 6; } | nc -u -w 6 127.0.0.1 5353 2>/dev/null | dd bs=512 count=1 2>/dev/null | wc -c' _ "$_q")
+      dns_len=$(echo "${dns_len:-0}" | tr -d ' ')
+      [ "${dns_len:-0}" -gt 12 ] 2>/dev/null && break
+      _try=$((_try+1)); sleep 1
+    done
+    if [ "${dns_len:-0}" -gt 12 ] 2>/dev/null; then
+      log_add INFO routing "DNS probe OK $_name answer $dns_len bytes via tunnel (udp5353 LAN path)"
+      return 0
+    fi
+    log_add ERROR routing "DNS probe FAILED $_name (len=${dns_len:-0} udp5353 LAN path)"
+    return 1
+  }
+  chain_diag(){
+    # Distinguish probe transport vs upstream carrier, bounded:
+    # listeners + sing-box alive = transport; direct DoH-JSON via
+    # carrier SOCKS (domain CONNECT, like exit trace) = upstream.
+    _t5354=no; grep -qi ':14EA ' /proc/net/tcp /proc/net/tcp6 2>/dev/null && _t5354=yes
+    _u5353=no; grep -qi ':14E9 ' /proc/net/udp /proc/net/udp6 2>/dev/null && _u5353=yes
+    _sb=no; kill -0 "$(cat /tmp/narcic/singbox.pid 2>/dev/null)" 2>/dev/null && _sb=yes
+    log_add INFO routing "chain diag transport: singbox_alive=$_sb tcp5354_listen=$_t5354 udp5353_listen=$_u5353 candidate=${_cand:-none}"
+    tail -n 60 "$LOGF" 2>/dev/null | grep -iE 'dns|error|failed|socks5|outbound' | tail -n 4 | while IFS= read -r _l; do log_add INFO routing "chain diag sing-box: $(echo "$_l" | cut -c1-220)"; done
   }
   chain_candidate(){
     case "$1" in
+      udp-google) _srv='{"type":"udp","tag":"chain","server":"8.8.8.8","server_port":53,"detour":"aether"}';;
+      udp-cf) _srv='{"type":"udp","tag":"chain","server":"1.1.1.1","server_port":53,"detour":"aether"}';;
       doh-cf-domain) _srv='{"type":"https","tag":"chain","server":"cloudflare-dns.com","server_port":443,"path":"/dns-query","detour":"aether","tls":{"enabled":true,"server_name":"cloudflare-dns.com"}}';;
       doh-google-domain) _srv='{"type":"https","tag":"chain","server":"dns.google","server_port":443,"path":"/dns-query","detour":"aether","tls":{"enabled":true,"server_name":"dns.google"}}';;
       doh-google-ip) _srv='{"type":"https","tag":"chain","server":"8.8.8.8","server_port":443,"path":"/dns-query","detour":"aether","tls":{"enabled":true,"server_name":"dns.google"}}';;
@@ -156,8 +190,12 @@ routing_up(){
     # acceptance prove sing-box DNS+routing+carrier together.
     jq --argjson srv "$_srv" '.dns.servers=[$srv] | .dns.final="chain" | .route.default_domain_resolver="chain" | (.outbounds[]|select(.tag=="aether")|.connect_timeout)="8s" | .inbounds += [{"type":"socks","tag":"accept-in","listen":"127.0.0.1","listen_port":18080}]' /tmp/narcic/singbox-base.json >/tmp/narcic/singbox.json 2>/dev/null
   }
-  if [ $_chain = 1 ]; then _cands="doh-cf-domain doh-google-domain doh-google-ip tcp-google doh-cf-ip"; else _cands="base"; fi
+  if [ $_chain = 1 ]; then _cands="udp-google udp-cf doh-google-domain doh-cf-domain tcp-google"; else _cands="base"; fi
   _dns_chosen=""
+  if [ $_chain = 1 ]; then
+    _up=$(curl -s --max-time 8 --socks5-hostname 127.0.0.1:$ROUTE_SOCKS -H 'accept: application/dns-json' -o /dev/null -w '%{http_code}/%{time_total}s' 'https://cloudflare-dns.com/dns-query?name=youtube.com&type=A' 2>/dev/null)
+    log_add INFO routing "chain diag upstream: direct DoH-JSON via carrier SOCKS cloudflare-dns.com code/time=${_up:-none} (domain CONNECT like exit trace; ok here + probe fail = sing-box/probe, fail here = carrier upstream)"
+  fi
   for _cand in $_cands; do
     if [ $_chain = 1 ]; then
       progress 86 "در حال اتصال؛ بررسی DNS زنجیره"
@@ -185,18 +223,19 @@ routing_up(){
     log_add INFO routing "sing-box listening on 12345/tcp + 5353/udp candidate=$_cand"
     if [ $_chain = 1 ]; then
       progress 88 "در حال اتصال؛ بررسی DNS از تونل"
-      if dns_probe youtube.com '\022\064\001\000\000\001\000\000\000\000\000\000\007\171\157\165\164\165\142\145\003\143\157\155\000\000\001\000\001'; then
+      if dns_probe youtube.com '\022\064\001\000\000\001\000\000\000\000\000\000\007\171\157\165\164\165\142\145\003\143\157\155\000\000\001\000\001' 1; then
         _dns_chosen=$_cand
         log_add INFO routing "carrier chain DNS chosen=$_cand (real answer through Psiphon/Tor carrier, bounded)"
         break
       fi
       log_add WARN routing "carrier chain DNS candidate $_cand did not answer bounded; trying next Narcic candidate"
+      chain_diag
       continue
     fi
     _dns_chosen=base; break
   done
   if [ -z "$_dns_chosen" ]; then
-    log_add ERROR routing "all carrier chain DNS candidates failed bounded (doh-cf-domain doh-google-domain doh-google-ip tcp-google doh-cf-ip); not declaring connected"
+    log_add ERROR routing "all carrier chain DNS candidates failed bounded (udp-google udp-cf doh-google-domain doh-cf-domain tcp-google); not declaring connected"
     return 1
   fi
   echo "$_dns_chosen" >/tmp/narcic/dns-candidate
@@ -262,8 +301,19 @@ NFT
   wait
   [ "$(cat /tmp/narcic/dns1 2>/dev/null)" = 0 ] && [ "$(cat /tmp/narcic/dns2 2>/dev/null)" = 0 ] && [ "$(cat /tmp/narcic/dns3 2>/dev/null)" = 0 ] || dns_ok=0
   if [ $dns_ok != 1 ]; then
+    [ $_chain = 1 ] && chain_diag
     log_add ERROR routing "DNS acceptance failed; not declaring connected"
     return 1
+  fi
+  if [ $_chain = 1 ]; then
+    # UDP probe is diagnostic only: BusyBox nc -u never delivered a
+    # reply on Reza's R2S (v1.0.14), so it must not false-rollback a
+    # chain whose tcp5354 DNS + YouTube via sing-box just proved the
+    # upstream; udp5353 listener state is in chain_diag.
+    if ! dns_probe_udp youtube.com '\022\064\001\000\000\001\000\000\000\000\000\000\007\171\157\165\164\165\142\145\003\143\157\155\000\000\001\000\001'; then
+      chain_diag
+      log_add WARN routing "LAN UDP DNS probe no answer (diagnostic only, nc -u unreliable on R2S; tcp5354 DNS + YouTube acceptance decide)"
+    fi
   fi
   progress 92 "در حال اتصال؛ بررسی ترافیک واقعی"
   if [ $_chain = 1 ]; then
