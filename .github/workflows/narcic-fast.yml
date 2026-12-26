@@ -94,7 +94,7 @@ jobs:
           grep -q 'nrc-ping-pulse' overlay/www/luci-static/resources/narcic/narcic-v147.css
           sh -n overlay/usr/sbin/narcic-ctl && echo PING_LIVE_OK real tunnel ping, chic pill, honest error
           grep -q 'ping-card' overlay/www/luci-static/resources/view/narcic/dashboard-v147.js
-          grep -q 'st-ping-bar' overlay/www/luci-static/resources/view/narcic/dashboard-v147.js
+          grep -q 'ping-chart-line' overlay/www/luci-static/resources/view/narcic/dashboard-v147.js
           grep -q 'pingToggle' overlay/www/luci-static/resources/view/narcic/dashboard-v147.js
           grep -q 'ping-card' overlay/www/luci-static/resources/narcic/narcic-v147.css
           grep -q 'exit-box' overlay/www/luci-static/resources/narcic/narcic-v147.css
