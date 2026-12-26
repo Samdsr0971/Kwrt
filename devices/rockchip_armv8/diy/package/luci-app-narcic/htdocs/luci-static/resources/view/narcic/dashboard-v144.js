@@ -450,7 +450,7 @@ function bindUpload(root, btn, targetId, after) {
 }
 
 /* ============================ Init (modules) ============================ */
-var NRC_JS_VERSION = '1.0.43';
+var NRC_JS_VERSION = '1.0.44';
 function initPanel(root) {
 	var $ = function(s) { return root.querySelector(s); };
 	var $$ = function(s) { return Array.prototype.slice.call(root.querySelectorAll(s)); };
@@ -511,7 +511,7 @@ function initPanel(root) {
 		'<label>دامنه‌های SNI فرانتینگ Psiphon (چندتا با کاما، سمی‌کالن، فاصله یا خط جدید)<textarea id="ae-psiphon-cdn-sni" class="input" rows="2" placeholder="a248.e.akamai.net, a.akamaized.net; www.akamai.com">' + get('aether_psiphon_cdn_sni', '') + '</textarea></label>' +
 		'<small>فرانتینگ CDN فقط برای Psiphon است (زنجیره‌ای یا خالی، نه Tor و نه MASQUE تنها)؛ Automatic و CDN منوی CDN را باز نگه می‌دارند، Direct مستقیم خصوصی است و CDN مخفی می‌شود؛ مقادیر خراب خودکار حذف می‌شوند، مثل NarcicGateway.</small>' +
 		'</div></div>' +
-		'<label class="chk"><input type="checkbox" id="ae-tor-tick"' + (get('aether_tor_tick', '0') === '1' ? ' checked' : '') + '> Tor — تیک بزن لوکیشن‌ها بیاید؛ نزن خودکار (Aether تنها)</label>' +
+		'<label class="chk"><input type="checkbox" id="ae-tor-tick"' + (get('aether_tor_tick', '0') === '1' ? ' checked' : '') + '> Tor — تیک بزن کشو باز شود (زنجیره یا خالی)؛ نزن خودکار (Aether تنها)</label>' +
 		'<div id="ae-tor-box" class="nrc-carrier-box" style="display:none">' +
 		'<label>حالت Tor<select id="ae-tor-mode" class="input">' + opts([['chain','زنجیره‌ای — Aether ← Tor (خروج Tor)'],['only','Tor خالی — بدون زنجیره (فقط Tor)']], get('aether_tor_mode','chain')==='only'?'only':'chain') + '</select></label>' +
 		'<small>دو حالت Tor: زنجیره‌ای یا Tor خالی؛ Tor فرانتینگ CDN ندارد.</small>' +
@@ -566,13 +566,19 @@ function initPanel(root) {
 			$('#ae-other-box').style.display = ev.target.checked ? '' : 'none';
 		});
 		function syncCarriers() {
-			$('#ae-psiphon-box').style.display = $('#ae-psiphon-tick').checked ? '' : 'none';
-			$('#ae-tor-box').style.display = $('#ae-tor-tick').checked ? '' : 'none';
-			$('#ae-psiphon-cdn-box').style.display = $('#ae-psiphon-conn').value === 'direct' ? 'none' : '';
+			/* v1.0.44: explicit block so the drawer visibly opens on
+			   phone; file renamed dashboard-v144.js so a stale cached
+			   dashboard-v130.js (js=1.0.40 on Reza phone) is never reused */
+			$('#ae-psiphon-box').style.display = $('#ae-psiphon-tick').checked ? 'block' : 'none';
+			$('#ae-tor-box').style.display = $('#ae-tor-tick').checked ? 'block' : 'none';
+			$('#ae-psiphon-cdn-box').style.display = $('#ae-psiphon-conn').value === 'direct' ? 'none' : 'block';
 		}
 		$('#ae-psiphon-conn').addEventListener('change', syncCarriers);
 		$('#ae-psiphon-tick').addEventListener('change', syncCarriers);
-		$('#ae-tor-tick').addEventListener('change', syncCarriers); syncCarriers();
+		$('#ae-psiphon-tick').addEventListener('click', function() { setTimeout(syncCarriers, 0); });
+		$('#ae-tor-tick').addEventListener('change', syncCarriers);
+		$('#ae-tor-tick').addEventListener('click', function() { setTimeout(syncCarriers, 0); });
+		syncCarriers();
 		[['#ae-psiphon-search','ae-psiphon-region'],['#ae-tor-search','ae-tor-region']].forEach(function(pair) {
 			$(pair[0]).addEventListener('input', function(ev) {
 				var q = ev.target.value.trim();
@@ -1873,7 +1879,7 @@ return view.extend({
 			'data-theme': 'dark' });
 		root.innerHTML = MARKUP;
 		var link = E('link', { 'rel': 'stylesheet', 'type': 'text/css',
-			'href': L.resource('narcic/narcic-v130.css') + '?v=1.0.43' });
+			'href': L.resource('narcic/narcic-v144.css') + '?v=1.0.44' });
 		var wrap = E('div', {}, [link, root]);
 		setTimeout(function() { initPanel(root); }, 0);
 		return wrap;

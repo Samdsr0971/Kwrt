@@ -504,3 +504,12 @@
   .nrc2 .chip{display:none}
   .nrc2 .ring{width:96px;height:96px}
 }
+
+/* v1.0.44 Psiphon/Tor drawer: visibly open on phone, no overflow */
+.nrc2 .nrc-carrier-box{box-sizing:border-box;max-width:100%}
+.nrc2 .nrc-carrier-box .input{width:100%;max-width:100%;box-sizing:border-box}
+.nrc2 .nrc-carrier-box label{display:block;margin:8px 0}
+@container nrcmain (max-width:560px){
+  .nrc2 .nrc-carrier-box{padding:10px}
+  .nrc2 .nrc-loc-grid{grid-template-columns:repeat(auto-fill,minmax(min(100%,128px),1fr));max-height:300px}
+}
