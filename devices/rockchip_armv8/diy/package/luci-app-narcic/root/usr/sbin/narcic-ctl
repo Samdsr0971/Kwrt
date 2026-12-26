@@ -698,7 +698,7 @@ start_aether(){
     if [ "$psi_mode" != only ] && [ "$tor_mode" != only ] && [ "$exit_loc" != auto ] && [ "$lbl" != masque-plain ] && [ "$exloc" != "$exit_loc" ]; then
       log_add WARN aether "mode=$lbl exit $exloc is not chosen $exit_loc; stopping core"; killall aether psiphon-tunnel-core lyrebird 2>/dev/null; return 1
     fi
-    if [ "$psi_mode" != only ] && [ "$tor_mode" != only ] && [ "$exloc" = IR ] && [ "$lbl" != masque-plain ] && ! { [ "$lbl" = masque ] && [ "$exit_loc" = auto ]; }; then
+    if [ "$psi_mode" != only ] && [ "$tor_mode" != only ] && [ "$exloc" = IR ] && [ "$lbl" != masque-plain ] && ! { { [ "$lbl" = masque ] || [ "$lbl" = wg ] || [ "$lbl" = mim ]; } && [ "$exit_loc" = auto ]; }; then
       log_add WARN aether "mode=$lbl exit is Iran (loc=IR); stopping core, choose gool for foreign exit"; killall aether psiphon-tunnel-core lyrebird 2>/dev/null; return 2
     fi
     echo "$ex" >/tmp/narcic/exit_ip; echo "${exloc:-}" >/tmp/narcic/exit_loc
