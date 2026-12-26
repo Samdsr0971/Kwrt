@@ -52,6 +52,42 @@ port_open(){ netstat -lnt 2>/dev/null | grep -q '127.0.0.1:1819' || ss -lnt 2>/d
 exit_ip(){ curl -s --max-time 8 --socks5-hostname 127.0.0.1:1819 https://api.ipify.org 2>/dev/null; }
 connected(){ port_open && [ -n "$(aether_pid)" ]; }
 
+# Muse Bridge firewall: dedicated zone on tailscale0 ONLY (tailnet),
+# input to LuCI 80/443 + SSH 22, no forwarding, no WAN exposure.
+# Applied when bridge connects, removed when bridge off/fails.
+bridge_fw_apply(){
+  uci -q delete firewall.narcic_bridge; uci -q delete firewall.narcic_bridge_luci; uci -q delete firewall.narcic_bridge_ssh
+  uci set firewall.narcic_bridge=zone
+  uci set firewall.narcic_bridge.name='narcic_bridge'
+  uci set firewall.narcic_bridge.device='tailscale0'
+  uci set firewall.narcic_bridge.input='REJECT'
+  uci set firewall.narcic_bridge.output='ACCEPT'
+  uci set firewall.narcic_bridge.forward='REJECT'
+  uci set firewall.narcic_bridge.masq='0'
+  uci set firewall.narcic_bridge_luci=rule
+  uci set firewall.narcic_bridge_luci.name='Narcic-Bridge-LuCI'
+  uci set firewall.narcic_bridge_luci.src='narcic_bridge'
+  uci set firewall.narcic_bridge_luci.proto='tcp'
+  uci set firewall.narcic_bridge_luci.dest_port='80 443'
+  uci set firewall.narcic_bridge_luci.target='ACCEPT'
+  uci set firewall.narcic_bridge_ssh=rule
+  uci set firewall.narcic_bridge_ssh.name='Narcic-Bridge-SSH'
+  uci set firewall.narcic_bridge_ssh.src='narcic_bridge'
+  uci set firewall.narcic_bridge_ssh.proto='tcp'
+  uci set firewall.narcic_bridge_ssh.dest_port='22'
+  uci set firewall.narcic_bridge_ssh.target='ACCEPT'
+  uci commit firewall
+  /etc/init.d/firewall reload >/dev/null 2>&1
+  log_add INFO bridge "bridge firewall zone applied: tailscale0 -> LuCI 80/443 + SSH 22 only, forward off, no WAN"
+}
+bridge_fw_remove(){
+  uci -q delete firewall.narcic_bridge_luci; uci -q delete firewall.narcic_bridge_ssh; uci -q delete firewall.narcic_bridge
+  uci commit firewall
+  /etc/init.d/firewall reload >/dev/null 2>&1
+  log_add INFO bridge "bridge firewall zone removed (bridge off)"
+}
+
+
 routing_up(){
   ROUTE_CFG=${ROUTE_CFG:-/etc/narcic/singbox.json}; ROUTE_SOCKS=${ROUTE_SOCKS:-1819}; ROUTE_NAME=${ROUTE_NAME:-Aether}
   # Transparent LAN -> sing-box REDIRECT (TCP) + DNS redirect (UDP/53)
@@ -1041,41 +1077,6 @@ case "$1" in
  update-check) update_check ;;
  update-apply) update_apply ;;
  update-status) st=$(cat /tmp/narcic/update.status 2>/dev/null || echo "idle 0"); set -- $st; echo "$1 elapsed=$(( $(date +%s) - ${2:-0} ))s version=$(cat $BASE/version 2>/dev/null)" ;;
-
-# Muse Bridge firewall: dedicated zone on tailscale0 ONLY (tailnet),
-# input to LuCI 80/443 + SSH 22, no forwarding, no WAN exposure.
-# Applied when bridge connects, removed when bridge off/fails.
-bridge_fw_apply(){
-  uci -q delete firewall.narcic_bridge; uci -q delete firewall.narcic_bridge_luci; uci -q delete firewall.narcic_bridge_ssh
-  uci set firewall.narcic_bridge=zone
-  uci set firewall.narcic_bridge.name='narcic_bridge'
-  uci set firewall.narcic_bridge.device='tailscale0'
-  uci set firewall.narcic_bridge.input='REJECT'
-  uci set firewall.narcic_bridge.output='ACCEPT'
-  uci set firewall.narcic_bridge.forward='REJECT'
-  uci set firewall.narcic_bridge.masq='0'
-  uci set firewall.narcic_bridge_luci=rule
-  uci set firewall.narcic_bridge_luci.name='Narcic-Bridge-LuCI'
-  uci set firewall.narcic_bridge_luci.src='narcic_bridge'
-  uci set firewall.narcic_bridge_luci.proto='tcp'
-  uci set firewall.narcic_bridge_luci.dest_port='80 443'
-  uci set firewall.narcic_bridge_luci.target='ACCEPT'
-  uci set firewall.narcic_bridge_ssh=rule
-  uci set firewall.narcic_bridge_ssh.name='Narcic-Bridge-SSH'
-  uci set firewall.narcic_bridge_ssh.src='narcic_bridge'
-  uci set firewall.narcic_bridge_ssh.proto='tcp'
-  uci set firewall.narcic_bridge_ssh.dest_port='22'
-  uci set firewall.narcic_bridge_ssh.target='ACCEPT'
-  uci commit firewall
-  /etc/init.d/firewall reload >/dev/null 2>&1
-  log_add INFO bridge "bridge firewall zone applied: tailscale0 -> LuCI 80/443 + SSH 22 only, forward off, no WAN"
-}
-bridge_fw_remove(){
-  uci -q delete firewall.narcic_bridge_luci; uci -q delete firewall.narcic_bridge_ssh; uci -q delete firewall.narcic_bridge
-  uci commit firewall
-  /etc/init.d/firewall reload >/dev/null 2>&1
-  log_add INFO bridge "bridge firewall zone removed (bridge off)"
-}
 
  bridge-status)
    if ! command -v tailscale >/dev/null; then echo 'پل نصب نیست (tailscale در ایمیج نیست)'; exit 0; fi
