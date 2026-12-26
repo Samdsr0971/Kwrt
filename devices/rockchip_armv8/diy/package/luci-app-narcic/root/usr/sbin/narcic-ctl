@@ -763,7 +763,7 @@ start_aether(){
     # hunts gateways forever; SOCKS also opens briefly per attempt.
     # Count IR rejections in core log since launch; after 3, stop core
     # and fail clearly instead of looping. Poll exit within wait_s.
-    ex=""; exloc=""; ir_rejects=0; i=0; _deadline=$(($(date +%s)+wait_s))
+    ex=""; exloc=""; ir_rejects=0; i=0; _trace_fails=0; _deadline=$(($(date +%s)+wait_s))
     while [ "$(date +%s)" -lt "$_deadline" ]; do
       ir_rejects=$(tail -n +"$((_logmark+1))" "$LOGF" 2>/dev/null | grep -c 'exit location IR rejected' || true)
       if [ "${ir_rejects:-0}" -ge 3 ]; then
@@ -784,6 +784,18 @@ start_aether(){
         fi
         [ "$exloc" = IR ] && log_add WARN aether "mode=$lbl exit loc=IR seen, waiting bounded retry (${ir_rejects}/3)"
         ex=""; exloc=""
+        # v1.0.50: some MASQUE gateways validate the tunnel and show
+        # an exit yet pass no TCP traffic (R2S Hamrah Aval:
+        # 162.159.198.2:8095 validated, trace timed out, while
+        # 162.159.198.1:1701 / 162.159.199.2:4443 carried traffic).
+        # Three failed real-traffic traces with SOCKS open = bad
+        # gateway; fail fast so rotation tries the next candidate
+        # instead of burning the full 60s on a dead gateway.
+        _trace_fails=$((_trace_fails+1))
+        if [ "$_trace_fails" -ge 3 ]; then
+          log_add WARN aether "mode=$lbl gateway passes no real traffic (3 trace fails, SOCKS open); failing fast for gateway rotation"
+          break
+        fi
       fi
       sleep 2; i=$((i+2))
     done
@@ -881,15 +893,36 @@ start_aether(){
     elif [ "$exloc" = IR ]; then conn_status "ok:100:متصل شد — خروج: ایران (مثل نارسیس؛ برای خروج خارجی gool را انتخاب کن)"; log_add WARN aether "connected with IR exit like NarcicGateway; suggest gool for foreign exit"; else conn_status "ok:100:Aether متصل شد (خروج ${exloc:-?})"; fi
     log_add INFO aether "connected, exit IP verified loc=${exloc:-unknown}"
     echo "$(msg "Aether connected (exit ${exloc:-?})" "Aether متصل شد (خروج ${exloc:-?})")"
-  elif [ "$psi_mode" != only ] && [ "$tor_mode" != only ] && [ -z "$NARCIC_PEER_RETRY" ]; then
+  elif [ "$psi_mode" != only ] && [ "$tor_mode" != only ] && [ "${NARCIC_PEER_RETRY:-0}" -lt 6 ]; then
     # v1.0.49: a saved forced peer can validate the tunnel yet pass
     # no TCP traffic (router 162.159.199.1:8095 vs Android app
     # 162.159.199.2:4443 on Hamrah Aval). Clear the stale endpoint
     # cache once and let the core hunt/scan fresh, like the app
     # profile with no server set; then save the edge actually used.
-    log_add WARN aether "saved endpoint $ae_server:$ae_port did not verify real traffic; clearing stale endpoint cache and retrying once with fresh core scan (settings preserved)"
-    conn_status "connecting:Endpoint ذخیره‌شده جواب نداد؛ اسکن تازه…"
-    uci set narcic.main.aether_server=""; uci set narcic.main.aether_port=""; uci commit narcic
+    # v1.0.50 gateway rotation: core hunt keeps selecting the
+    # lowest-RTT gateway even when it passes no TCP traffic, so
+    # one fresh hunt is not enough. Remember every gateway that
+    # failed real-traffic verification and force the next untried
+    # scan candidate as --peer, up to 6 attempts total. Only the
+    # auto-saved endpoint field changes; user settings preserved.
+    _used=$(grep -aEo 'using cloudflare edge [0-9.]+:[0-9]+' "$LOGF" 2>/dev/null | tail -1 | awk '{print $4}')
+    case " ${NARCIC_TRIED:-} " in *" $_used "*) ;; *) NARCIC_TRIED="${NARCIC_TRIED:-} $_used";; esac
+    export NARCIC_TRIED
+    _next=""
+    if [ -s "$BASE/scan-endpoints.txt" ]; then
+      while IFS= read -r _cand; do
+        [ -n "$_cand" ] || continue
+        case " $NARCIC_TRIED " in *" $_cand "*) continue;; esac
+        _next="$_cand"; break
+      done < "$BASE/scan-endpoints.txt"
+    fi
+    log_add WARN aether "gateway ${_used:-unknown} did not verify real traffic; rotation attempt $((${NARCIC_PEER_RETRY:-0}+1))/6 tried:$NARCIC_TRIED next=${_next:-fresh-hunt} (settings preserved)"
+    conn_status "connecting:Gateway جواب نداد؛ gateway بعدی…"
+    if [ -n "$_next" ]; then
+      uci set narcic.main.aether_server="${_next%:*}"; uci set narcic.main.aether_port="${_next##*:}"; uci commit narcic
+    else
+      uci set narcic.main.aether_server=""; uci set narcic.main.aether_port=""; uci commit narcic
+    fi
     # The core also caches its last gateway in *-lastconn.toml and
     # reuses it even with no --peer (verified on R2S: cached
     # 162.159.199.1:8095 still works per core probe, yet no TCP
@@ -898,7 +931,7 @@ start_aether(){
     # the last-connection cache, never identity/key files.
     rm -f "$BASE/aether-keys/aether-masque-lastconn.toml" "$BASE/aether-keys/aether-lastconn.toml"
     log_add INFO aether "core lastconn gateway cache cleared for fresh hunt (identity keys untouched)"
-    if NARCIC_PEER_RETRY=1 start_aether; then
+    if NARCIC_PEER_RETRY=$((${NARCIC_PEER_RETRY:-0}+1)) start_aether; then
       if [ "$proto" = masque ]; then
         _edge=$(grep -aEo 'using cloudflare edge [0-9.]+:[0-9]+' "$LOGF" 2>/dev/null | tail -1 | awk '{print $4}')
         if [ -n "$_edge" ]; then
