@@ -13,7 +13,7 @@ uci set dhcp.lan.ra='disabled'; uci set dhcp.lan.dhcpv6='disabled'; uci commit d
 rm -rf /tmp/luci-* /var/run/luci-* 2>/dev/null
 sed -i '\#^/etc/narcic/$#d' /etc/sysupgrade.conf 2>/dev/null
 mkdir -p /etc/narcic/profiles; chmod 700 /etc/narcic/profiles
-for p in /etc/config/narcic /etc/narcic/aether-keys/ /etc/narcic/profiles/ /etc/narcic/backup/ /etc/config/wireless; do
+for p in /etc/config/narcic /etc/narcic/aether-keys/ /etc/narcic/profiles/ /etc/narcic/backup/ /etc/config/wireless /etc/narcic/tailscale/ /etc/config/firewall; do
   grep -qx "$p" /etc/sysupgrade.conf 2>/dev/null || echo "$p" >>/etc/sysupgrade.conf
 done
 printf '%s [INFO] [update] Narcic %s first boot, timezone Asia/Tehran, NTP on (not yet synced), LuCI cache cleared\n' "$(TZ='<+0330>-3:30' date '+%Y-%m-%d %H:%M:%S')" "$(cat /etc/narcic/version 2>/dev/null)" >>/etc/narcic/narcic.log
@@ -22,7 +22,26 @@ printf '%s [INFO] [update] Narcic %s first boot, timezone Asia/Tehran, NTP on (n
 if [ "$(uci -q get narcic.main.bridge_enabled)" != 1 ]; then
   /etc/init.d/tailscale disable >/dev/null 2>&1; /etc/init.d/tailscale stop >/dev/null 2>&1; killall tailscaled 2>/dev/null
   rm -f /etc/narcic/tailscale/pairing
+  uci -q delete firewall.narcic_bridge_luci; uci -q delete firewall.narcic_bridge_ssh; uci -q delete firewall.narcic_bridge; uci commit firewall
+else
+  # Bridge on: tailnet-only firewall zone (tailscale0 -> LuCI/SSH),
+  # re-applied after update/reboot. No forwarding, no WAN exposure.
+  uci -q delete firewall.narcic_bridge; uci -q delete firewall.narcic_bridge_luci; uci -q delete firewall.narcic_bridge_ssh
+  uci set firewall.narcic_bridge=zone; uci set firewall.narcic_bridge.name='narcic_bridge'
+  uci set firewall.narcic_bridge.device='tailscale0'; uci set firewall.narcic_bridge.input='REJECT'
+  uci set firewall.narcic_bridge.output='ACCEPT'; uci set firewall.narcic_bridge.forward='REJECT'; uci set firewall.narcic_bridge.masq='0'
+  uci set firewall.narcic_bridge_luci=rule; uci set firewall.narcic_bridge_luci.name='Narcic-Bridge-LuCI'
+  uci set firewall.narcic_bridge_luci.src='narcic_bridge'; uci set firewall.narcic_bridge_luci.proto='tcp'
+  uci set firewall.narcic_bridge_luci.dest_port='80 443'; uci set firewall.narcic_bridge_luci.target='ACCEPT'
+  uci set firewall.narcic_bridge_ssh=rule; uci set firewall.narcic_bridge_ssh.name='Narcic-Bridge-SSH'
+  uci set firewall.narcic_bridge_ssh.src='narcic_bridge'; uci set firewall.narcic_bridge_ssh.proto='tcp'
+  uci set firewall.narcic_bridge_ssh.dest_port='22'; uci set firewall.narcic_bridge_ssh.target='ACCEPT'
+  uci commit firewall
+  /etc/init.d/tailscale enable >/dev/null 2>&1
+  ( sleep 10; /etc/init.d/firewall reload >/dev/null 2>&1; /etc/init.d/tailscale start >/dev/null 2>&1 ) >/dev/null 2>&1 &
 fi
+# LuCI/SSH listen on all interfaces (firewall decides who reaches them)
+uci -q delete dropbear.@dropbear[0].Interface; uci commit dropbear 2>/dev/null
 /etc/init.d/uhttpd enable >/dev/null 2>&1; /etc/init.d/rpcd enable >/dev/null 2>&1
 ( sleep 8; /etc/init.d/uhttpd start >/dev/null 2>&1 ) >/dev/null 2>&1 &
 for d in /sys/bus/usb/devices/*; do echo -1 >"$d/power/autosuspend" 2>/dev/null; echo on >"$d/power/control" 2>/dev/null; done
