@@ -194,10 +194,18 @@ bridge_rpcd_reload_deferred(){
 }
 bridge_pair_user_set(){
   command -v uci >/dev/null 2>&1 || return 1
+  # v1.0.58: rpcd password must be a crypt hash (or $p$user), NOT
+  # plain text. v1.0.55-v1.0.57 stored the pairing code plain, so
+  # session login always returned permission denied [6] even with
+  # a fresh valid QR (proven on Reza R2S v1.0.57, 2026-12-27).
+  # uhttpd -m prints an md5-crypt hash rpcd accepts.
+  _hash=$(uhttpd -m "$1" 2>/dev/null)
+  case "$_hash" in '$1$'*|'$5$'*|'$6$'*) ;; *) _hash=$(mkpasswd -m md5 "$1" 2>/dev/null);; esac
+  case "$_hash" in '$1$'*|'$5$'*|'$6$'*) ;; *) log_add ERROR bridge "pairing login hash failed (uhttpd -m unavailable); QR not issued"; return 1;; esac
   uci -q delete rpcd.muse_pair
   uci set rpcd.muse_pair=login
   uci set rpcd.muse_pair.username='muse'
-  uci set rpcd.muse_pair.password="$1"
+  uci set rpcd.muse_pair.password="$_hash"
   uci add_list rpcd.muse_pair.read='luci-app-narcic'
   uci add_list rpcd.muse_pair.write='luci-app-narcic'
   uci commit rpcd
