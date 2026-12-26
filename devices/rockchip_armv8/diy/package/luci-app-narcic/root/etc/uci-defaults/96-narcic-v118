@@ -38,10 +38,19 @@ else
   uci set firewall.narcic_bridge_ssh.dest_port='22'; uci set firewall.narcic_bridge_ssh.target='ACCEPT'
   uci commit firewall
   /etc/init.d/tailscale enable >/dev/null 2>&1
-  ( sleep 10; /etc/init.d/firewall reload >/dev/null 2>&1; /etc/init.d/tailscale start >/dev/null 2>&1 ) >/dev/null 2>&1 &
+  # Wait for tailscale0/IP, then re-apply bridge firewall (fw4 zone
+  # is skipped if device absent at reload; boot/update race fix).
+  ( /etc/init.d/tailscale start >/dev/null 2>&1
+    i=0; while [ $i -lt 36 ]; do
+      [ -n "$(tailscale ip -4 2>/dev/null | head -1)" ] && break
+      sleep 5; i=$((i+1))
+    done
+    /usr/sbin/narcic-ctl bridge-status >/dev/null 2>&1
+  ) >/dev/null 2>&1 &
 fi
 # LuCI/SSH listen on all interfaces (firewall decides who reaches them)
 uci -q delete dropbear.@dropbear[0].Interface; uci commit dropbear 2>/dev/null
+uci -q get uhttpd.main.listen_http 2>/dev/null | grep -q '0.0.0.0:80' || { uci add_list uhttpd.main.listen_http='0.0.0.0:80'; uci commit uhttpd; }
 /etc/init.d/uhttpd enable >/dev/null 2>&1; /etc/init.d/rpcd enable >/dev/null 2>&1
 ( sleep 8; /etc/init.d/uhttpd start >/dev/null 2>&1 ) >/dev/null 2>&1 &
 for d in /sys/bus/usb/devices/*; do echo -1 >"$d/power/autosuspend" 2>/dev/null; echo on >"$d/power/control" 2>/dev/null; done
