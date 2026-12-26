@@ -609,7 +609,7 @@ start_aether(){
   tor_tick=$(uci_get aether_tor_tick); tor_mode=$(uci_get aether_tor_mode); tor_region=$(uci_get aether_tor_region)
   psi_conn=$(uci_get aether_psiphon_conn); case "$psi_conn" in auto|cdn|direct) ;; *) psi_conn=auto;; esac
   psi_cdn_ips=$(cdn_ip_list "$(uci_get aether_psiphon_cdn_ips)"); psi_cdn_sni=$(cdn_sni_list "$(uci_get aether_psiphon_cdn_sni)")
-  # Reza v1.0.42: Psiphon tick opens ONE drawer with TWO modes, like
+  # Reza v1.0.43: Psiphon tick opens ONE drawer with TWO modes, like
   # NarcicGateway AetherProfile carrierModes: chain = Aether ->
   # Psiphon (carrier inside Aether, exit Psiphon, previous behaviour
   # and default so old settings are preserved), only = Psiphon alone
@@ -732,8 +732,8 @@ start_aether(){
     # hunts gateways forever; SOCKS also opens briefly per attempt.
     # Count IR rejections in core log since launch; after 3, stop core
     # and fail clearly instead of looping. Poll exit within wait_s.
-    ex=""; exloc=""; ir_rejects=0; i=0
-    while [ $i -lt "$wait_s" ]; do
+    ex=""; exloc=""; ir_rejects=0; i=0; _deadline=$(($(date +%s)+wait_s))
+    while [ "$(date +%s)" -lt "$_deadline" ]; do
       ir_rejects=$(tail -n +"$((_logmark+1))" "$LOGF" 2>/dev/null | grep -c 'exit location IR rejected' || true)
       if [ "${ir_rejects:-0}" -ge 3 ]; then
         log_add WARN aether "mode=$lbl exit IR rejected ${ir_rejects}x (bounded stop, no endless gateway hunt); MASQUE plain exits in Iran - choose gool/WireGuard-over-MASQUE for foreign exit"
