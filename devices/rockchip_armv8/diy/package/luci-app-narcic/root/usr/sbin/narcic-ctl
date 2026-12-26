@@ -240,7 +240,135 @@ routing_up(){
   # no printf-octal domain bytes anywhere below.
   PROBE=${NARCIC_PROBE:-/usr/sbin/narcic-probe}
   dns_probe_nc_fallback(){ # name -> OK/FAIL line, plain nc TCP only
-    case "$1" in
+    
+# --- Xray menu (v1.0.53, like NarcicGateway ManualConfigSheet) ---
+# Settings live in UCI xray_* only; Aether/settings untouched.
+# Connect runs patterniha core SOCKS on 1819 (same carrier port the
+# existing sing-box LAN routing expects) and reuses routing_up.
+xray_save(){
+  _f=/tmp/narcic-xray.txt; [ -f "$_f" ] || { echo "Xray settings file missing"; return 1; }
+  _keys="link protocol remark address port userid encryption flow vmess_security alterid ss_method username network host path service_name header_type mode seed authority xhttp_extra kcp_mtu kcp_tti security sni alpn fingerprint public_key short_id spider_x ech cipher_suites allow_insecure finalmask dialmode mux mux_concurrency mux_xudp sniffing domain_strategy"
+  _i=1
+  for _k in $_keys; do
+    _v=$(sed -n "${_i}p" "$_f")
+    uci set "narcic.main.xray_$_k=$_v"
+    _i=$((_i+1))
+  done
+  uci commit narcic
+  log_add INFO xray "Xray settings saved protocol=$(uci_get xray_protocol) network=$(uci_get xray_network) security=$(uci_get xray_security) fingerprint=$(uci_get xray_fingerprint) dialMode=$([ -n "$(uci_get xray_dialmode)" ] && echo set || echo empty) finalMask=$([ -n "$(uci_get xray_finalmask)" ] && echo set || echo empty)"
+  echo "Xray settings saved"
+}
+xray_gen_config(){
+  mkdir -p /tmp/narcic
+  export XR_PROTOCOL="$(uci_get xray_protocol)" XR_ADDRESS="$(uci_get xray_address)" XR_PORT="$(uci_get xray_port)" \
+    XR_USERID="$(uci_get xray_userid)" XR_ENCRYPTION="$(uci_get xray_encryption)" XR_FLOW="$(uci_get xray_flow)" \
+    XR_VMESS_SECURITY="$(uci_get xray_vmess_security)" XR_ALTERID="$(uci_get xray_alterid)" XR_SS_METHOD="$(uci_get xray_ss_method)" \
+    XR_USERNAME="$(uci_get xray_username)" XR_NETWORK="$(uci_get xray_network)" XR_HOST="$(uci_get xray_host)" \
+    XR_PATH="$(uci_get xray_path)" XR_SERVICE="$(uci_get xray_service_name)" XR_HEADER="$(uci_get xray_header_type)" \
+    XR_MODE="$(uci_get xray_mode)" XR_SEED="$(uci_get xray_seed)" XR_AUTHORITY="$(uci_get xray_authority)" \
+    XR_XHTTP_EXTRA="$(uci_get xray_xhttp_extra)" XR_KCP_MTU="$(uci_get xray_kcp_mtu)" XR_KCP_TTI="$(uci_get xray_kcp_tti)" \
+    XR_SECURITY="$(uci_get xray_security)" XR_SNI="$(uci_get xray_sni)" XR_ALPN="$(uci_get xray_alpn)" \
+    XR_FINGERPRINT="$(uci_get xray_fingerprint)" XR_PUBLICKEY="$(uci_get xray_public_key)" XR_SHORTID="$(uci_get xray_short_id)" \
+    XR_SPIDERX="$(uci_get xray_spider_x)" XR_ECH="$(uci_get xray_ech)" XR_CIPHERS="$(uci_get xray_cipher_suites)" \
+    XR_INSECURE="$(uci_get xray_allow_insecure)" XR_FINALMASK="$(uci_get xray_finalmask)" XR_DIALMODE="$(uci_get xray_dialmode)" \
+    XR_MUX="$(uci_get xray_mux)" XR_MUX_CONC="$(uci_get xray_mux_concurrency)" XR_MUX_XUDP="$(uci_get xray_mux_xudp)" \
+    XR_SNIFFING="$(uci_get xray_sniffing)" XR_DOMAIN_STRATEGY="$(uci_get xray_domain_strategy)"
+  jq -n '
+    def s($v): ($v // "");
+    def n($v;$d): (try ($v|tonumber) catch $d);
+    def clean: with_entries(select(.value != null and .value != "" and .value != {} and .value != []));
+    (env.XR_PROTOCOL // "vless") as $proto
+    | (env.XR_NETWORK // "tcp") as $net
+    | (env.XR_SECURITY // "") as $sec
+    | {
+      log:{loglevel:"warning",access:"/tmp/narcic/xray-access.log",error:"/tmp/narcic/xray-error.log"},
+      inbounds:[{listen:"127.0.0.1",port:1819,protocol:"socks",settings:{udp:true},
+        sniffing:{enabled:(env.XR_SNIFFING=="1"),destOverride:["http","tls","quic"]}}],
+      outbounds:[(
+        {tag:"proxy",protocol:$proto,
+         settings:(
+           if $proto=="vless" then {vnext:[{address:env.XR_ADDRESS,port:n(env.XR_PORT;443),users:[{id:env.XR_USERID,encryption:(env.XR_ENCRYPTION//"none")} + (if env.XR_FLOW!="" then {flow:env.XR_FLOW} else {} end)]}]}
+           elif $proto=="vmess" then {vnext:[{address:env.XR_ADDRESS,port:n(env.XR_PORT;443),users:[{id:env.XR_USERID,alterId:n(env.XR_ALTERID;0),security:(env.XR_VMESS_SECURITY//"auto")}]}]}
+           elif $proto=="trojan" then {servers:[{address:env.XR_ADDRESS,port:n(env.XR_PORT;443),password:env.XR_USERID}]}
+           elif $proto=="shadowsocks" then {servers:[{address:env.XR_ADDRESS,port:n(env.XR_PORT;443),method:env.XR_SS_METHOD,password:env.XR_USERID}]}
+           elif $proto=="socks" then {servers:[{address:env.XR_ADDRESS,port:n(env.XR_PORT;1080),users:(if env.XR_USERNAME!="" then [{user:env.XR_USERNAME,pass:env.XR_USERID}] else [] end)}]}
+           elif $proto=="http" then {servers:[{address:env.XR_ADDRESS,port:n(env.XR_PORT;80),users:(if env.XR_USERNAME!="" then [{user:env.XR_USERNAME,pass:env.XR_USERID}] else [] end)}]}
+           else error("unsupported protocol") end),
+         streamSettings:({
+           network:$net,
+           security:(if $sec=="" then "none" else $sec end),
+           tlsSettings:(if $sec=="tls" then ({serverName:env.XR_SNI,fingerprint:env.XR_FINGERPRINT,alpn:(if env.XR_ALPN!="" then (env.XR_ALPN|split(",")) else null end),allowInsecure:(env.XR_INSECURE=="1"),echConfigList:env.XR_ECH,cipherSuites:env.XR_CIPHERS}|clean) else null end),
+           realitySettings:(if $sec=="reality" then ({serverName:env.XR_SNI,fingerprint:env.XR_FINGERPRINT,publicKey:env.XR_PUBLICKEY,shortId:env.XR_SHORTID,spiderX:env.XR_SPIDERX}|clean) else null end),
+           wsSettings:(if $net=="ws" then ({path:env.XR_PATH,headers:(if env.XR_HOST!="" then {Host:env.XR_HOST} else null end)}|clean) else null end),
+           grpcSettings:(if $net=="grpc" then ({serviceName:env.XR_SERVICE,multiMode:(env.XR_MODE=="multi"),authority:env.XR_AUTHORITY}|clean) else null end),
+           xhttpSettings:(if $net=="xhttp" then ({path:env.XR_PATH,host:env.XR_HOST,mode:env.XR_MODE,extra:(try (env.XR_XHTTP_EXTRA|fromjson) catch null)}|clean) else null end),
+           httpupgradeSettings:(if $net=="httpupgrade" then ({path:env.XR_PATH,host:env.XR_HOST}|clean) else null end),
+           kcpSettings:(if $net=="kcp" then ({mtu:n(env.XR_KCP_MTU;1350),tti:n(env.XR_KCP_TTI;50),header:{type:(if env.XR_HEADER=="" then "none" else env.XR_HEADER end)},seed:env.XR_SEED}|clean) else null end),
+           tcpSettings:(if $net=="tcp" and env.XR_HEADER=="http" then {header:{type:"http",request:{path:[(if env.XR_PATH=="" then "/" else env.XR_PATH end)],headers:(if env.XR_HOST!="" then {Host:[env.XR_HOST]} else {} end)}}} else null end),
+           sockopt:(if env.XR_DIALMODE!="" then {dialMode:env.XR_DIALMODE} else null end),
+           finalmask:(try (env.XR_FINALMASK|fromjson) catch null)
+         }|clean),
+         mux:(if env.XR_MUX=="1" then {enabled:true,concurrency:n(env.XR_MUX_CONC;8),xudpConcurrency:n(env.XR_MUX_XUDP;16),xudpProxyUDP443:"reject"} else null end)
+        }|clean
+      ),{tag:"direct",protocol:"freedom"}],
+      routing:{domainStrategy:(env.XR_DOMAIN_STRATEGY//"AsIs")}
+    }' > /tmp/narcic/xray.json 2>/tmp/narcic/xray-gen.log
+}
+xray_status(){
+  _pid=$(cat /tmp/narcic/xray.pid 2>/dev/null)
+  if [ -n "$_pid" ] && kill -0 "$_pid" 2>/dev/null && port_open; then
+    echo "connected pid=$_pid protocol=$(uci_get xray_protocol) exit=$(cat /tmp/narcic/exit_ip 2>/dev/null) $(/usr/bin/xray version 2>/dev/null | head -1)"
+  else
+    echo "disconnected protocol=$(uci_get xray_protocol) address=$([ -n "$(uci_get xray_address)" ] && echo set || echo empty) $(/usr/bin/xray version 2>/dev/null | head -1)"
+  fi
+}
+xray_disconnect(){
+  _pid=$(cat /tmp/narcic/xray.pid 2>/dev/null); [ -n "$_pid" ] && kill "$_pid" 2>/dev/null
+  sleep 1; [ -n "$_pid" ] && kill -9 "$_pid" 2>/dev/null; rm -f /tmp/narcic/xray.pid
+  routing_down; rm -f /tmp/narcic/exit_ip /tmp/narcic/exit_loc /tmp/narcic/since
+  conn_status 'idle:'
+  [ "$(uci_get kill_switch)" = 1 ] && killswitch_on || killswitch_off
+  log_add INFO xray "Xray disconnected by user"
+  echo "Xray disconnected"
+}
+xray_connect(){
+  [ -x /usr/bin/xray ] || { echo "Xray core missing"; log_add ERROR xray "connect failed: core missing"; return 1; }
+  [ -n "$(uci_get xray_address)" ] || { echo "Xray address is empty - import a link or fill server first"; return 1; }
+  [ -n "$(uci_get xray_userid)" ] || [ "$(uci_get xray_protocol)" = socks ] || [ "$(uci_get xray_protocol)" = http ] || { echo "Xray userId/password is empty"; return 1; }
+  if ! xray_gen_config; then echo "Xray config generation failed: $(tail -n 2 /tmp/narcic/xray-gen.log)"; log_add ERROR xray "config generation failed"; return 1; fi
+  if ! /usr/bin/xray run -test -c /tmp/narcic/xray.json >/tmp/narcic/xray-check.log 2>&1; then
+    echo "Xray config rejected by core: $(tail -n 3 /tmp/narcic/xray-check.log | tr '\n' ' ')"
+    log_add ERROR xray "config rejected by patterniha core"
+    return 1
+  fi
+  # Free carrier port 1819 without touching saved Aether settings.
+  routing_down; killall aether psiphon-tunnel-core lyrebird 2>/dev/null; sleep 1
+  _old=$(cat /tmp/narcic/xray.pid 2>/dev/null); [ -n "$_old" ] && kill "$_old" 2>/dev/null; sleep 1
+  : >/tmp/narcic/xray-error.log; : >/tmp/narcic/xray-access.log
+  /usr/bin/xray run -c /tmp/narcic/xray.json >>/tmp/narcic/xray-run.log 2>&1 &
+  echo $! >/tmp/narcic/xray.pid
+  _i=0; while [ $_i -lt 10 ]; do port_open && break; sleep 1; _i=$((_i+1)); done
+  if ! port_open; then echo "Xray did not listen on 1819: $(tail -n 3 /tmp/narcic/xray-error.log /tmp/narcic/xray-run.log 2>/dev/null | tr '\n' ' ')"; log_add ERROR xray "did not listen on 1819"; return 1; fi
+  _ex=$(exit_ip); _yt=$(curl -s -o /dev/null --max-time 10 --socks5-hostname 127.0.0.1:1819 -w '%{http_code}' https://www.youtube.com/generate_204 2>/dev/null)
+  if [ -z "$_ex" ]; then
+    echo "Xray started but no exit IP through tunnel (check config/server); YouTube=$_yt"
+    log_add ERROR xray "started but exit check failed youtube=${_yt:-none}"
+    return 1
+  fi
+  printf '%s' "$_ex" >/tmp/narcic/exit_ip; date +%s >/tmp/narcic/since
+  ROUTE_SOCKS=1819 ROUTE_NAME=Xray routing_up || { echo "Xray tunnel OK exit=$_ex but LAN routing failed"; log_add ERROR xray "tunnel ok but LAN routing failed"; return 1; }
+  conn_status "ok:100:Xray connected (exit $_ex)"
+  log_add INFO xray "Xray connected protocol=$(uci_get xray_protocol) network=$(uci_get xray_network) security=$(uci_get xray_security) fingerprint=$(uci_get xray_fingerprint) dialMode=$([ -n "$(uci_get xray_dialmode)" ] && echo set || echo empty) finalMask=$([ -n "$(uci_get xray_finalmask)" ] && echo set || echo empty) youtube=${_yt:-none}"
+  echo "Xray connected exit=$_ex YouTube=$_yt"
+}
+xray_log(){
+  echo "=== Xray status ==="; xray_status
+  echo "=== Xray error log ==="; tail -n 40 /tmp/narcic/xray-error.log 2>/dev/null
+  echo "=== Xray run log ==="; tail -n 20 /tmp/narcic/xray-run.log 2>/dev/null
+  echo "=== Narcic xray lines ==="; grep -i "xray" "$LOGF" 2>/dev/null | tail -n 30
+}
+
+case "$1" in
       youtube.com) _q='\0224\001\000\000\001\000\000\000\000\000\000\007youtube\003com\000\000\001\000\001'; _lo='\035';;
       www.youtube.com) _q='\0224\001\000\000\001\000\000\000\000\000\000\003www\007youtube\003com\000\000\001\000\001'; _lo='\041';;
       redirector.googlevideo.com) _q='\0224\001\000\000\001\000\000\000\000\000\000\012redirector\013googlevideo\003com\000\000\001\000\001'; _lo='\054';;
@@ -1530,6 +1658,11 @@ case "$1" in
  killswitch-status) echo "enabled=$(uci_get kill_switch) armed=$(killswitch_armed)" ;;
  ping-live) ping_live ;;
  xray-test) xray_test ;;
+ xray-save) xray_save ;;
+ xray-connect) xray_connect ;;
+ xray-disconnect) xray_disconnect ;;
+ xray-status) xray_status ;;
+ xray-log) xray_log ;;
  xray-version) /usr/bin/xray version 2>/dev/null | head -1 ;;
  status-json)
    watchdog_launch
