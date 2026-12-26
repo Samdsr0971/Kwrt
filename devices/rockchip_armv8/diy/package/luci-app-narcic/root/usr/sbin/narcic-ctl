@@ -1075,7 +1075,8 @@ start_aether(){
     if [ -n "$_next" ]; then
       uci set narcic.main.aether_server="${_next%:*}"; uci set narcic.main.aether_port="${_next##*:}"; uci commit narcic
     else
-      uci set narcic.main.aether_server=""; uci set narcic.main.aether_port=""; uci commit narcic
+      # v1.0.56: do not erase the saved endpoint on failure (settings loss); lastconn cache clear above is enough
+      log_add WARN aether "gateway hunt failed; saved endpoint preserved"
     fi
     # The core also caches its last gateway in *-lastconn.toml and
     # reuses it even with no --peer (verified on R2S: cached
@@ -1547,18 +1548,29 @@ update_apply(){
         upd_status "installing:$tag:$pct"; sleep 3
       done ) &
     log_add INFO update "installing $tag (config+identity kept)"
+    # v1.0.56 settings-preservation: stop_all sets enabled=0 and
+    # commits it, so the preserved config used to come back
+    # disconnected after every online update. Save the user state
+    # first and restore it before sysupgrade captures the config;
+    # init.d narcic then auto-connects after reboot if it was on.
+    _was_enabled=$(uci_get enabled)
     stop_all >/dev/null 2>&1
+    uci set "narcic.main.enabled=${_was_enabled:-0}"; uci commit narcic
+    log_add INFO update "user enabled state preserved across update enabled=${_was_enabled:-0}"
     sed -i '\#^/etc/narcic/$#d; \#^/etc/config/narcic$#d; \#^/etc/narcic/aether-keys/$#d; \#^/etc/narcic/profiles/$#d' /etc/sysupgrade.conf 2>/dev/null
     sed -i '\#^/etc/narcic/tailscale/$#d; \#^/etc/config/wireless$#d; \#^/etc/narcic/backup/$#d' /etc/sysupgrade.conf 2>/dev/null
     # Quarantine broken bridge state before update: a failed/invalid
     # bridge must never loop tailscaled across the reboot and block boot.
     if [ "$(uci_get bridge_enabled)" = 1 ] && ! tailscale ip -4 >/dev/null 2>&1; then
-      uci set narcic.main.bridge_enabled=0; uci commit narcic
-      rm -f "$BASE/tailscale/authkey" "$BASE/tailscale/pairing"
-      /etc/init.d/tailscale stop >/dev/null 2>&1; /etc/init.d/tailscale disable >/dev/null 2>&1; killall tailscaled 2>/dev/null
-      log_add WARN update "broken bridge state quarantined before update (bridge off, key/pairing cleared; other settings kept)"
+      # v1.0.56: a transient tailscale-ip failure at update time must
+      # NOT turn the bridge off or delete the stored auth key (that
+      # was a real settings-loss path). Only stop the daemon for the
+      # flash; bridge_enabled + key + pairing survive the update and
+      # first-boot re-applies the bridge firewall.
+      /etc/init.d/tailscale stop >/dev/null 2>&1; killall tailscaled 2>/dev/null
+      log_add WARN update "bridge daemon stopped for update only; bridge_enabled and stored key preserved"
     fi
-    printf '/etc/config/narcic\n/etc/narcic/aether-keys/\n/etc/narcic/profiles/\n/etc/narcic/backup/\n/etc/config/wireless\n/etc/narcic-ap.done\n/etc/narcic/tailscale/\n/etc/config/firewall\n' >>/etc/sysupgrade.conf
+    printf '/etc/config/narcic\n/etc/narcic/aether-keys/\n/etc/narcic/profiles/\n/etc/narcic/backup/\n/etc/config/wireless\n/etc/narcic-ap.done\n/etc/narcic/tailscale/\n/etc/config/firewall\n/etc/config/luci\n/etc/config/system\n/etc/config/network\n/etc/config/dhcp\n/etc/config/uhttpd\n/etc/config/dropbear\n/etc/config/rpcd\n/etc/passwd\n/etc/shadow\n/etc/group\n/etc/dropbear/\n' >>/etc/sysupgrade.conf
     sync
     sysupgrade /tmp/narcic/fw.img.gz >>"$LOGF" 2>&1
     # sysupgrade reboots on success; reaching here means it failed.

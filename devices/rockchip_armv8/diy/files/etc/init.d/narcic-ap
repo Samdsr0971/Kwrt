@@ -92,8 +92,11 @@ reconcile_wireless() {
 		keep=$(uci -q show wireless | sed -n "s/^wireless\.\([^.=]*\)=wifi-iface$/\1/p" | tail -n1)
 	fi
 	# Key priority: stored copy, present iface, stored-SSID iface, default.
-	key=$stored_key
-	[ -n "$key" ] || key=$(uci -q get "wireless.$keep.key")
+	# v1.0.56: password currently in wireless config wins over the
+	# stored copy, so a password changed in Kwrt Wi-Fi page is not
+	# reverted on boot/update. Stored copy is only a fallback.
+	key=$(uci -q get "wireless.$keep.key")
+	[ -n "$key" ] || key=$stored_key
 	if [ -z "$key" ] && [ -n "$stored_ssid" ]; then
 		for sec in $(uci -q show wireless | sed -n "s/^wireless\.\([^.=]*\)=wifi-iface$/\1/p"); do
 			if [ "$(uci -q get wireless.$sec.ssid)" = "$stored_ssid" ]; then key=$(uci -q get "wireless.$sec.key"); [ -n "$key" ] && break; fi
@@ -115,7 +118,9 @@ reconcile_wireless() {
 	uci set "wireless.$keep.key=$key"
 	uci -q delete "wireless.$keep.disabled"
 	uci set "wireless.$keepdev.disabled=0"
-	[ -n "$stored_ch" ] && uci set "wireless.$keepdev.channel=$stored_ch"
+	# v1.0.56: keep current channel; stored channel only fills empty/auto
+	_cur_ch=$(uci -q get "wireless.$keepdev.channel")
+	case "$_cur_ch" in ''|auto) [ -n "$stored_ch" ] && uci set "wireless.$keepdev.channel=$stored_ch";; esac
 	[ -n "$(uci -q get wireless.$keepdev.country)" ] || uci set "wireless.$keepdev.country=IR"
 	uci commit wireless
 	mkdir -p /tmp/narcic; printf '%s\n' "$keepdev" >/tmp/narcic/wifi-radio; printf '%s\n' "$keep" >/tmp/narcic/wifi-iface

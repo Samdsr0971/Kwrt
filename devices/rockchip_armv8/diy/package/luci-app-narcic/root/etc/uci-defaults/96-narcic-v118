@@ -10,12 +10,13 @@ printf '<+0330>-3:30\n' >/etc/TZ
 # Whole LuCI/Kwrt menu opens in English by default (Reza): migrate the
 # old 'auto' (browser language, Persian on his phone) to 'en' once.
 # An explicit later choice (fa/en) is preserved across updates.
-case "$(uci -q get luci.main.lang)" in
-  ''|auto) uci set luci.main.lang='en'; uci commit luci;;
-esac
+# v1.0.56: explicit language choice wins and survives updates.
+# Narcic language (fa/en) syncs whole LuCI; only a truly unset/auto
+# state defaults to English (Reza approved English default).
 case "$(uci -q get narcic.main.language)" in
-  fa|en) ;;
-  *) uci set narcic.main.language='en'; uci commit narcic 2>/dev/null;;
+  fa|en) uci set luci.main.lang="$(uci -q get narcic.main.language)"; uci commit luci;;
+  *) uci set narcic.main.language='en'; uci commit narcic 2>/dev/null
+     case "$(uci -q get luci.main.lang)" in ''|auto) uci set luci.main.lang='en'; uci commit luci;; esac;;
 esac
 uci set dhcp.lan.ra='disabled'; uci set dhcp.lan.dhcpv6='disabled'; uci commit dhcp
 /etc/init.d/sysntpd restart 2>/dev/null
@@ -23,7 +24,7 @@ uci set dhcp.lan.ra='disabled'; uci set dhcp.lan.dhcpv6='disabled'; uci commit d
 rm -rf /tmp/luci-* /var/run/luci-* 2>/dev/null
 sed -i '\#^/etc/narcic/$#d' /etc/sysupgrade.conf 2>/dev/null
 mkdir -p /etc/narcic/profiles; chmod 700 /etc/narcic/profiles
-for p in /etc/config/narcic /etc/narcic/aether-keys/ /etc/narcic/profiles/ /etc/narcic/backup/ /etc/config/wireless /etc/narcic-ap.done /etc/narcic/tailscale/ /etc/config/firewall; do
+for p in /etc/config/narcic /etc/narcic/aether-keys/ /etc/narcic/profiles/ /etc/narcic/backup/ /etc/config/wireless /etc/narcic-ap.done /etc/narcic/tailscale/ /etc/config/firewall /etc/config/luci /etc/config/system /etc/config/network /etc/config/dhcp /etc/config/uhttpd /etc/config/dropbear /etc/config/rpcd /etc/passwd /etc/shadow /etc/group /etc/dropbear/; do
   grep -qx "$p" /etc/sysupgrade.conf 2>/dev/null || echo "$p" >>/etc/sysupgrade.conf
 done
 printf '%s [INFO] [update] Narcic %s first boot, timezone Asia/Tehran, NTP on (not yet synced), LuCI cache cleared\n' "$(TZ='<+0330>-3:30' date '+%Y-%m-%d %H:%M:%S')" "$(cat /etc/narcic/version 2>/dev/null)" >>/etc/narcic/narcic.log
