@@ -689,7 +689,7 @@ jobs:
 
       - name: Download Kwrt ImageBuilder (prebuilt, no Kwrt rebuild)
         run: |
-          curl -fL --retry 3 -o /tmp/ib.tar.zst \
+          curl -fL --retry 8 --retry-delay 15 --retry-all-errors -o /tmp/ib.tar.zst \
             https://dl.openwrt.ai/releases/25.12/targets/rockchip/armv8/kwrt-imagebuilder-rockchip-armv8.Linux-x86_64.tar.zst
           ls -lh /tmp/ib.tar.zst
           mkdir -p ib && tar --zstd -xf /tmp/ib.tar.zst -C ib --strip-components=1
