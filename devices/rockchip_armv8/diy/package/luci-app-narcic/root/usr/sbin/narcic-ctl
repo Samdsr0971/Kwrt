@@ -182,6 +182,16 @@ bridge_fw_remove(){
 # narcic UCI). Before this the code was only a label and Muse login
 # depended on the router root password, so a changed root password
 # silently broke the bridge. Revoke/down/expiry removes the user.
+# v1.0.57: NEVER reload rpcd synchronously inside bridge-qr/revoke.
+# bridge-qr runs through rpcd fs.exec; SIGHUP makes rpcd freeze
+# sessions, cancel its uloop and re-exec itself, so the in-flight
+# exec reply (the QR itself) is cut off and the button looks dead
+# (Reza on v1.0.55: QR button does nothing; v1.0.54 worked because
+# it had no rpcd reload). Defer the reload detached, after the
+# reply has returned; sessions are frozen/thawed across respawn.
+bridge_rpcd_reload_deferred(){
+  ( trap '' HUP; sleep 3; /etc/init.d/rpcd reload >/dev/null 2>&1 || killall -HUP rpcd >/dev/null 2>&1 ) </dev/null >/dev/null 2>&1 &
+}
 bridge_pair_user_set(){
   command -v uci >/dev/null 2>&1 || return 1
   uci -q delete rpcd.muse_pair
@@ -191,13 +201,13 @@ bridge_pair_user_set(){
   uci add_list rpcd.muse_pair.read='luci-app-narcic'
   uci add_list rpcd.muse_pair.write='luci-app-narcic'
   uci commit rpcd
-  /etc/init.d/rpcd reload >/dev/null 2>&1 || killall -HUP rpcd >/dev/null 2>&1 || true
+  bridge_rpcd_reload_deferred
 }
 bridge_pair_user_clear(){
   command -v uci >/dev/null 2>&1 || return 0
   if uci -q get rpcd.muse_pair >/dev/null 2>&1; then
     uci -q delete rpcd.muse_pair; uci commit rpcd
-    /etc/init.d/rpcd reload >/dev/null 2>&1 || killall -HUP rpcd >/dev/null 2>&1 || true
+    bridge_rpcd_reload_deferred
     log_add INFO bridge "pairing login user removed (revoked/expired/bridge off)"
   fi
 }
