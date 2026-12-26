@@ -26,39 +26,100 @@ usb_diag() {
 	command -v lsusb >/dev/null && lsusb 2>/dev/null | while IFS= read -r l; do nlog INFO "lsusb $l"; done
 	dmesg 2>/dev/null | grep -iE 'usb|firmware|ieee80211|rtl8|ath9k|carl9170' | tail -n 15 | while IFS= read -r l; do nlog INFO "dmesg $l"; done
 }
+present_radio() {
+	# Echo the UCI wifi-device section for a phy that is ACTUALLY
+	# present in /sys/class/ieee80211, matched by phy name, MAC, or
+	# UCI path suffix against the phy device sysfs path (usb3/...).
+	# v1.0.32 bug: reconcile chose by stored SSID/psk2 alone, kept
+	# stale radio0 (usb2, not present) and disabled the real dongle
+	# radio1 (usb3) -> AP completely off. Presence wins, always.
+	for phy in /sys/class/ieee80211/*; do
+		[ -e "$phy" ] || continue
+		phyname=$(basename "$phy")
+		devpath=$(readlink -f "$phy/device" 2>/dev/null)
+		phymac=$(cat "$phy/macaddress" 2>/dev/null | tr 'A-F' 'a-f')
+		for sec in $(uci -q show wireless | sed -n "s/^wireless\.\([^.=]*\)=wifi-device$/\1/p"); do
+			uphy=$(uci -q get "wireless.$sec.phy")
+			[ -n "$uphy" ] && [ "$uphy" = "$phyname" ] && { echo "$sec"; return 0; }
+			umac=$(uci -q get "wireless.$sec.macaddr" | tr 'A-F' 'a-f')
+			[ -n "$umac" ] && [ -n "$phymac" ] && [ "$umac" = "$phymac" ] && { echo "$sec"; return 0; }
+			upath=$(uci -q get "wireless.$sec.path")
+			[ -n "$upath" ] && [ -n "$devpath" ] || continue
+			case "$devpath" in *"/$upath"|*"/$upath/"*) echo "$sec"; return 0;; esac
+			case "$upath" in /*) case "$devpath" in "$upath"|"$upath"/*) echo "$sec"; return 0;; esac;; esac
+		done
+	done
+	# Fallback: unique USB-bus (usbN) match between UCI path and a
+	# present phy device path, only when exactly one radio matches.
+	match=""; count=0
+	for phy in /sys/class/ieee80211/*; do
+		[ -e "$phy" ] || continue
+		devpath=$(readlink -f "$phy/device" 2>/dev/null)
+		bus=$(printf '%s' "$devpath" | sed -n 's#.*/\(usb[0-9][0-9]*\)/.*#\1#p')
+		[ -n "$bus" ] || continue
+		for sec in $(uci -q show wireless | sed -n "s/^wireless\.\([^.=]*\)=wifi-device$/\1/p"); do
+			upath=$(uci -q get "wireless.$sec.path")
+			case "/$upath/" in *"/$bus/"*) match=$sec; count=$((count+1));; esac
+		done
+	done
+	[ "$count" = 1 ] && echo "$match"
+}
 reconcile_wireless() {
-	# v1.0.32: remove stale radio/iface entries (e.g. Kwrt open AP)
-	# keeping only the real dongle AP: stored SSID first, then the
-	# psk2 AP on a radio that exists in /sys/class/ieee80211.
-	# Reza SSID/password/channel are preserved; never leave open AP.
+	# Keep ONLY the present dongle radio/iface enabled, with stored
+	# SSID/key/channel and psk2; stale radios/ifaces are disabled
+	# (not deleted). If no present phy matches, touch NOTHING:
+	# never disable the actual dongle. Key is never logged.
 	[ -s /etc/config/wireless ] || return 0
 	stored_ssid=$(uci -q get narcic.main.wifi_ssid); stored_key=$(uci -q get narcic.main.wifi_key)
-	stored_enc=$(uci -q get narcic.main.wifi_encryption); stored_ch=$(uci -q get narcic.main.wifi_channel)
-	keep=""; keepdev=""
+	stored_ch=$(uci -q get narcic.main.wifi_channel)
+	keepdev=$(present_radio)
+	if [ -z "$keepdev" ] && ls /sys/class/ieee80211 2>/dev/null | grep -q .; then
+		wifi config >/dev/null 2>&1; keepdev=$(present_radio)
+	fi
+	if [ -z "$keepdev" ]; then
+		nlog WARN "dongle phy not present or unmatched in wireless config; wireless untouched (never disable actual dongle)"
+		return 0
+	fi
+	keep=""
 	for sec in $(uci -q show wireless | sed -n "s/^wireless\.\([^.=]*\)=wifi-iface$/\1/p"); do
+		[ "$(uci -q get wireless.$sec.device)" = "$keepdev" ] || continue
 		[ "$(uci -q get wireless.$sec.mode)" = ap ] || continue
 		if [ -n "$stored_ssid" ] && [ "$(uci -q get wireless.$sec.ssid)" = "$stored_ssid" ]; then keep=$sec; break; fi
-		case "$(uci -q get wireless.$sec.encryption)" in psk2|psk2+ccmp|sae|sae-mixed) [ -z "$keep" ] && keep=$sec;; esac
+		[ -z "$keep" ] && keep=$sec
 	done
-	[ -n "$keep" ] || return 0
-	keepdev=$(uci -q get "wireless.$keep.device")
+	if [ -z "$keep" ]; then
+		uci add wireless wifi-iface >/dev/null
+		keep=$(uci -q show wireless | sed -n "s/^wireless\.\([^.=]*\)=wifi-iface$/\1/p" | tail -n1)
+	fi
+	# Key priority: stored copy, present iface, stored-SSID iface, default.
+	key=$stored_key
+	[ -n "$key" ] || key=$(uci -q get "wireless.$keep.key")
+	if [ -z "$key" ] && [ -n "$stored_ssid" ]; then
+		for sec in $(uci -q show wireless | sed -n "s/^wireless\.\([^.=]*\)=wifi-iface$/\1/p"); do
+			if [ "$(uci -q get wireless.$sec.ssid)" = "$stored_ssid" ]; then key=$(uci -q get "wireless.$sec.key"); [ -n "$key" ] && break; fi
+		done
+	fi
+	[ -n "$key" ] || key=narcic1234
+	ssid=$stored_ssid; [ -n "$ssid" ] || ssid=$(uci -q get "wireless.$keep.ssid"); [ -n "$ssid" ] || ssid=NarcicGateway
 	for sec in $(uci -q show wireless | sed -n "s/^wireless\.\([^.=]*\)=wifi-iface$/\1/p"); do
-		[ "$sec" = "$keep" ] || { uci -q delete "wireless.$sec"; nlog INFO "stale wifi-iface $sec removed (only real dongle AP kept)"; }
+		[ "$sec" = "$keep" ] || { uci set "wireless.$sec.disabled=1"; nlog INFO "stale wifi-iface $sec disabled (present dongle $keepdev/$keep kept)"; }
 	done
 	for sec in $(uci -q show wireless | sed -n "s/^wireless\.\([^.=]*\)=wifi-device$/\1/p"); do
-		[ "$sec" = "$keepdev" ] || { uci -q delete "wireless.$sec"; nlog INFO "stale wifi-device $sec removed"; }
+		[ "$sec" = "$keepdev" ] || { uci set "wireless.$sec.disabled=1"; nlog INFO "stale wifi-device $sec disabled (not present)"; }
 	done
-	# Never open: enforce psk2 with stored/existing/default key.
-	key=$(uci -q get "wireless.$keep.key"); [ -n "$key" ] || key=$stored_key; [ -n "$key" ] || key=narcic1234
-	uci set "wireless.$keep.encryption=${stored_enc:-psk2}"
-	case "$(uci -q get wireless.$keep.encryption)" in none|"") uci set "wireless.$keep.encryption=psk2";; esac
+	uci set "wireless.$keep.device=$keepdev"
+	uci set "wireless.$keep.mode=ap"
+	uci set "wireless.$keep.network=lan"
+	uci set "wireless.$keep.ssid=$ssid"
+	uci set "wireless.$keep.encryption=psk2"
 	uci set "wireless.$keep.key=$key"
-	[ -n "$stored_ssid" ] && uci set "wireless.$keep.ssid=$stored_ssid"
-	[ -n "$keepdev" ] && [ -n "$stored_ch" ] && uci set "wireless.$keepdev.channel=$stored_ch"
-	[ -n "$keepdev" ] && uci set "wireless.$keepdev.disabled=0"
 	uci -q delete "wireless.$keep.disabled"
+	uci set "wireless.$keepdev.disabled=0"
+	[ -n "$stored_ch" ] && uci set "wireless.$keepdev.channel=$stored_ch"
+	[ -n "$(uci -q get wireless.$keepdev.country)" ] || uci set "wireless.$keepdev.country=IR"
 	uci commit wireless
-	nlog INFO "wireless reconciled: only dongle AP kept ssid=$(uci -q get wireless.$keep.ssid) enc=$(uci -q get wireless.$keep.encryption) (SSID/رمز/کانال حفظ شد)"
+	mkdir -p /tmp/narcic; printf '%s\n' "$keepdev" >/tmp/narcic/wifi-radio; printf '%s\n' "$keep" >/tmp/narcic/wifi-iface
+	nlog INFO "wireless reconciled present dongle radio=$keepdev iface=$keep ssid=$ssid enc=psk2 channel=$(uci -q get wireless.$keepdev.channel) stale disabled, key not logged (SSID/رمز/کانال حفظ شد)"
 }
 setup_ap() {
 	for m in rtl8xxxu rtl8192cu ath9k_htc carl9170; do modprobe "$m" 2>/dev/null; done
@@ -83,7 +144,9 @@ setup_ap() {
 	fi
 
 	reconcile_wireless
-	radio="$(uci -q show wireless | sed -n "s/^wireless\.\([^.=]*\)=wifi-device$/\1/p" | head -n1)"
+	radio=$(cat /tmp/narcic/wifi-radio 2>/dev/null)
+	[ -n "$radio" ] || radio=$(present_radio)
+	[ -n "$radio" ] || radio="$(uci -q show wireless | sed -n "s/^wireless\.\([^.=]*\)=wifi-device$/\1/p" | head -n1)"
 	if [ -z "$radio" ]; then
 		nlog ERROR "رادیوی وای‌فای در کانفیگ wireless پیدا نشد"
 		return 1
@@ -91,7 +154,9 @@ setup_ap() {
 
 	# Single source of AP defaults, idempotent: never wipe user ifaces.
 	local iface
-	iface="$(uci -q show wireless | sed -n "s/^wireless\.\([^.=]*\)=wifi-iface$/\1/p" | head -n1)"
+	iface=$(cat /tmp/narcic/wifi-iface 2>/dev/null)
+	[ -n "$iface" ] && [ "$(uci -q get wireless.$iface.device)" = "$radio" ] || iface=""
+	[ -n "$iface" ] || iface="$(uci -q show wireless | sed -n "s/^wireless\.\([^.=]*\)=wifi-iface$/\1/p" | head -n1)"
 	if [ -n "$iface" ] && [ -n "$(uci -q get "wireless.$iface.ssid")" ]; then
 		# v1.0.18: after sysupgrade the preserved wireless config can
 		# have radio/iface disabled; SSID/password/channel are kept,

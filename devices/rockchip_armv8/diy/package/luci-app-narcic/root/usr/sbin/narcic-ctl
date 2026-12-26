@@ -1116,14 +1116,42 @@ case "$1" in
    # Find the dongle AP interface (mode=ap), not blindly @wifi-iface[0].
    [ -s /etc/config/wireless ] || wifi config >/dev/null 2>&1
    iface=""; dev=""
-   # v1.0.32: stale Kwrt radio/iface (SSID Kwrt, open) must not win
-   # over Reza's real dongle AP. Prefer stored SSID, then psk2 AP.
-   _stored=$(uci_get wifi_ssid)
-   for sec in $(uci -q show wireless | sed -n "s/^wireless\.\([^.=]*\)=wifi-iface$/\1/p"); do
-     [ "$(uci -q get wireless.$sec.mode)" = ap ] || continue
-     if [ -n "$_stored" ] && [ "$(uci -q get wireless.$sec.ssid)" = "$_stored" ]; then iface=$sec; break; fi
-     case "$(uci -q get wireless.$sec.encryption)" in psk2|psk2+ccmp|sae|sae-mixed) [ -z "$iface" ] && iface=$sec;; esac
+   # v1.0.33: present dongle radio wins (phy/path/mac match in
+   # /sys/class/ieee80211), never stale stored-SSID radio (v1.0.32
+   # kept stale usb2 radio0, disabled real usb3 radio1, AP off).
+   _stored=$(uci_get wifi_ssid); _pdev=""
+   for phy in /sys/class/ieee80211/*; do
+     [ -e "$phy" ] || continue
+     _phyname=$(basename "$phy"); _devpath=$(readlink -f "$phy/device" 2>/dev/null)
+     _phymac=$(cat "$phy/macaddress" 2>/dev/null | tr 'A-F' 'a-f')
+     for sec in $(uci -q show wireless | sed -n "s/^wireless\.\([^.=]*\)=wifi-device$/\1/p"); do
+       [ "$(uci -q get wireless.$sec.phy)" = "$_phyname" ] && _pdev=$sec
+       _umac=$(uci -q get "wireless.$sec.macaddr" | tr 'A-F' 'a-f')
+       [ -n "$_umac" ] && [ "$_umac" = "$_phymac" ] && _pdev=$sec
+       _upath=$(uci -q get "wireless.$sec.path")
+       if [ -n "$_upath" ] && [ -n "$_devpath" ]; then
+         case "$_devpath" in *"/$_upath"|*"/$_upath/"*) _pdev=$sec;; esac
+       fi
+       [ -n "$_pdev" ] && break
+     done
+     [ -n "$_pdev" ] && break
    done
+   if [ -n "$_pdev" ]; then
+     for sec in $(uci -q show wireless | sed -n "s/^wireless\.\([^.=]*\)=wifi-iface$/\1/p"); do
+       [ "$(uci -q get wireless.$sec.device)" = "$_pdev" ] || continue
+       [ "$(uci -q get wireless.$sec.mode)" = ap ] || continue
+       if [ -n "$_stored" ] && [ "$(uci -q get wireless.$sec.ssid)" = "$_stored" ]; then iface=$sec; break; fi
+       [ -z "$iface" ] && iface=$sec
+     done
+     dev=$_pdev
+   fi
+   if [ -z "$iface" ]; then
+     for sec in $(uci -q show wireless | sed -n "s/^wireless\.\([^.=]*\)=wifi-iface$/\1/p"); do
+       [ "$(uci -q get wireless.$sec.mode)" = ap ] || continue
+       if [ -n "$_stored" ] && [ "$(uci -q get wireless.$sec.ssid)" = "$_stored" ]; then iface=$sec; break; fi
+       case "$(uci -q get wireless.$sec.encryption)" in psk2|psk2+ccmp|sae|sae-mixed) [ -z "$iface" ] && iface=$sec;; esac
+     done
+   fi
    if [ -z "$iface" ]; then
      for sec in $(uci -q show wireless | sed -n "s/^wireless\.\([^.=]*\)=wifi-iface$/\1/p"); do
        if [ "$(uci -q get wireless.$sec.mode)" = ap ]; then iface=$sec; break; fi
@@ -1133,13 +1161,17 @@ case "$1" in
    [ -n "$iface" ] && dev=$(uci -q get "wireless.$iface.device")
    [ -n "$dev" ] || dev=$(uci -q show wireless | sed -n "s/^wireless\.\([^.=]*\)=wifi-device$/\1/p" | head -1)
    if [ "$1" = wifi-json ]; then
-     ssid=$(uci -q get "wireless.$iface.ssid"); key=$(uci -q get "wireless.$iface.key")
+     ssid=$(uci -q get "wireless.$iface.ssid")
+     # Wi-Fi key is NEVER printed: wifi-json stdout leaked it to any
+     # log/bridge capture. Panel shows saved placeholder; empty
+     # password on save keeps the existing key (wifi-set logic).
+     key_set=0; [ -n "$(uci -q get "wireless.$iface.key")" ] && key_set=1
      ch=$(uci -q get "wireless.$dev.channel"); [ -n "$ch" ] || ch=auto
      dis=$(uci -q get "wireless.$dev.disabled"); en=1; [ "$dis" = 1 ] && en=0
      dongle=0; ls /sys/class/ieee80211/*/device/driver >/dev/null 2>&1 && dongle=1
      present=0; [ -n "$iface" ] && present=1
-     printf '{"ssid":"%s","key":"%s","channel":"%s","dongle":%s,"present":%s,"enabled":%s,"on":%s}\n' \
-       "$(json_esc "$ssid")" "$(json_esc "$key")" "$ch" "$dongle" "$present" "$en" "$en"
+     printf '{"ssid":"%s","key":"","key_set":%s,"channel":"%s","dongle":%s,"present":%s,"enabled":%s,"on":%s,"radio":"%s","iface":"%s"}\n' \
+       "$(json_esc "$ssid")" "$key_set" "$ch" "$dongle" "$present" "$en" "$en" "$(json_esc "$dev")" "$(json_esc "$iface")"
      exit 0
    fi
    ssid=$(sed -n 1p /tmp/narcic-wifi.txt); pass=$(sed -n 2p /tmp/narcic-wifi.txt)

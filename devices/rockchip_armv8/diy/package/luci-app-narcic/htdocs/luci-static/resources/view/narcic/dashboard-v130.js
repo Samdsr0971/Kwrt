@@ -805,7 +805,7 @@ function initPanel(root) {
 	});
 	var wf = PANEL.wifi || {};
 	if ($('#wifi-ssid')) $('#wifi-ssid').value = wf.ssid || 'NarcicGateway';
-	if ($('#wifi-pass')) $('#wifi-pass').value = wf.key || '';
+	if ($('#wifi-pass')) { $('#wifi-pass').value = ''; $('#wifi-pass').placeholder = wf.key_set ? 'رمز ذخیره‌شده است — خالی = حفظ رمز قبلی، برای تغییر رمز جدید بنویسید' : 'رمز وای‌فای (۸ تا ۶۳ حرف)'; }
 	if ($('#wifi-channel')) $('#wifi-channel').value = String(wf.channel || 'auto');
 	if ($('#wifi-on')) $('#wifi-on').checked = wf.present ? !!wf.enabled : true;
 	var wifiWarn = $('#wifi-warn');

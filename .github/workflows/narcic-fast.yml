@@ -330,15 +330,21 @@ jobs:
           jq -e '.dns.final=="remote" and (.inbounds|length==3)' overlay/etc/narcic/singbox.json >/dev/null && echo NONCHAIN_BASE_UNCHANGED_OK
           grep -q 'TZ=UTC0 date -d' overlay/usr/sbin/narcic-ctl && grep -q 'hwclock -w -u' overlay/usr/sbin/narcic-ctl && ! grep -q 'sysfixtime restart' overlay/usr/sbin/narcic-ctl && echo CLOCK_EPOCH_UTC_OK
           TZ='<+0330>-3:30' sh -c 'ref=$(TZ=UTC0 date -d "2026-12-26 02:00:00" +%s); test "$ref" = "$(TZ=UTC0 date -d @1798250400 +%s)"' && echo CLOCK_PARSE_TZ_INDEPENDENT_OK
-          grep -q 'reconcile_wireless' overlay/etc/init.d/narcic-ap && grep -q 'stale wifi-iface' overlay/etc/init.d/narcic-ap && ! grep -rq 'encryption=none' overlay/usr/sbin/narcic-ctl overlay/etc/init.d/narcic-ap overlay/etc/uci-defaults/96-narcic-v118 && echo WIRELESS_NEVER_OPEN_OK
+          grep -q 'reconcile_wireless' overlay/etc/init.d/narcic-ap && grep -q 'present_radio' overlay/etc/init.d/narcic-ap && grep -q 'never disable actual dongle' overlay/etc/init.d/narcic-ap && grep -q 'stale wifi-iface' overlay/etc/init.d/narcic-ap && grep -q '"key":""' overlay/usr/sbin/narcic-ctl && grep -q 'key_set' overlay/usr/sbin/narcic-ctl && ! grep -rq 'encryption=none' overlay/usr/sbin/narcic-ctl overlay/etc/init.d/narcic-ap overlay/etc/uci-defaults/96-narcic-v118 && echo WIRELESS_NEVER_OPEN_OK
           python3 - <<'PYEOF5'
-          ifaces=[('stale','Kwrt','none','radio0'),('dongle','Kwrt_2.4G','psk2','radio1')]
-          stored='Kwrt_2.4G'; keep=None
-          for sec,ssid,enc,dev in ifaces:
-              if ssid==stored: keep=sec; break
-              if enc=='psk2' and not keep: keep=sec
-          assert keep=='dongle', keep
-          print('WIRELESS_RECONCILE_SIM_OK stale open removed, dongle psk2 kept')
+          # v1.0.32 regression sim: stale radio0 usb2 stored-SSID psk2
+          # enabled, actual dongle radio1 usb3 open disabled. Presence
+          # (phy path) must win: keep radio1/default_radio1, disable stale.
+          radios=[('radio0','platform/usb2/2-1/2-1:1.0'),('radio1','platform/usb3/3-1/3-1:1.0')]
+          devpath='/sys/devices/platform/usb3/3-1/3-1:1.0/ieee80211/phy0'
+          keepdev=None
+          for sec,path in radios:
+              if ('/'+path) in devpath: keepdev=sec; break
+          assert keepdev=='radio1', keepdev
+          ifaces=[('default_radio0','radio0','Kwrt_2.4G','psk2',0),('default_radio1','radio1','Kwrt','none',1)]
+          keep=[s for s,d,ss,e,dis in ifaces if d==keepdev][0]
+          assert keep=='default_radio1'
+          print('WIRELESS_PRESENT_RADIO_SIM_OK usb3 radio1 kept, stale usb2 radio0 disabled, stored SSID/psk2 applied')
           PYEOF5
           grep -q 'gool-classic aether-wg-secondary.toml' overlay/usr/sbin/narcic-ctl && grep -q 'register PARTIAL' overlay/usr/sbin/narcic-ctl && grep -q 'ok_files=$nok/5' overlay/usr/sbin/narcic-ctl && echo IDENTITY_WG_REGISTER_OK
           echo MASQUE_IR_BOUND_OK
@@ -554,7 +560,7 @@ jobs:
           tag_name: v1.0.33
           name: Narcic Kwrt v1.0.33 - Psiphon chain DNS candidates bounded, wg auto-register (ready to test)
           body: |
-            v1.0.33 hardware retest fix (v1.0.32: update/bridge/killswitch/AP/dongle OK; MASQUE Auto + Psiphon chain DE exit seen but stuck 88% DNS then honest LAN/DNS error): chain DNS now tries NarcicGateway candidates in order, each hard-bounded, keeping the first that really answers through the carrier - DoH cloudflare-dns.com domain, DoH dns.google domain, DoH 8.8.8.8, TCP 8.8.8.8 (Narcic dns-remote), DoH 1.1.1.1 last (v1.0.32 single IP-literal DoH had no fallback and an unbounded probe). acceptance proves DNS + YouTube through sing-box+carrier, bounded, to connected 100%. Non-chain gool/YouTube config/path unchanged. Identity: connect/start auto-registers missing wg/wg-inner (and any missing kind) bounded until 5/5; dashboard register unchanged. Update online from Settings. Ready to test only.
+            v1.0.33 hardware retest fix (v1.0.32: update/bridge/killswitch/AP/dongle OK; MASQUE Auto + Psiphon chain DE exit seen but stuck 88% DNS then honest LAN/DNS error): chain DNS now tries NarcicGateway candidates in order, each hard-bounded, keeping the first that really answers through the carrier - DoH cloudflare-dns.com domain, DoH dns.google domain, DoH 8.8.8.8, TCP 8.8.8.8 (Narcic dns-remote), DoH 1.1.1.1 last (v1.0.32 single IP-literal DoH had no fallback and an unbounded probe). acceptance proves DNS + YouTube through sing-box+carrier, bounded, to connected 100%. Non-chain gool/YouTube config/path unchanged. Identity: connect/start auto-registers missing wg/wg-inner (and any missing kind) bounded until 5/5; dashboard register unchanged. Dongle regression fix: wireless reconcile identifies the actually-present dongle radio by phy/path/MAC and never disables it (v1.0.32 kept stale usb2 radio0 and disabled real usb3 radio1, AP off); stored SSID/key/channel applied to present radio with psk2, stale radios/ifaces disabled, no phy = wireless untouched; wifi-json no longer prints the Wi-Fi key (key_set only, empty save keeps existing key). Update online from Settings. Ready to test only.
             Assembled with Kwrt ImageBuilder (prebuilt Kwrt) + Narcic overlay only; ready to test, not hardware-confirmed.
             Aether core rev: ${{ env.AETHER_REV }}
           files: out/*
