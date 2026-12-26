@@ -4,7 +4,8 @@
 		"read": {
 			"uci": [ "narcic" ],
 			"file": {
-				"/usr/sbin/narcic-ctl *": [ "exec" ]
+				"/usr/sbin/narcic-ctl *": [ "exec" ],
+				"/usr/bin/qrencode": [ "exec" ]
 			}
 		},
 		"write": {
@@ -16,7 +17,8 @@
 				"/tmp/narcic-bridge-key.txt": [ "write" ],
 				"/tmp/narcic-gh-token.txt": [ "write" ],
 				"/tmp/narcic-windscribe.txt": [ "write" ],
-				"/usr/sbin/narcic-ctl *": [ "exec" ]
+				"/usr/sbin/narcic-ctl *": [ "exec" ],
+				"/usr/bin/qrencode": [ "exec" ]
 			}
 		}
 	}

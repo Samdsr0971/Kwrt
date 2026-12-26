@@ -8,7 +8,7 @@ mkdir -p "$BASE" /tmp/narcic 2>/dev/null; touch "$LOGF" 2>/dev/null
 uci_get(){ uci -q get "narcic.main.$1" 2>/dev/null; }
 LANG_SEL=$(uci_get language); [ -n "$LANG_SEL" ] || LANG_SEL=en
 msg(){ if [ "$LANG_SEL" = fa ]; then printf '%s' "$2"; else printf '%s' "$1"; fi; }
-redact(){ sed -E -e 's#(vless|vmess|trojan|ss|hysteria2|hy2)://[^ ]+#\1://[redacted]#g' -e 's/(password|passwd|token|secret|key)=[^ ]+/\1=[redacted]/gi' -e 's/tskey-[A-Za-z0-9_-]+/[tskey-redacted]/g' -e 's/(API key )[A-Za-z0-9_-]+/\1[redacted]/g' -e 's/(ghp_|github_pat_)[A-Za-z0-9_]+/[token-redacted]/g' -e 's/(Bearer )[A-Za-z0-9._-]+/\1[redacted]/g'; }
+redact(){ sed -E -e 's/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/[email-redacted]/g' -e 's/[A-Za-z0-9.-]+\.ts\.net/[tailnet-redacted]/g' -e 's/(ts2021|legacy)=\[[^]]*\]/\1=[redacted]/g' -e 's#\b(be|fe):[0-9A-Fa-f]{16,}#\1:[redacted]#g' -e 's#(vless|vmess|trojan|ss|hysteria2|hy2)://[^ ]+#\1://[redacted]#g' -e 's/(password|passwd|token|secret|key)=[^ ]+/\1=[redacted]/gi' -e 's/tskey-[A-Za-z0-9_-]+/[tskey-redacted]/g' -e 's/(API key )[A-Za-z0-9_-]+/\1[redacted]/g' -e 's/(ghp_|github_pat_)[A-Za-z0-9_]+/[token-redacted]/g' -e 's/(Bearer )[A-Za-z0-9._-]+/\1[redacted]/g'; }
 log_add(){ # level source message (identical line within 10s is folded)
   _lk="$1|$2|$3"; _now=$(date +%s)
   if [ -f /tmp/narcic/lastlog ]; then _lt=$(sed -n 1p /tmp/narcic/lastlog); _lm=$(sed -n 2p /tmp/narcic/lastlog)
@@ -22,7 +22,7 @@ log_add(){ # level source message (identical line within 10s is folded)
 }
 json_esc(){ printf '%s' "$1" | tr -d '\000-\010\013\014\016-\037' | sed 's/\\/\\\\/g; s/"/\\"/g' | tr '\n\r\t' '   '; }
 strip_ansi(){ esc=$(printf '\033'); sed "s/${esc}\[[0-9;]*[A-Za-z]//g; s/${esc}\][^\a]*\a//g"; }
-sanitize_log(){ strip_ansi | redact | sed -E \
+sanitize_log(){ strip_ansi | awk '{ if ($0 ~ /tailscaled|magicsock|endpoints changed|stun|portmap|peerapi/) gsub(/[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/,"[ip-redacted]"); print }' | redact | sed -E \
   -e 's/([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}/[mac-redacted]/g' \
   -e 's/\b10\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\b/[private-ip]/g' \
   -e 's/\b192\.168\.[0-9]{1,3}\.[0-9]{1,3}\b/[private-ip]/g' \
@@ -204,16 +204,33 @@ ensure_time(){
     log_add INFO time "timezone Asia/Tehran applied to panel+system (localtime/TZ), router time now $(TZ='<+0330>-3:30' date '+%Y-%m-%d %H:%M:%S %Z')"
     uci set system.ntp.enabled='1'; uci set system.ntp.enable_server='0'
     uci -q delete system.ntp.server; uci add_list system.ntp.server='0.openwrt.pool.ntp.org'; uci add_list system.ntp.server='1.openwrt.pool.ntp.org'; uci commit system 2>/dev/null
-    ( /etc/init.d/sysntpd restart >/dev/null 2>&1; sleep 8
-      hdr=$(curl -sI --max-time 8 https://api.github.com 2>/dev/null | sed -n 's/^[Dd]ate: //p' | tr -d '\r')
-      if [ -n "$hdr" ]; then
-        ref=$(date -u -d "$hdr" +%s 2>/dev/null); now=$(date +%s)
-        diff=$((now>ref?now-ref:ref-now))
-        if [ -n "$ref" ] && [ "$diff" -gt 300 ]; then
-          date -u -s "@$ref" >/dev/null 2>&1
-          log_add WARN time "clock was stale, corrected from HTTPS Date; Tehran time now $(TZ='<+0330>-3:30' date '+%Y-%m-%d %H:%M:%S')"
-        else log_add INFO time "NTP/clock verified against HTTPS Date, Tehran time $(TZ='<+0330>-3:30' date '+%Y-%m-%d %H:%M:%S')"; fi
-      else log_add WARN time "NTP kicked, HTTPS clock verify unavailable; Tehran time $(TZ='<+0330>-3:30' date '+%Y-%m-%d %H:%M:%S')"; fi
+    ( /etc/init.d/sysntpd restart >/dev/null 2>&1
+      # BusyBox date -d cannot parse RFC1123 HTTP Date reliably (it
+      # claimed verified while clock was Dec23 vs real Dec26).
+      # Parse fields ourselves into a format BusyBox understands.
+      parse_http_date(){ echo "$1" | awk '{split("Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec",m," "); for(i=1;i<=12;i++) if(m[i]==$3) mo=i; printf "%04d-%02d-%02d %s", $4, mo, $2, $5}'; }
+      synced=0; try=0
+      while [ $try -lt 12 ] && [ $synced -eq 0 ]; do
+        try=$((try+1)); sleep 10
+        hdr=$(curl -sI --max-time 8 https://api.github.com 2>/dev/null | sed -n 's/^[Dd]ate: //p' | tr -d '\r')
+        [ -n "$hdr" ] || hdr=$(curl -sI --max-time 8 https://www.cloudflare.com 2>/dev/null | sed -n 's/^[Dd]ate: //p' | tr -d '\r')
+        if [ -n "$hdr" ]; then
+          ref=$(date -u -d "$(parse_http_date "$hdr")" +%s 2>/dev/null); now=$(date +%s)
+          case "$ref" in ''|*[!0-9]*) ref=0;; esac
+          diff=$((now>ref?now-ref:ref-now))
+          if [ "$ref" -gt 1767225600 ] && [ "$diff" -gt 300 ]; then
+            date -u -s "@$ref" >/dev/null 2>&1; hwclock -w >/dev/null 2>&1
+            touch /etc/config/system 2>/dev/null
+            log_add WARN time "clock was stale, corrected from HTTPS Date; Tehran time now $(TZ='<+0330>-3:30' date '+%Y-%m-%d %H:%M:%S')"
+            synced=1
+          elif [ "$ref" -gt 1767225600 ]; then
+            log_add INFO time "NTP/clock verified against HTTPS Date, Tehran time $(TZ='<+0330>-3:30' date '+%Y-%m-%d %H:%M:%S')"
+            synced=1
+          fi
+        fi
+        [ $synced -eq 0 ] && log_add WARN time "NTP not synced yet (try $try/12), router Tehran time $(TZ='<+0330>-3:30' date '+%Y-%m-%d %H:%M:%S')"
+      done
+      [ $synced -eq 0 ] && log_add ERROR time "NTP/clock NOT synced after retries; check WAN/DNS, Tehran time $(TZ='<+0330>-3:30' date '+%Y-%m-%d %H:%M:%S')"
     ) >/dev/null 2>&1 &
   fi
   # sysfixtime/RTC: CST (+8) persisted in saved timestamp; after Tehran
@@ -470,7 +487,7 @@ connect_flow(){
   else log_add INFO identity "connect flow: keys already present ok_files=$nok"; fi
   progress 25 "در حال اتصال؛ اسکن Endpoint و Port"
   if scan_aether && [ -s /tmp/narcic/exit_ip ] && port_open; then progress 100 "متصل شد"; return 0; fi
-  # v1.0.26 truthfulness: scan finding an endpoint is NOT connected.
+  # v1.0.27 truthfulness: scan finding an endpoint is NOT connected.
   if [ -s "$BASE/scan-endpoints.txt" ]; then
     log_add WARN scan "connect flow: endpoint found but tunnel not verified; connecting with saved endpoint (no false connected)"
   else
@@ -701,7 +718,7 @@ update_check(){
   # JSON can belong to SHA256SUMS and made updates abort/mismatch).
   printf '%s' "$api" >/tmp/narcic/update-api.json
   tag=$(jq -r '.tag_name // empty' /tmp/narcic/update-api.json 2>/dev/null)
-  # v1.0.26: NO jq regex test() here - on Reza's v1.0.23 router the
+  # v1.0.27: NO jq regex test() here - on Reza's v1.0.23 router the
   # asset select returned empty (tag parsed, url empty) and update
   # aborted with asset/tag mismatch. contains/endswith need no
   # regex engine; grep fallback if jq itself fails.
@@ -1033,6 +1050,12 @@ case "$1" in
    case "$key" in tskey-auth-*CNTRL-*) ;; *) log_add ERROR bridge "bridge key rejected: auth key shape incomplete len=${#key} (missing CNTRL part, truncated paste)"; echo "کلید ناقص چسبیده (طول ${#key}، کلید کامل حدود ۶۰ حرف است). با دکمه کپی Tailscale کامل کپی کن و دوباره بچسبان"; exit 1;; esac
    if [ ${#key} -lt 55 ]; then log_add ERROR bridge "bridge key rejected: truncated auth key len=${#key}"; echo "کلید ناقص کپی شده (طول ${#key}، کامل حدود ۶۰ حرف). کلید تازه بساز و با دکمه کپی، کامل بچسبان"; exit 1; fi
    log_add INFO bridge "bridge key format ok len=${#key} (value not logged)"
+    # Already connected with the same key: no-op, never restart
+    # tailscaled/re-register (Reza pressed enable repeatedly).
+    if command -v tailscale >/dev/null && [ -n "$(tailscale ip -4 2>/dev/null | head -1)" ] && [ -f "$BASE/tailscale/authkey" ] && [ "$(cat "$BASE/tailscale/authkey" 2>/dev/null)" = "$key" ]; then
+      key=""; log_add INFO bridge "bridge already connected with same key; enable is no-op, tailscaled not restarted"
+      echo 'پل از قبل وصل است'; exit 0
+    fi
    command -v tailscale >/dev/null || { log_add ERROR bridge "tailscale binary missing in image"; echo 'tailscale در ایمیج نیست'; exit 1; }
    mkdir -p "$BASE/tailscale"; chmod 700 "$BASE/tailscale"
    printf '%s' "$key" >"$BASE/tailscale/authkey"; chmod 600 "$BASE/tailscale/authkey"; key=""
@@ -1082,17 +1105,20 @@ case "$1" in
    exp=$(( $(date +%s) + 600 ))
    printf '%s %s\n' "$code" "$exp" >"$BASE/tailscale/pairing"; chmod 600 "$BASE/tailscale/pairing"
    payload="narcic-bridge://pair?host=narcic-r2s&ip=$ip&code=$code&exp=$exp"
-   b64=""; qtype=""
+   b64=""; qtype=""; qr_err=/tmp/narcic/qr.err; : >"$qr_err" 2>/dev/null
+   b64_encode(){ if command -v base64 >/dev/null; then base64 "$1" 2>/dev/null | tr -d '\n'; elif command -v openssl >/dev/null; then openssl base64 -A -in "$1" 2>/dev/null; fi; }
    if command -v qrencode >/dev/null; then
-     b64=$(printf '%s' "$payload" | qrencode -t SVG -o - 2>/dev/null | base64 | tr -d '\n')
-     case "$(printf '%s' "$b64" | base64 -d 2>/dev/null | head -c 200)" in *"<svg"*) qtype=svg;; *) b64="";; esac
+     # OpenWrt qrencode: PNG disabled at compile time, SVG is the
+     # real path. Write to file (stdout pipe + BusyBox base64 was
+     # the silent failure), stdin first then argv fallback.
+     printf '%s' "$payload" | qrencode -t SVG -l M -m 2 -o /tmp/narcic/bridge-qr.svg 2>"$qr_err" || qrencode -t SVG -l M -m 2 -o /tmp/narcic/bridge-qr.svg "$payload" 2>>"$qr_err"
+     if grep -q '<svg' /tmp/narcic/bridge-qr.svg 2>/dev/null; then b64=$(b64_encode /tmp/narcic/bridge-qr.svg); [ -n "$b64" ] && qtype=svg; fi
      if [ -z "$b64" ]; then
-       # Some OpenWrt qrencode builds lack SVG; PNG is the fallback.
-       b64=$(printf '%s' "$payload" | qrencode -t PNG -s 8 -m 2 -o - 2>/dev/null | base64 | tr -d '\n')
-       case "$(printf '%s' "$b64" | base64 -d 2>/dev/null | head -c 8 | od -An -tx1 | tr -d ' \n')" in 89504e47*) qtype=png;; *) b64="";; esac
+      qrencode -t PNG -s 8 -m 2 -o /tmp/narcic/bridge-qr.png "$payload" 2>>"$qr_err"
+      case "$(head -c 8 /tmp/narcic/bridge-qr.png 2>/dev/null | od -An -tx1 | tr -d ' \n')" in 89504e47*) b64=$(b64_encode /tmp/narcic/bridge-qr.png); [ -n "$b64" ] && qtype=png;; esac
      fi
-   fi
-   if [ -z "$b64" ]; then log_add ERROR bridge "QR generation failed (qrencode svg+png)"; echo 'ساخت QR نشد؛ لاگ را ببین'; exit 1; fi
+   else echo 'qrencode binary missing in image' >"$qr_err"; fi
+   if [ -z "$b64" ]; then log_add ERROR bridge "QR generation failed (qrencode svg+png): $(head -c 160 "$qr_err" 2>/dev/null | sanitize_log)"; echo 'ساخت QR نشد؛ لاگ را ببین'; exit 1; fi
    log_add INFO bridge "pairing QR generated type=$qtype expires in 10min status=waiting (code not logged)"
    printf '%s|%s|%s|%s\n' "$qtype" "$code" "$exp" "$b64" ;;
  bridge-revoke)
