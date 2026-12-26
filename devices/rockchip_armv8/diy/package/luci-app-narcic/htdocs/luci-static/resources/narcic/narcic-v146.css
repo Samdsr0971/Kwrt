@@ -505,7 +505,7 @@
   .nrc2 .ring{width:96px;height:96px}
 }
 
-/* v1.0.45 Psiphon/Tor drawer: visibly open on phone, no overflow */
+/* v1.0.46 Psiphon/Tor drawer: visibly open on phone, no overflow */
 .nrc2 .nrc-carrier-box{box-sizing:border-box;max-width:100%}
 .nrc2 .nrc-carrier-box .input{width:100%;max-width:100%;box-sizing:border-box}
 .nrc2 .nrc-carrier-box label{display:block;margin:8px 0}
@@ -514,7 +514,7 @@
   .nrc2 .nrc-loc-grid{grid-template-columns:repeat(auto-fill,minmax(min(100%,128px),1fr));max-height:300px}
 }
 
-/* v1.0.45 live ping: chic delicate pill beside shield/Connect */
+/* v1.0.46 live ping: chic delicate pill beside shield/Connect */
 .nrc2 .ping-live{
   display:inline-flex;align-items:center;gap:7px;min-height:44px;
   padding:8px 14px;border-radius:99px;cursor:pointer;
@@ -549,3 +549,14 @@
 .nrc2 .ping-live.err .ping-dot{background:var(--danger);opacity:1}
 @keyframes nrc-ping-pulse{0%,100%{transform:scale(1);opacity:1}50%{transform:scale(1.55);opacity:.55}}
 @media (prefers-reduced-motion:reduce){.nrc2 .ping-live.on .ping-dot{animation:none}.nrc2 .ping-live:hover{transform:none}}
+
+/* v1.0.46 lower ping card: same real live ping, clickable */
+.nrc2 .stat.ping-card{cursor:pointer;-webkit-tap-highlight-color:transparent;transition:border-color var(--speed),box-shadow var(--speed)}
+.nrc2 .stat.ping-card:hover{border-color:var(--accent-line)}
+.nrc2 .stat.ping-card:active{transform:scale(.99)}
+.nrc2 .stat.ping-card:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.nrc2 .stat.ping-card.on{border-color:var(--accent-line);box-shadow:0 0 0 4px var(--accent-soft)}
+.nrc2 .stat.ping-card.on .val{color:var(--accent)}
+.nrc2 .stat.ping-card.err{border-color:var(--danger)}
+.nrc2 .stat.ping-card .bar i{transition:width .6s ease}
+@media (prefers-reduced-motion:reduce){.nrc2 .stat.ping-card .bar i{transition:none}}
