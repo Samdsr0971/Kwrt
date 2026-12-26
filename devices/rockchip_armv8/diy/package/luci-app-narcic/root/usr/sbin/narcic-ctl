@@ -881,8 +881,8 @@ start_aether(){
     elif [ "$exloc" = IR ]; then conn_status "ok:100:متصل شد — خروج: ایران (مثل نارسیس؛ برای خروج خارجی gool را انتخاب کن)"; log_add WARN aether "connected with IR exit like NarcicGateway; suggest gool for foreign exit"; else conn_status "ok:100:Aether متصل شد (خروج ${exloc:-?})"; fi
     log_add INFO aether "connected, exit IP verified loc=${exloc:-unknown}"
     echo "$(msg "Aether connected (exit ${exloc:-?})" "Aether متصل شد (خروج ${exloc:-?})")"
-  elif [ -n "$ae_server" ] && [ "$psi_mode" != only ] && [ "$tor_mode" != only ] && [ -z "$NARCIC_PEER_RETRY" ]; then
-    # v1.0.48: a saved forced peer can validate the tunnel yet pass
+  elif [ "$psi_mode" != only ] && [ "$tor_mode" != only ] && [ -z "$NARCIC_PEER_RETRY" ]; then
+    # v1.0.49: a saved forced peer can validate the tunnel yet pass
     # no TCP traffic (router 162.159.199.1:8095 vs Android app
     # 162.159.199.2:4443 on Hamrah Aval). Clear the stale endpoint
     # cache once and let the core hunt/scan fresh, like the app
@@ -890,6 +890,14 @@ start_aether(){
     log_add WARN aether "saved endpoint $ae_server:$ae_port did not verify real traffic; clearing stale endpoint cache and retrying once with fresh core scan (settings preserved)"
     conn_status "connecting:Endpoint ذخیره‌شده جواب نداد؛ اسکن تازه…"
     uci set narcic.main.aether_server=""; uci set narcic.main.aether_port=""; uci commit narcic
+    # The core also caches its last gateway in *-lastconn.toml and
+    # reuses it even with no --peer (verified on R2S: cached
+    # 162.159.199.1:8095 still works per core probe, yet no TCP
+    # traffic; deleting the cache made it hunt and select
+    # 162.159.199.2:8095, trace + YouTube 204 real). Delete only
+    # the last-connection cache, never identity/key files.
+    rm -f "$BASE/aether-keys/aether-masque-lastconn.toml" "$BASE/aether-keys/aether-lastconn.toml"
+    log_add INFO aether "core lastconn gateway cache cleared for fresh hunt (identity keys untouched)"
     if NARCIC_PEER_RETRY=1 start_aether; then
       if [ "$proto" = masque ]; then
         _edge=$(grep -aEo 'using cloudflare edge [0-9.]+:[0-9]+' "$LOGF" 2>/dev/null | tail -1 | awk '{print $4}')
@@ -986,6 +994,8 @@ scan_aether(){
   log_add INFO scan "scan start mode=$scan_mode proto=$proto (Narcic prober strategy; saved endpoint cleared for fresh scan)"
   mark=$(wc -l <"$LOGF" 2>/dev/null || echo 0)
   uci set narcic.main.aether_server=""; uci set narcic.main.aether_port=""; uci commit narcic
+  rm -f "$BASE/aether-keys/aether-masque-lastconn.toml" "$BASE/aether-keys/aether-lastconn.toml"
+  log_add INFO scan "core lastconn gateway cache cleared so scan really hunts fresh (identity keys untouched)"
   stop_all >/dev/null 2>&1
   # stop_all may arm killswitch; scan connect re-verifies tunnel.
   if start_aether; then scan_ok=1; else scan_ok=0; fi
@@ -1000,7 +1010,7 @@ scan_aether(){
     | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+:[0-9]+' >> /tmp/narcic/scan-cand.txt
   grep -Eo 'using cloudflare edge [0-9.]+:[0-9]+ \(outer\)' /tmp/narcic/scan-raw.txt 2>/dev/null \
     | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+:[0-9]+' >> /tmp/narcic/scan-cand.txt
-  # v1.0.48 (Android log 21:41 vs router): AetherScanner in
+  # v1.0.49 (Android log 21:41 vs router): AetherScanner in
   # NarcicGateway only accepts 'selected MASQUE gateway' / ready
   # lines, never a bare prober 'candidate ok'. A candidate-ok
   # endpoint (162.159.199.1:8095) validated the MASQUE tunnel and
