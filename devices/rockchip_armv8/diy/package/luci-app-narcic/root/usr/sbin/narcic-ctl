@@ -2013,7 +2013,12 @@ case "$1" in
      echo 'اول پل را فعال کن؛ بعد QR ساخته می‌شود'; exit 1
    fi
    mkdir -p "$BASE/tailscale"; chmod 700 "$BASE/tailscale"
-   code=$(head -c 6 /dev/urandom | od -An -tx1 | tr -d ' \n' | tr 'a-f' 'A-F')
+   code=$(head -c 32 /dev/urandom 2>/dev/null | md5sum 2>/dev/null | cut -c1-12 | tr 'a-f' 'A-F')
+   case "$code" in *[!0-9A-F]*|'') code="";; esac
+   if [ "${#code}" -ne 12 ]; then
+     log_add ERROR bridge "pairing code generation failed (empty/invalid code, md5sum/urandom unavailable)"
+     echo 'ساخت کد جفت‌سازی نشد؛ کد خالی است. لاگ را ببین و دوباره تلاش کن'; exit 1
+   fi
    exp=$(( $(date +%s) + 600 ))
    printf '%s %s\n' "$code" "$exp" >"$BASE/tailscale/pairing"; chmod 600 "$BASE/tailscale/pairing"
    payload="narcic-bridge://pair?host=narcic-r2s&ip=$ip&code=$code&exp=$exp"
@@ -2027,7 +2032,7 @@ case "$1" in
      if grep -q '<svg' /tmp/narcic/bridge-qr.svg 2>/dev/null; then b64=$(b64_encode /tmp/narcic/bridge-qr.svg); [ -n "$b64" ] && qtype=svg; fi
      if [ -z "$b64" ]; then
       qrencode -t PNG -s 8 -m 2 -o /tmp/narcic/bridge-qr.png "$payload" 2>>"$qr_err"
-      case "$(head -c 8 /tmp/narcic/bridge-qr.png 2>/dev/null | od -An -tx1 | tr -d ' \n')" in 89504e47*) b64=$(b64_encode /tmp/narcic/bridge-qr.png); [ -n "$b64" ] && qtype=png;; esac
+      case "$(head -c 8 /tmp/narcic/bridge-qr.png 2>/dev/null)" in *PNG*) b64=$(b64_encode /tmp/narcic/bridge-qr.png); [ -n "$b64" ] && qtype=png;; esac
      fi
    else echo 'qrencode binary missing in image' >"$qr_err"; fi
    if [ -z "$b64" ]; then log_add ERROR bridge "QR generation failed (qrencode svg+png): $(head -c 160 "$qr_err" 2>/dev/null | sanitize_log)"; echo 'ساخت QR نشد؛ لاگ را ببین'; exit 1; fi
