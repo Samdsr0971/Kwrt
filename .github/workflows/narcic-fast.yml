@@ -448,7 +448,7 @@ jobs:
           grep -q 'gool-classic aether-wg-secondary.toml' overlay/usr/sbin/narcic-ctl && grep -q 'register PARTIAL' overlay/usr/sbin/narcic-ctl && grep -q 'ok_files=$nok/5' overlay/usr/sbin/narcic-ctl && echo IDENTITY_WG_REGISTER_OK
           echo MASQUE_IR_BOUND_OK
           grep -q 'image/svg+xml' overlay/www/luci-static/resources/view/narcic/dashboard-v156.js
-          grep -q 'broken bridge state quarantined' overlay/usr/sbin/narcic-ctl
+          grep -q 'bridge_enabled and stored key preserved' overlay/usr/sbin/narcic-ctl
           grep -q 'not enough free space' overlay/usr/sbin/narcic-ctl
           grep -q 'sysupgrade -T' overlay/usr/sbin/narcic-ctl
           grep -q 'رادیو فعال و Wi-Fi بالا آورده' overlay/etc/init.d/narcic-ap
