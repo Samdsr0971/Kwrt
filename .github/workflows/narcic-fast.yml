@@ -62,7 +62,7 @@ jobs:
             overlay/etc/init.d/narcic overlay/etc/init.d/narcic-ap \
             overlay/etc/uci-defaults/* overlay/etc/hotplug.d/ieee80211/* 2>/dev/null || true
           rm -f overlay/www/luci-static/resources/view/narcic/dashboard-v126.js overlay/www/luci-static/resources/narcic/narcic-v126.css overlay/www/luci-static/resources/view/narcic/dashboard-v127.js overlay/www/luci-static/resources/narcic/narcic-v127.css overlay/www/luci-static/resources/view/narcic/dashboard-v128.js overlay/www/luci-static/resources/narcic/narcic-v128.css overlay/www/luci-static/resources/view/narcic/dashboard-v129.js overlay/www/luci-static/resources/narcic/narcic-v129.css
-          grep -qx '1.0.30' overlay/etc/narcic/version
+          grep -qx '1.0.31' overlay/etc/narcic/version
           ! grep -rq '1.0.29' overlay/etc/narcic/version overlay/www/luci-static/resources/view/narcic/dashboard-v130.js overlay/etc/uci-defaults/96-narcic-v118 overlay/usr/share/luci/menu.d/luci-app-narcic.json && echo VERSION_SINGLE_SOURCE_OK
           grep -q 'bridge_fw_apply' overlay/usr/sbin/narcic-ctl && grep -q 'bridge_fw_remove' overlay/usr/sbin/narcic-ctl
           grep -q "firewall.narcic_bridge.device='tailscale0'" overlay/usr/sbin/narcic-ctl
@@ -83,19 +83,28 @@ jobs:
           test ! -e overlay/www/luci-static/resources/view/narcic/dashboard-v125.js
           test ! -e overlay/www/luci-static/resources/view/narcic/dashboard-v126.js
           grep -q 'dashboard-v130' overlay/usr/share/luci/menu.d/luci-app-narcic.json
-          grep -q 'narcic-v130.css' overlay/www/luci-static/resources/view/narcic/dashboard-v130.js && grep -q '?v=1.0.30' overlay/www/luci-static/resources/view/narcic/dashboard-v130.js
+          grep -q 'narcic-v130.css' overlay/www/luci-static/resources/view/narcic/dashboard-v130.js && grep -q '?v=1.0.31' overlay/www/luci-static/resources/view/narcic/dashboard-v130.js
           grep -q 'panel-cache' overlay/www/luci-static/resources/view/narcic/dashboard-v130.js
           grep -q 'Cache-Control: no-cache' overlay/usr/sbin/narcic-ctl
           echo CACHE_BUST_OK versioned assets + backend version source
+          grep -q 'v1.0.31 Android/mobile fix' overlay/www/luci-static/resources/narcic/narcic-v130.css
+          grep -q '@container nrcmain' overlay/www/luci-static/resources/narcic/narcic-v130.css
+          grep -q 'container-type:inline-size' overlay/www/luci-static/resources/narcic/narcic-v130.css
+          grep -q 'minmax(min(100%,330px),1fr)' overlay/www/luci-static/resources/narcic/narcic-v130.css
+          grep -q -- '-webkit-text-fill-color:#e8eff7' overlay/www/luci-static/resources/narcic/narcic-v130.css
+          grep -q -- '-webkit-text-fill-color:#182430' overlay/www/luci-static/resources/narcic/narcic-v130.css
+          grep -q 'input:-webkit-autofill' overlay/www/luci-static/resources/narcic/narcic-v130.css
+          grep -q '::placeholder' overlay/www/luci-static/resources/narcic/narcic-v130.css
+          echo MOBILE_UI_CSS_OK container layout + input colours day/night + autofill
           python3 - <<'PY'
           import re
           s=open('overlay/www/luci-static/resources/view/narcic/dashboard-v130.js').read()
           eng=re.search(r'data-page=\\"engines\\"(.*?)data-page=\\"',s,re.S).group(1)
           assert 'narcic-update-btn' not in eng, 'update button still on engines page'
           assert s.count('id=\\"narcic-update-btn\\"')==1
-          assert 'NRC_JS_VERSION' in s and '1.0.30' in s and 'log-text' in s
+          assert 'NRC_JS_VERSION' in s and '1.0.31' in s and 'log-text' in s
           assert 'slice(-80)' in s and '1900' in s and 'slice(-3500)' not in s, 'issue URL not shortened'
-          print('UI_CONTRACT_OK update button only in Settings, v1.0.30 visible')
+          print('UI_CONTRACT_OK update button only in Settings, v1.0.31 visible')
           PY
           grep -q 'hijack-dns' overlay/etc/narcic/singbox.json
           grep -q '"type": "tcp"' overlay/etc/narcic/singbox.json
@@ -330,7 +339,7 @@ jobs:
           python3 - <<'PYEOF4'
           import json
           # Simulate v1.0.23 updater logic + new logic against release JSON shape
-          rel={"tag_name":"v1.0.30","assets":[{"name":"narcic-kwrt-v1.0.30-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz","size":67000000,"digest":"sha256:abc","browser_download_url":"https://github.com/Samdsr0971/Kwrt/releases/download/v1.0.30/narcic-kwrt-v1.0.30-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz"},{"name":"SHA256SUMS-v1.0.30.txt","size":151,"browser_download_url":"https://github.com/Samdsr0971/Kwrt/releases/download/v1.0.30/SHA256SUMS-v1.0.30.txt"}]}
+          rel={"tag_name":"v1.0.31","assets":[{"name":"narcic-kwrt-v1.0.31-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz","size":67000000,"digest":"sha256:abc","browser_download_url":"https://github.com/Samdsr0971/Kwrt/releases/download/v1.0.31/narcic-kwrt-v1.0.31-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz"},{"name":"SHA256SUMS-v1.0.31.txt","size":151,"browser_download_url":"https://github.com/Samdsr0971/Kwrt/releases/download/v1.0.31/SHA256SUMS-v1.0.31.txt"}]}
           tag=rel["tag_name"]
           old=[a for a in rel["assets"] if "sysupgrade" in a["name"] and a["name"].endswith(".img.gz")][0]
           assert tag in old["browser_download_url"] and "sysupgrade" in old["browser_download_url"]
@@ -423,8 +432,8 @@ jobs:
           img=$(find ib/bin/targets -name '*friendlyarm_nanopi-r2s*squashfs-sysupgrade.img.gz' | head -1)
           test -n "$img"; echo "IMG=$img"; ls -lh "$img"
           mkdir -p out
-          cp "$img" out/narcic-kwrt-v1.0.30-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz
-          cd out && sha256sum *.img.gz > SHA256SUMS-v1.0.30.txt && ls -l && cat SHA256SUMS-v1.0.30.txt
+          cp "$img" out/narcic-kwrt-v1.0.31-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz
+          cd out && sha256sum *.img.gz > SHA256SUMS-v1.0.31.txt && ls -l && cat SHA256SUMS-v1.0.31.txt
           echo QR_MANIFEST_OK qrencode+libqrencode+coreutils-base64+tailscale in manifest
           echo PREFLIGHT_OK
       - name: Rescue preflight image metadata partition updater
@@ -455,20 +464,20 @@ jobs:
           # New updater must not depend on jq regex (old v1.0.23 bug)
           ! grep -q 'test("sysupgrade' overlay/usr/sbin/narcic-ctl
           grep -q 'contains("sysupgrade") and endswith(".img.gz")' overlay/usr/sbin/narcic-ctl
-          echo '{"tag_name":"v1.0.30","assets":[{"name":"narcic-kwrt-v1.0.30-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz","size":1,"browser_download_url":"https://github.com/Samdsr0971/Kwrt/releases/download/v1.0.30/narcic-kwrt-v1.0.30-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz"}]}' > /tmp/rel.json
+          echo '{"tag_name":"v1.0.31","assets":[{"name":"narcic-kwrt-v1.0.31-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz","size":1,"browser_download_url":"https://github.com/Samdsr0971/Kwrt/releases/download/v1.0.31/narcic-kwrt-v1.0.31-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz"}]}' > /tmp/rel.json
           url=$(jq -r '[.assets[]|select(.name|contains("sysupgrade") and endswith(".img.gz"))][0].browser_download_url // empty' /tmp/rel.json)
-          case "$url" in *v1.0.30*sysupgrade*) echo UPDATER_NO_REGEX_OK;; *) echo UPDATER_FAIL "$url"; exit 1;; esac
+          case "$url" in *v1.0.31*sysupgrade*) echo UPDATER_NO_REGEX_OK;; *) echo UPDATER_FAIL "$url"; exit 1;; esac
       - uses: actions/upload-artifact@v4
         with:
-          name: narcic-v1.0.30-r2s-fast
+          name: narcic-v1.0.31-r2s-fast
           path: out/
-      - name: Publish Release v1.0.30
+      - name: Publish Release v1.0.31
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.30
-          name: Narcic Kwrt v1.0.30 - bridge enable no-key bug + tailnet reachability fix (ready to test)
+          tag_name: v1.0.31
+          name: Narcic Kwrt v1.0.31 - Android mobile layout + input text colour fix, CSS only (ready to test)
           body: |
-            v1.0.30: Bridge enable with empty key field while connected is a no-op (key never re-requested, firewall re-applied); bridge firewall re-applied after boot/update once tailscale0 is up plus direct tailnet-only nft input accept for LuCI 80/443 + SSH 22, forwarding off, no WAN exposure. Update online from Settings. Ready to test only.
+            v1.0.31: CSS-only Android fix - panel no longer squeezed/overlapping next to the Kwrt sidebar (container-width responsive layout, full-width main, drawer sidebar), and typed text inside input/select/textarea boxes is visible in day and night themes (explicit colours, placeholder and Android autofill fix). No backend, bridge, Wi-Fi, updater, MASQUE, scanner or log changes. Update online from Settings. Ready to test only.
             Assembled with Kwrt ImageBuilder (prebuilt Kwrt) + Narcic overlay only; ready to test, not hardware-confirmed.
             Aether core rev: ${{ env.AETHER_REV }}
           files: out/*
