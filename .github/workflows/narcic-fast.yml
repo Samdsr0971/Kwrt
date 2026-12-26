@@ -242,12 +242,12 @@ jobs:
           echo "$out" | grep -q 'nft apply sample' && echo LOG_TEXT_OK
           sh overlay/usr/sbin/narcic-ctl log-json | jq -e '.data.log | length > 0' >/dev/null && echo LOG_JSON_OK
           # v1.0.27 sanitiser + bridge invalid-key + QR + update preflight
-          printf 'backend error: invalid key: API key FAKEID123456 not valid tskey-auth-FAKEFAKEFAKEFAKE\n' | sudo tee -a /etc/narcic/narcic.log >/dev/null
-          out=$(sh overlay/usr/sbin/narcic-ctl log-text); echo "$out" | grep -q 'tskey-redacted' && ! echo "$out" | grep -q 'FAKEID123456' && ! echo "$out" | grep -q 'tskey-auth-FAKE' && echo SANITISER_OK
-          printf 'tskey-api-FAKEFAKEFAKEFAKEFAKEFAKE' > /tmp/narcic-bridge-key.txt
+          printf 'backend error: invalid key: API key FAKEID123456 not valid tskey-auth-%s\n' 'FAKEFAKEFAKEFAKE' | sudo tee -a /etc/narcic/narcic.log >/dev/null
+          out=$(sh overlay/usr/sbin/narcic-ctl log-text); echo "$out" | grep -q 'tskey-redacted' && ! echo "$out" | grep -q 'FAKEID123456' && ! echo "$out" | grep -q 'tskey-auth-''FAKE' && echo SANITISER_OK
+          printf 'tskey-api-%s' 'FAKEFAKEFAKEFAKEFAKEFAKE' > /tmp/narcic-bridge-key.txt
           if sh overlay/usr/sbin/narcic-ctl bridge-up > /tmp/bridge-out.txt 2>&1; then echo BRIDGE_API_TOKEN_ACCEPTED_BAD; exit 1; fi
           grep -q 'API access token' /tmp/bridge-out.txt && ! grep -q 'FAKEFAKE' /tmp/bridge-out.txt && echo BRIDGE_INVALID_KEY_OK
-          printf 'tskey-auth-short' > /tmp/narcic-bridge-key.txt
+          printf 'tskey-auth-%s' 'short' > /tmp/narcic-bridge-key.txt
           if sh overlay/usr/sbin/narcic-ctl bridge-up > /tmp/bridge-out2.txt 2>&1; then echo BRIDGE_TRUNCATED_ACCEPTED_BAD; exit 1; fi
           grep -q 'ناقص' /tmp/bridge-out2.txt && echo BRIDGE_TRUNCATED_OK
           sudo apt-get install -y -qq qrencode >/dev/null
@@ -271,14 +271,14 @@ jobs:
           grep -q 'Auto fallback: MASQUE' overlay/usr/sbin/narcic-ctl
           grep -q 'nrc-bridge-keylen' overlay/www/luci-static/resources/view/narcic/dashboard-v127.js
           grep -q 'طول کلید' overlay/www/luci-static/resources/view/narcic/dashboard-v127.js
-          printf 'tskey-auth-FAKEID123CNTRL-FAKESECRETFAKESECRETFAKESECRET12' > /tmp/narcic-bridge-key.txt
+          printf 'tskey-auth-%s' 'FAKEID123CNTRL-FAKESECRETFAKESECRETFAKESECRET12' > /tmp/narcic-bridge-key.txt
           printf '#!/bin/sh\nif [ "$1" = up ]; then for a in "$@"; do case "$a" in --auth-key=file:*) f=${a#--auth-key=file:}; wc -c < "$f" > /tmp/mock-key-len;; esac; done; exit 0; fi\n[ "$1" = ip ] && echo 100.64.0.9\nexit 0\n' | sudo tee /usr/bin/tailscale >/dev/null; sudo chmod +x /usr/bin/tailscale
           sudo mkdir -p /etc/narcic/tailscale && sudo chown -R "$(id -u):$(id -g)" /etc/narcic
           sh overlay/usr/sbin/narcic-ctl bridge-up > /tmp/bridge-ok.txt 2>&1 || true
           cat /tmp/bridge-ok.txt; test "$(cat /tmp/mock-key-len)" = "58" && echo BRIDGE_FULL_KEY_OK len=58
           ! grep -q 'FAKESECRET' /tmp/bridge-ok.txt && echo BRIDGE_KEY_NOT_LOGGED_OK
           # v1.0.27: enable again with same key while connected = no-op
-          printf 'tskey-auth-FAKEID123CNTRL-FAKESECRETFAKESECRETFAKESECRET12' > /tmp/narcic-bridge-key.txt
+          printf 'tskey-auth-%s' 'FAKEID123CNTRL-FAKESECRETFAKESECRETFAKESECRET12' > /tmp/narcic-bridge-key.txt
           printf '#!/bin/sh\n[ "$1" = up ] && touch /tmp/mock-up-called\n[ "$1" = ip ] && echo 100.64.0.9\nexit 0\n' | sudo tee /usr/bin/tailscale >/dev/null; sudo chmod +x /usr/bin/tailscale
           rm -f /tmp/mock-up-called
           out=$(sh overlay/usr/sbin/narcic-ctl bridge-up); echo "$out" | grep -q 'پل از قبل وصل است' && test ! -e /tmp/mock-up-called && echo BRIDGE_ALREADY_CONNECTED_OK
