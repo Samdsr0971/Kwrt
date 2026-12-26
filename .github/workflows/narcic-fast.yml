@@ -62,7 +62,7 @@ jobs:
             overlay/etc/init.d/narcic overlay/etc/init.d/narcic-ap \
             overlay/etc/uci-defaults/* overlay/etc/hotplug.d/ieee80211/* 2>/dev/null || true
           rm -f overlay/www/luci-static/resources/view/narcic/dashboard-v126.js overlay/www/luci-static/resources/narcic/narcic-v126.css overlay/www/luci-static/resources/view/narcic/dashboard-v127.js overlay/www/luci-static/resources/narcic/narcic-v127.css overlay/www/luci-static/resources/view/narcic/dashboard-v128.js overlay/www/luci-static/resources/narcic/narcic-v128.css overlay/www/luci-static/resources/view/narcic/dashboard-v129.js overlay/www/luci-static/resources/narcic/narcic-v129.css
-          grep -qx '1.0.34' overlay/etc/narcic/version
+          grep -qx '1.0.35' overlay/etc/narcic/version
           ! grep -rq '1.0.29' overlay/etc/narcic/version overlay/www/luci-static/resources/view/narcic/dashboard-v130.js overlay/etc/uci-defaults/96-narcic-v118 overlay/usr/share/luci/menu.d/luci-app-narcic.json && echo VERSION_SINGLE_SOURCE_OK
           grep -q 'bridge_fw_apply' overlay/usr/sbin/narcic-ctl && grep -q 'bridge_fw_remove' overlay/usr/sbin/narcic-ctl
           grep -q "firewall.narcic_bridge.device='tailscale0'" overlay/usr/sbin/narcic-ctl
@@ -83,7 +83,7 @@ jobs:
           test ! -e overlay/www/luci-static/resources/view/narcic/dashboard-v125.js
           test ! -e overlay/www/luci-static/resources/view/narcic/dashboard-v126.js
           grep -q 'dashboard-v130' overlay/usr/share/luci/menu.d/luci-app-narcic.json
-          grep -q 'narcic-v130.css' overlay/www/luci-static/resources/view/narcic/dashboard-v130.js && grep -q '?v=1.0.34' overlay/www/luci-static/resources/view/narcic/dashboard-v130.js
+          grep -q 'narcic-v130.css' overlay/www/luci-static/resources/view/narcic/dashboard-v130.js && grep -q '?v=1.0.35' overlay/www/luci-static/resources/view/narcic/dashboard-v130.js
           grep -q 'panel-cache' overlay/www/luci-static/resources/view/narcic/dashboard-v130.js
           grep -q 'Cache-Control: no-cache' overlay/usr/sbin/narcic-ctl
           echo CACHE_BUST_OK versioned assets + backend version source
@@ -102,9 +102,9 @@ jobs:
           eng=re.search(r'data-page=\\"engines\\"(.*?)data-page=\\"',s,re.S).group(1)
           assert 'narcic-update-btn' not in eng, 'update button still on engines page'
           assert s.count('id=\\"narcic-update-btn\\"')==1
-          assert 'NRC_JS_VERSION' in s and '1.0.34' in s and 'log-text' in s
+          assert 'NRC_JS_VERSION' in s and '1.0.35' in s and 'log-text' in s
           assert 'slice(-80)' in s and '1900' in s and 'slice(-3500)' not in s, 'issue URL not shortened'
-          print('UI_CONTRACT_OK update button only in Settings, v1.0.34 visible')
+          print('UI_CONTRACT_OK update button only in Settings, v1.0.35 visible')
           PY
           grep -q 'hijack-dns' overlay/etc/narcic/singbox.json
           grep -q '"type": "tcp"' overlay/etc/narcic/singbox.json
@@ -269,7 +269,7 @@ jobs:
           sudo nft -c -f /tmp/nft.conf && echo NFT_RULES_OK
           sh -n overlay/usr/sbin/narcic-ctl && echo CTL_SYNTAX_OK
           sudo mkdir -p /etc/narcic && echo 'test [ERROR] [routing] nft apply sample' | sudo tee /etc/narcic/narcic.log >/dev/null
-          echo 1.0.34 | sudo tee /etc/narcic/version >/dev/null
+          echo 1.0.35 | sudo tee /etc/narcic/version >/dev/null
           out=$(sh overlay/usr/sbin/narcic-ctl log-text)
           echo "$out" | head -5
           echo "$out" | grep -q 'nft apply sample' && echo LOG_TEXT_OK
@@ -320,11 +320,11 @@ jobs:
           out=$(sh overlay/usr/sbin/narcic-ctl bridge-up); echo "$out" | grep -q 'پل از قبل وصل است' && test ! -e /tmp/mock-up-called && echo BRIDGE_EMPTY_KEY_NOOP_OK
           grep -q 'table inet narcic_bridge' overlay/usr/sbin/narcic-ctl && grep -q 'iifname "tailscale0" tcp dport { 80, 443, 22 }' overlay/usr/sbin/narcic-ctl && grep -q 'bridge firewall re-applied from status check' overlay/usr/sbin/narcic-ctl && grep -q '0.0.0.0:80' overlay/usr/sbin/narcic-ctl && echo BRIDGE_REACHABILITY_OK nft-input+status-selfheal+uhttpd-listen
           sed -n '/table inet narcic_bridge/,/^NFT$/p' overlay/usr/sbin/narcic-ctl | sed '$d' > /tmp/bridge-nft.conf; sudo nft -c -f /tmp/bridge-nft.conf && echo BRIDGE_NFT_RULES_OK
-          # v1.0.34 bridge-test regressions
+          # v1.0.35 bridge-test regressions
           sed -n '/^table inet narcic_ks {/,/^NFT$/p' overlay/usr/sbin/narcic-ctl | sed '$d' > /tmp/ks.nft; cat /tmp/ks.nft; sudo nft -c -f /tmp/ks.nft && echo KILLSWITCH_NFT_OK
           grep -q 'kill switch nft preflight FAILED' overlay/usr/sbin/narcic-ctl
-          grep -q 'udp-google udp-cf doh-google-domain doh-cf-domain tcp-google' overlay/usr/sbin/narcic-ctl && grep -q 'chain diag transport' overlay/usr/sbin/narcic-ctl && grep -q 'chain diag upstream' overlay/usr/sbin/narcic-ctl && grep -q 'dns_probe_udp' overlay/usr/sbin/narcic-ctl && grep -q 'carrier chain DNS chosen' overlay/usr/sbin/narcic-ctl && grep -q 'all carrier chain DNS candidates failed bounded' overlay/usr/sbin/narcic-ctl && grep -q 'bounded stop: routing failed' overlay/usr/sbin/narcic-ctl && echo PSIPHON_CHAIN_DNS_CANDIDATES_OK
-          grep -q 'cloudflare-dns.com' overlay/usr/sbin/narcic-ctl && grep -q 'accept-in' overlay/usr/sbin/narcic-ctl && grep -q 'run_timeout 9 sh -c' overlay/usr/sbin/narcic-ctl && echo CHAIN_DNS_DOMAIN_SNIFF_PROBE_OK
+          grep -q 'udp-route doh-google-hosts doh-cf-hosts tcp-google udp-google' overlay/usr/sbin/narcic-ctl && grep -q 'chain diag transport' overlay/usr/sbin/narcic-ctl && grep -q 'chain diag carrier: direct SOCKS probe' overlay/usr/sbin/narcic-ctl && grep -q 'UDP ASSOCIATE rep=' overlay/usr/sbin/narcic-ctl && grep -q '/tmp/narcic/singbox.log' overlay/usr/sbin/narcic-ctl && grep -q 'domain_resolver' overlay/usr/sbin/narcic-ctl && grep -q 'dns_probe_udp' overlay/usr/sbin/narcic-ctl && grep -q 'carrier chain DNS chosen' overlay/usr/sbin/narcic-ctl && grep -q 'all carrier chain DNS candidates failed bounded' overlay/usr/sbin/narcic-ctl && grep -q 'bounded stop: routing failed' overlay/usr/sbin/narcic-ctl && echo PSIPHON_CHAIN_DNS_CANDIDATES_OK
+          grep -q 'cloudflare-dns.com' overlay/usr/sbin/narcic-ctl && grep -q 'accept-in' overlay/usr/sbin/narcic-ctl && grep -q 'run_timeout 14 sh -c' overlay/usr/sbin/narcic-ctl && echo CHAIN_DNS_DOMAIN_SNIFF_PROBE_OK
           grep -q 'register_missing_identities' overlay/usr/sbin/narcic-ctl && grep -q 'auto-registering missing identities incl wg/wg-inner' overlay/usr/sbin/narcic-ctl && echo IDENTITY_AUTO_REGISTER_OK
           # non-chain gool/YouTube path untouched: base singbox dns final remote, no chain inbound in base config
           jq -e '.dns.final=="remote" and (.inbounds|length==3)' overlay/etc/narcic/singbox.json >/dev/null && echo NONCHAIN_BASE_UNCHANGED_OK
@@ -366,7 +366,7 @@ jobs:
           python3 - <<'PYEOF4'
           import json
           # Simulate v1.0.23 updater logic + new logic against release JSON shape
-          rel={"tag_name":"v1.0.34","assets":[{"name":"narcic-kwrt-v1.0.34-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz","size":67000000,"digest":"sha256:abc","browser_download_url":"https://github.com/Samdsr0971/Kwrt/releases/download/v1.0.34/narcic-kwrt-v1.0.34-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz"},{"name":"SHA256SUMS-v1.0.34.txt","size":151,"browser_download_url":"https://github.com/Samdsr0971/Kwrt/releases/download/v1.0.34/SHA256SUMS-v1.0.34.txt"}]}
+          rel={"tag_name":"v1.0.35","assets":[{"name":"narcic-kwrt-v1.0.35-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz","size":67000000,"digest":"sha256:abc","browser_download_url":"https://github.com/Samdsr0971/Kwrt/releases/download/v1.0.35/narcic-kwrt-v1.0.35-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz"},{"name":"SHA256SUMS-v1.0.35.txt","size":151,"browser_download_url":"https://github.com/Samdsr0971/Kwrt/releases/download/v1.0.35/SHA256SUMS-v1.0.35.txt"}]}
           tag=rel["tag_name"]
           old=[a for a in rel["assets"] if "sysupgrade" in a["name"] and a["name"].endswith(".img.gz")][0]
           assert tag in old["browser_download_url"] and "sysupgrade" in old["browser_download_url"]
@@ -384,6 +384,11 @@ jobs:
             /tmp/sing-box-1.13.21-linux-amd64/sing-box check -c /tmp/singbox-chain.json || exit 1
           done
           echo CHAIN_SINGBOX_ALL_CANDIDATES_CHECK_OK
+          # v1.0.35 candidate shapes: doh hosts bootstrap + udp-route
+          jq '.dns.servers=[{"type":"https","tag":"chain","server":"dns.google","server_port":443,"path":"/dns-query","detour":"aether","domain_resolver":"bootstrap","tls":{"enabled":true,"server_name":"dns.google"}},{"type":"hosts","tag":"bootstrap","predefined":{"dns.google":["8.8.8.8","8.8.4.4"]}}] | .dns.final="chain" | .log={"level":"debug","output":"/tmp/narcic/singbox.log","timestamp":true} | .inbounds += [{"type":"socks","tag":"accept-in","listen":"127.0.0.1","listen_port":18080}]' overlay/etc/narcic/singbox.json > /tmp/singbox-doh-hosts.json
+          /tmp/sing-box-1.13.21-linux-amd64/sing-box check -c /tmp/singbox-doh-hosts.json && echo CHAIN_DOH_HOSTS_CHECK_OK
+          jq '.dns.servers=[{"type":"tcp","tag":"chain","server":"8.8.8.8","server_port":53,"detour":"aether"}] | .dns.final="chain" | .log={"level":"debug","output":"/tmp/narcic/singbox.log","timestamp":true} | .inbounds += [{"type":"socks","tag":"accept-in","listen":"127.0.0.1","listen_port":18080}] | .route.rules=[{"inbound":["dns-in"],"outbound":"aether"}]+(.route.rules|map(if .action=="hijack-dns" and (.inbound//null)!=null then .inbound=["dns-in-tcp"] else . end)) | (.inbounds[]|select(.tag=="dns-in")|.override_address)="8.8.8.8"' overlay/etc/narcic/singbox.json > /tmp/singbox-udp-route.json
+          /tmp/sing-box-1.13.21-linux-amd64/sing-box check -c /tmp/singbox-udp-route.json && echo CHAIN_UDP_ROUTE_CHECK_OK
           # Live proof: fake carrier SOCKS on 1819 logs CONNECT target and
           # forwards; chain DoH-domain config must answer a real DNS
           # query on 5354 and dial cloudflare-dns.com by domain.
@@ -435,6 +440,63 @@ jobs:
           finally:
               sb.terminate()
           PYEOF6
+          # Live proof v1.0.35 udp-route (Android mirror): LAN UDP/53
+          # packet must leave via carrier SOCKS UDP ASSOCIATE, no
+          # sing-box dns module. Fake carrier relays to fake DNS.
+          python3 - <<'PYEOF7'
+          import socket,threading,struct,subprocess,time,json
+          def dns_srv():
+              s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.bind(('127.0.0.1',15353))
+              while True:
+                  d,addr=s.recvfrom(2048)
+                  ans=d[:2]+b'\x81\x80'+d[4:6]+b'\x00\x01\x00\x00\x00\x00'+d[12:]+b'\xc0\x0c\x00\x01\x00\x01\x00\x00\x00\x3c\x00\x04\x01\x02\x03\x04'
+                  s.sendto(ans,addr)
+          threading.Thread(target=dns_srv,daemon=True).start()
+          assoc=[]
+          def handle(c):
+              try:
+                  c.recv(3); c.sendall(b'\x05\x00')
+                  h=c.recv(4); cmd,atyp=h[1],h[3]
+                  if atyp==3:
+                      ln=c.recv(1)[0]; host=c.recv(ln).decode()
+                  elif atyp==1:
+                      host=socket.inet_ntoa(c.recv(4))
+                  else:
+                      host='atyp'; c.recv(16)
+                  port=struct.unpack('>H',c.recv(2))[0]; assoc.append((cmd,host,port))
+                  if cmd!=3:
+                      c.sendall(b'\x05\x02\x00\x01\x00\x00\x00\x00\x00\x00'); return
+                  u=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); u.bind(('127.0.0.1',0))
+                  c.sendall(b'\x05\x00\x00\x01\x7f\x00\x00\x01'+struct.pack('>H',u.getsockname()[1]))
+                  def relay():
+                      while True:
+                          try: data,addr=u.recvfrom(4096)
+                          except Exception: return
+                          at=data[3]; hl=10 if at==1 else 4+1+data[4]+2
+                          u2=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); u2.settimeout(5)
+                          u2.sendto(data[hl:],('127.0.0.1',15353))
+                          try:
+                              ans,_=u2.recvfrom(4096)
+                              u.sendto(b'\x00\x00\x00\x01\x08\x08\x08\x08\x00\x35'+ans,addr)
+                          except Exception: pass
+                  threading.Thread(target=relay,daemon=True).start()
+                  while c.recv(1024): pass
+              except Exception as e:
+                  print('fake carrier err',e)
+          srv=socket.socket(); srv.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1); srv.bind(('127.0.0.1',1819)); srv.listen(20)
+          threading.Thread(target=lambda:[threading.Thread(target=handle,args=(srv.accept()[0],),daemon=True).start() for _ in iter(int,1)],daemon=True).start()
+          sb=subprocess.Popen(['/tmp/sing-box-1.13.21-linux-amd64/sing-box','run','-c','/tmp/singbox-udp-route.json'],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
+          try:
+              time.sleep(3)
+              q=bytes([0x12,0x34,1,0,0,1,0,0,0,0,0,0])+b'\x07youtube\x03com\x00'+struct.pack('>HH',1,1)
+              s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.settimeout(10)
+              s.sendto(q,('127.0.0.1',5353)); ans,_=s.recvfrom(4096)
+              print('UDP_ROUTE_LIVE_ANSWER bytes',len(ans),'assoc',assoc)
+              assert len(ans)>12 and any(cmd==3 for cmd,_,_ in assoc), assoc
+              print('CHAIN_UDP_ROUTE_VIA_CARRIER_OK')
+          finally:
+              sb.terminate()
+          PYEOF7
           echo SINGBOX_CONFIG_OK
           out=$(sh overlay/usr/sbin/narcic-ctl scan-status); rc=$?; echo "scan-status rc=$rc out=$out"; test $rc -eq 0; echo "$out" | grep -q '^idle:'; echo "$out" | grep -q '===SCANLOG==='; echo SCAN_IDLE_OK
           python3 - <<'PYEOF'
@@ -515,8 +577,8 @@ jobs:
           img=$(find ib/bin/targets -name '*friendlyarm_nanopi-r2s*squashfs-sysupgrade.img.gz' | head -1)
           test -n "$img"; echo "IMG=$img"; ls -lh "$img"
           mkdir -p out
-          cp "$img" out/narcic-kwrt-v1.0.34-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz
-          cd out && sha256sum *.img.gz > SHA256SUMS-v1.0.34.txt && ls -l && cat SHA256SUMS-v1.0.34.txt
+          cp "$img" out/narcic-kwrt-v1.0.35-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz
+          cd out && sha256sum *.img.gz > SHA256SUMS-v1.0.35.txt && ls -l && cat SHA256SUMS-v1.0.35.txt
           echo QR_MANIFEST_OK qrencode+libqrencode+coreutils-base64+tailscale in manifest
           echo PREFLIGHT_OK
       - name: Rescue preflight image metadata partition updater
@@ -547,20 +609,20 @@ jobs:
           # New updater must not depend on jq regex (old v1.0.23 bug)
           ! grep -q 'test("sysupgrade' overlay/usr/sbin/narcic-ctl
           grep -q 'contains("sysupgrade") and endswith(".img.gz")' overlay/usr/sbin/narcic-ctl
-          echo '{"tag_name":"v1.0.34","assets":[{"name":"narcic-kwrt-v1.0.34-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz","size":1,"browser_download_url":"https://github.com/Samdsr0971/Kwrt/releases/download/v1.0.34/narcic-kwrt-v1.0.34-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz"}]}' > /tmp/rel.json
+          echo '{"tag_name":"v1.0.35","assets":[{"name":"narcic-kwrt-v1.0.35-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz","size":1,"browser_download_url":"https://github.com/Samdsr0971/Kwrt/releases/download/v1.0.35/narcic-kwrt-v1.0.35-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz"}]}' > /tmp/rel.json
           url=$(jq -r '[.assets[]|select(.name|contains("sysupgrade") and endswith(".img.gz"))][0].browser_download_url // empty' /tmp/rel.json)
-          case "$url" in *v1.0.34*sysupgrade*) echo UPDATER_NO_REGEX_OK;; *) echo UPDATER_FAIL "$url"; exit 1;; esac
+          case "$url" in *v1.0.35*sysupgrade*) echo UPDATER_NO_REGEX_OK;; *) echo UPDATER_FAIL "$url"; exit 1;; esac
       - uses: actions/upload-artifact@v4
         with:
-          name: narcic-v1.0.34-r2s-fast
+          name: narcic-v1.0.35-r2s-fast
           path: out/
-      - name: Publish Release v1.0.34
+      - name: Publish Release v1.0.35
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.34
-          name: Narcic Kwrt v1.0.34 - Psiphon chain DNS candidates bounded, wg auto-register (ready to test)
+          tag_name: v1.0.35
+          name: Narcic Kwrt v1.0.35 - Psiphon chain DNS Android udp-route + carrier SOCKS probe + sing-box log (ready to test)
           body: |
-            v1.0.34 hardware retest fix (v1.0.33: update/bridge/dongle AP psk2 OK, Psiphon chain DE exit seen, all 5 DNS candidates failed bounded ~30s honest error, probe len=0 each): chain DNS now mirrors NarcicGateway Android exactly first - TUN DNS 8.8.8.8/1.1.1.1 plain UDP/53 via Psiphon SOCKS UDP ASSOCIATE (buildTunDescriptor + CrossChainTest carrierRelaysUdp; v1.0.33 never tried UDP), then DoH dns.google/cloudflare-dns.com domains, then TCP 8.8.8.8. Probe transport fixed: real length prefix (was hardcoded 29, truncating www/googlevideo), stdin held open so BusyBox nc cannot close before slow chain answer, dd single read; acceptance also probes real LAN UDP 5353 path. Diagnostic log distinguishes probe transport (sing-box alive, 5354/5353 listeners, sing-box error tail) vs upstream (direct DoH-JSON via carrier SOCKS). Bounded honest error kept. Non-chain gool config/path unchanged (probe length fix only). Previous: (v1.0.32: update/bridge/killswitch/AP/dongle OK; MASQUE Auto + Psiphon chain DE exit seen but stuck 88% DNS then honest LAN/DNS error): chain DNS now tries NarcicGateway candidates in order, each hard-bounded, keeping the first that really answers through the carrier - DoH cloudflare-dns.com domain, DoH dns.google domain, DoH 8.8.8.8, TCP 8.8.8.8 (Narcic dns-remote), DoH 1.1.1.1 last (v1.0.32 single IP-literal DoH had no fallback and an unbounded probe). acceptance proves DNS + YouTube through sing-box+carrier, bounded, to connected 100%. Non-chain gool/YouTube config/path unchanged. Identity: connect/start auto-registers missing wg/wg-inner (and any missing kind) bounded until 5/5; dashboard register unchanged. Dongle regression fix: wireless reconcile identifies the actually-present dongle radio by phy/path/MAC and never disables it (v1.0.32 kept stale usb2 radio0 and disabled real usb3 radio1, AP off); stored SSID/key/channel applied to present radio with psk2, stale radios/ifaces disabled, no phy = wireless untouched; wifi-json no longer prints the Wi-Fi key (key_set only, empty save keeps existing key). Update online from Settings. Ready to test only.
+            v1.0.35 hardware fix (v1.0.34: update/bridge/dongle psk2 OK, Psiphon chain DE exit, all DNS candidates incl udp-google/udp-cf failed bounded, diag sing-box tail showed only narcic lines, upstream diag absent): chain DNS mirrors NarcicGateway Android exactly - Aether chain TUN DNS is plain UDP/53 via carrier SOCKS UDP ASSOCIATE (HevTunCore udp:'udp'), never a sing-box dns module, so udp-route is first (LAN UDP/53 routed to carrier outbound, no hijack-dns, dest 8.8.8.8); then DoH dns.google/cloudflare-dns.com with hosts bootstrap predefined (no circular resolver), TCP 8.8.8.8, UDP dns detour. Before sing-box a direct carrier SOCKS probe logs exact reply codes: CONNECT dns.google/cloudflare-dns.com/8.8.8.8/1.1.1.1 :443 and 8.8.8.8/1.1.1.1 :53, UDP ASSOCIATE with real UDP DNS answer bytes, DoH-JSON via socks5-hostname. sing-box chain log is its own debug file /tmp/narcic/singbox.log and diag tails real DNS exchange errors from it. Probes outwait carrier CONNECT (12s). Non-chain gool/YouTube path unchanged. Previous: v1.0.34 hardware retest fix (v1.0.33: update/bridge/dongle AP psk2 OK, Psiphon chain DE exit seen, all 5 DNS candidates failed bounded ~30s honest error, probe len=0 each): chain DNS now mirrors NarcicGateway Android exactly first - TUN DNS 8.8.8.8/1.1.1.1 plain UDP/53 via Psiphon SOCKS UDP ASSOCIATE (buildTunDescriptor + CrossChainTest carrierRelaysUdp; v1.0.33 never tried UDP), then DoH dns.google/cloudflare-dns.com domains, then TCP 8.8.8.8. Probe transport fixed: real length prefix (was hardcoded 29, truncating www/googlevideo), stdin held open so BusyBox nc cannot close before slow chain answer, dd single read; acceptance also probes real LAN UDP 5353 path. Diagnostic log distinguishes probe transport (sing-box alive, 5354/5353 listeners, sing-box error tail) vs upstream (direct DoH-JSON via carrier SOCKS). Bounded honest error kept. Non-chain gool config/path unchanged (probe length fix only). Previous: (v1.0.32: update/bridge/killswitch/AP/dongle OK; MASQUE Auto + Psiphon chain DE exit seen but stuck 88% DNS then honest LAN/DNS error): chain DNS now tries NarcicGateway candidates in order, each hard-bounded, keeping the first that really answers through the carrier - DoH cloudflare-dns.com domain, DoH dns.google domain, DoH 8.8.8.8, TCP 8.8.8.8 (Narcic dns-remote), DoH 1.1.1.1 last (v1.0.32 single IP-literal DoH had no fallback and an unbounded probe). acceptance proves DNS + YouTube through sing-box+carrier, bounded, to connected 100%. Non-chain gool/YouTube config/path unchanged. Identity: connect/start auto-registers missing wg/wg-inner (and any missing kind) bounded until 5/5; dashboard register unchanged. Dongle regression fix: wireless reconcile identifies the actually-present dongle radio by phy/path/MAC and never disables it (v1.0.32 kept stale usb2 radio0 and disabled real usb3 radio1, AP off); stored SSID/key/channel applied to present radio with psk2, stale radios/ifaces disabled, no phy = wireless untouched; wifi-json no longer prints the Wi-Fi key (key_set only, empty save keeps existing key). Update online from Settings. Ready to test only.
             Assembled with Kwrt ImageBuilder (prebuilt Kwrt) + Narcic overlay only; ready to test, not hardware-confirmed.
             Aether core rev: ${{ env.AETHER_REV }}
           files: out/*
