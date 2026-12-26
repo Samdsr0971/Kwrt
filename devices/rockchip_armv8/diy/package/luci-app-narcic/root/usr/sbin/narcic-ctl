@@ -1260,6 +1260,46 @@ update_apply(){
   echo "$(msg "Update $tag downloading in background" "آپدیت $tag در پس‌زمینه دانلود می‌شود")"
 }
 
+
+# Live ping: NarcicGateway PingService.realDelayOfActiveConnection /
+# NetworkInfoRepository.DELAY_TEST_URL method - timed HTTPS generate_204
+# through the ACTIVE tunnel SOCKS (127.0.0.1:1819), TTFB in ms, fallback
+# gstatic -> cp.cloudflare -> google, 4s connect timeout. Real only:
+# no tunnel / failed probe = honest JSON error, never a fake number.
+ping_live(){
+  if ! connected; then
+    printf '{"ok":0,"error":"no_tunnel","msg":"tunnel is not connected"}\n'; return 0
+  fi
+  _lock=/tmp/narcic/ping.lock
+  if ! mkdir "$_lock" 2>/dev/null; then
+    _age=$(( $(date +%s) - $(cat "$_lock/t" 2>/dev/null || echo 0) ))
+    if [ "$_age" -lt 20 ] 2>/dev/null; then
+      printf '{"ok":0,"error":"busy"}\n'; return 0
+    fi
+    rm -rf "$_lock"; mkdir "$_lock" 2>/dev/null || { printf '{"ok":0,"error":"busy"}\n'; return 0; }
+  fi
+  date +%s >"$_lock/t" 2>/dev/null
+  for _pair in "www.gstatic.com https://www.gstatic.com/generate_204" \
+               "cp.cloudflare.com https://cp.cloudflare.com/generate_204" \
+               "www.google.com https://www.google.com/generate_204"; do
+    _host=${_pair%% *}; _url=${_pair#* }
+    _out=$(curl -s -o /dev/null --socks5-hostname 127.0.0.1:1819 \
+      --connect-timeout 4 --max-time 6 \
+      -w '%{http_code} %{time_starttransfer}' "$_url" 2>/dev/null)
+    _code=${_out%% *}; _ttfb=${_out#* }
+    if [ "$_code" = 204 ] && [ -n "$_ttfb" ] && [ "$_ttfb" != "$_out" ]; then
+      _ms=$(awk -v t="$_ttfb" 'BEGIN{m=int(t*1000+0.5); if(m<1)m=1; print m}')
+      printf '%s' "$_ms" >/tmp/narcic/ping_ms 2>/dev/null
+      rm -rf "$_lock"
+      printf '{"ok":1,"ms":%s,"target":"%s","via":"socks5://127.0.0.1:1819"}\n' "$_ms" "$_host"
+      return 0
+    fi
+  done
+  rm -rf "$_lock"
+  printf '{"ok":0,"error":"probe_failed","msg":"generate_204 through tunnel failed"}\n'
+  return 0
+}
+
 case "$1" in
  start-bg|engine-connect-bg|restart-bg|scan-bg)
    ensure_time
@@ -1280,6 +1320,7 @@ case "$1" in
    if [ "$(uci_get kill_switch)" = 1 ]; then uci set narcic.main.kill_switch=0; uci commit narcic; killswitch_off; log_add INFO killswitch "kill switch toggle OFF by user; released"; echo "Kill Switch خاموش شد؛ اینترنت مستقیم آزاد است";
    else uci set narcic.main.kill_switch=1; uci commit narcic; log_add INFO killswitch "kill switch toggle ON by user"; if connected && [ -s /tmp/narcic/exit_ip ]; then log_add INFO killswitch "kill switch on, tunnel verified; will block LAN if tunnel drops"; echo "Kill Switch روشن شد؛ تونل وصل است، اگر قطع شود اینترنت LAN بسته می‌شود"; else killswitch_on; echo "Kill Switch روشن و مسدود شد؛ تا اتصال تونل اینترنت LAN بسته است (مودم باز است)"; fi; fi ;;
  killswitch-status) echo "enabled=$(uci_get kill_switch) armed=$(killswitch_armed)" ;;
+ ping-live) ping_live ;;
  status-json)
    ex=$(cat /tmp/narcic/exit_ip 2>/dev/null); exloc=$(cat /tmp/narcic/exit_loc 2>/dev/null); wan=$(wan_ip); en=0; connected && [ -n "$ex" ] && en=1; eng=aether; prof=aether; if [ -s /tmp/narcic/wg-active ]; then eng=wireguard; prof=$(cat /tmp/narcic/wg-active); [ -n "$ex" ] && en=1; fi
    since=$(cat /tmp/narcic/since 2>/dev/null || echo 0); now=$(date +%s); up=0; [ "$since" -gt 0 ] && up=$((now-since))

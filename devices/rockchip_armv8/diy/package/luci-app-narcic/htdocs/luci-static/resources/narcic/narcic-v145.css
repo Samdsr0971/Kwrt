@@ -505,7 +505,7 @@
   .nrc2 .ring{width:96px;height:96px}
 }
 
-/* v1.0.44 Psiphon/Tor drawer: visibly open on phone, no overflow */
+/* v1.0.45 Psiphon/Tor drawer: visibly open on phone, no overflow */
 .nrc2 .nrc-carrier-box{box-sizing:border-box;max-width:100%}
 .nrc2 .nrc-carrier-box .input{width:100%;max-width:100%;box-sizing:border-box}
 .nrc2 .nrc-carrier-box label{display:block;margin:8px 0}
@@ -513,3 +513,39 @@
   .nrc2 .nrc-carrier-box{padding:10px}
   .nrc2 .nrc-loc-grid{grid-template-columns:repeat(auto-fill,minmax(min(100%,128px),1fr));max-height:300px}
 }
+
+/* v1.0.45 live ping: chic delicate pill beside shield/Connect */
+.nrc2 .ping-live{
+  display:inline-flex;align-items:center;gap:7px;min-height:44px;
+  padding:8px 14px;border-radius:99px;cursor:pointer;
+  font-family:inherit;font-size:12.5px;font-weight:700;color:var(--text-2);
+  background:color-mix(in srgb,var(--surface) 72%,transparent);
+  border:1px solid var(--border);backdrop-filter:blur(8px);
+  box-shadow:0 4px 16px rgba(0,0,0,.06);
+  transition:all var(--speed);-webkit-tap-highlight-color:transparent;
+}
+.nrc2 .ping-live:hover{border-color:var(--accent-line);color:var(--accent);transform:translateY(-1px)}
+.nrc2 .ping-live:active{transform:scale(.97)}
+.nrc2 .ping-live:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.nrc2 .ping-live .ic{width:15px;height:15px;color:var(--accent);flex:none}
+.nrc2 .ping-live .ping-dot{
+  width:7px;height:7px;border-radius:99px;flex:none;
+  background:var(--text-3);opacity:.55;transition:all var(--speed);
+}
+.nrc2 .ping-live .ping-val{
+  font-size:13px;font-weight:800;color:var(--text);
+  font-variant-numeric:tabular-nums;min-width:52px;text-align:center;
+  padding-inline-start:7px;border-inline-start:1px solid var(--border);
+}
+.nrc2 .ping-live.on{
+  color:var(--accent);border-color:var(--accent-line);
+  background:var(--accent-soft);
+  box-shadow:0 0 0 4px var(--accent-soft),0 6px 18px rgba(0,0,0,.08);
+}
+.nrc2 .ping-live.on .ping-val{color:var(--accent)}
+.nrc2 .ping-live.on .ping-dot{background:var(--accent);opacity:1;animation:nrc-ping-pulse 1.2s ease-in-out infinite}
+.nrc2 .ping-live.err{color:var(--danger);border-color:var(--danger);background:var(--danger-soft)}
+.nrc2 .ping-live.err .ping-val{color:var(--danger)}
+.nrc2 .ping-live.err .ping-dot{background:var(--danger);opacity:1}
+@keyframes nrc-ping-pulse{0%,100%{transform:scale(1);opacity:1}50%{transform:scale(1.55);opacity:.55}}
+@media (prefers-reduced-motion:reduce){.nrc2 .ping-live.on .ping-dot{animation:none}.nrc2 .ping-live:hover{transform:none}}
