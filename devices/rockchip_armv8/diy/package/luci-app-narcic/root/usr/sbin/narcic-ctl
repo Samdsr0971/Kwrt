@@ -221,70 +221,6 @@ bridge_pair_user_clear(){
 }
 
 
-routing_up(){
-  ROUTE_CFG=${ROUTE_CFG:-/etc/narcic/singbox.json}; ROUTE_SOCKS=${ROUTE_SOCKS:-1819}; ROUTE_NAME=${ROUTE_NAME:-Aether}
-  # Transparent LAN -> sing-box REDIRECT (TCP) + DNS redirect (UDP/53)
-  # -> Aether SOCKS 1819. v1.0.3 used nft tproxy; on Reza's R2S Aether
-  # came up but LAN routing failed (exit=1) with no stage in the log.
-  # REDIRECT needs only nft nat (firewall4), no tproxy kernel path, and
-  # every stage below logs its own failure in Persian + English.
-  ROUTE_STAGE=singbox-config
-  if [ -f "$ROUTE_CFG" ]; then cp "$ROUTE_CFG" /tmp/narcic/singbox-base.json; cp "$ROUTE_CFG" /tmp/narcic/singbox.json
-  else log_add ERROR routing "singbox.json missing in image"; return 1; fi
-  command -v sing-box >/dev/null || { log_add ERROR routing "sing-box binary not found"; return 1; }
-  # v1.0.33 Psiphon/Tor chain DNS, from NarcicGateway source (not web):
-  # DohPresets.kt DoH servers are DOMAIN names (cloudflare-dns.com,
-  # dns.google); DnsGuard.kt IP-literal DoH (1.1.1.1/8.8.8.8/9.9.9.9)
-  # is a direct lookup, never through a carrier; XrayJsonBuilder
-  # sing-box dns-remote is TCP 8.8.8.8 detour. v1.0.32 sent the one
-  # chain DNS server as DoH to IP literal 1.1.1.1:443 through the
-  # Psiphon SOCKS: exit trace by DOMAIN worked (DE) but that single
-  # IP-literal DoH never answered, sing-box DNS has no fallback for
-  # dns.final, and the probe was not hard-bounded, so acceptance sat
-  # at 88% for minutes. Chain: try each Narcic candidate in
-  # order, bounded, keep the first that really answers a LAN-style
-  # DNS query through the carrier.
-  # v1.0.36 hardware (v1.0.35 installed online OK, bridge/dongle
-  # OK, gool exit NL verified): non-chain sing-box base DNS (single
-  # TCP 1.1.1.1, dns.final=remote) probes youtube/www/googlevideo
-  # all len=0 tcp5354, then status stuck at 88% forever. Root
-  # cause: the parallel acceptance probes ended in a bare `wait`,
-  # which also waits for the Aether core (and sing-box) background
-  # jobs of this same shell - they never exit while connected.
-  # Every parallel probe below now waits only on its own PIDs
-  # (carrier_probe too); no bare wait anywhere in this file.
-  # Non-chain Aether (gool/MASQUE/WARP-in-WARP) now uses the same
-  # bounded NarcicGateway candidates as chain (udp-route Android
-  # mirror first, DoH dns.google/cloudflare-dns.com with hosts
-  # bootstrap, TCP 8.8.8.8 dns-remote, UDP 8.8.8.8) instead of the
-  # single base TCP 1.1.1.1. Aether mode/exit/gool flags and the
-  # YouTube-via-ROUTE_SOCKS check are untouched. WireGuard-profile
-  # routing keeps its profile DNS base config exactly (candidate
-  # detour is the Aether SOCKS, wrong for a direct WG profile).
-  _chain=0
-  if [ "${psi_mode:-off}" = chain ] || [ "${psi_mode:-off}" = only ] || [ "${tor_mode:-off}" = chain ] || [ "${tor_mode:-off}" = only ]; then _chain=1; fi
-  _use_cands=1; [ "$ROUTE_NAME" = WireGuard ] && _use_cands=0
-  # v1.0.37 ROOT CAUSE (hardware v1.0.36: update/bridge/dongle OK,
-  # gool GB exit, Psiphon DE exit, DoH-JSON via SOCKS answer 200
-  # both, but all 5 DNS candidates bounded len=0, carrier CONNECT
-  # rep=none, UDP ASSOCIATE none, sing-box debug log only
-  # inbound-started lines, no DNS exchange): Kwrt BusyBox is built
-  # WITHOUT NC_EXTRA, so its nc is TCP-only "nc IP PORT" - there is
-  # no -w and no -u option at all. Every nc probe with -w/-u options
-  # exited instantly with a usage error hidden by 2>/dev/null; the
-  # packets never reached sing-box or the carrier. Upstream was
-  # fine, raw probe transport was broken (also printf-octal query
-  # bytes and dd fill/EOF timing were fragile). Fix: the tiny
-  # static /usr/sbin/narcic-probe (C source in this package, built
-  # aarch64 in CI, host-tested against fake DNS/SOCKS servers)
-  # constructs DNS/SOCKS packets itself, hard-bounded, and
-  # validates id/QR/rcode/ancount. Fallback if the probe binary is
-  # missing: plain `nc IP PORT` TCP only (no options) + poll-file;
-  # UDP is then honestly reported unavailable. No nc options and
-  # no printf-octal domain bytes anywhere below.
-  PROBE=${NARCIC_PROBE:-/usr/sbin/narcic-probe}
-  dns_probe_nc_fallback(){ # name -> OK/FAIL line, plain nc TCP only
-    
 # --- Xray menu (v1.0.53, like NarcicGateway ManualConfigSheet) ---
 # Settings live in UCI xray_* only; Aether/settings untouched.
 # Connect runs patterniha core SOCKS on 1819 (same carrier port the
@@ -411,6 +347,71 @@ xray_log(){
   echo "=== Xray run log ==="; tail -n 20 /tmp/narcic/xray-run.log 2>/dev/null
   echo "=== Narcic xray lines ==="; grep -i "xray" "$LOGF" 2>/dev/null | tail -n 30
 }
+
+routing_up(){
+  ROUTE_CFG=${ROUTE_CFG:-/etc/narcic/singbox.json}; ROUTE_SOCKS=${ROUTE_SOCKS:-1819}; ROUTE_NAME=${ROUTE_NAME:-Aether}
+  # Transparent LAN -> sing-box REDIRECT (TCP) + DNS redirect (UDP/53)
+  # -> Aether SOCKS 1819. v1.0.3 used nft tproxy; on Reza's R2S Aether
+  # came up but LAN routing failed (exit=1) with no stage in the log.
+  # REDIRECT needs only nft nat (firewall4), no tproxy kernel path, and
+  # every stage below logs its own failure in Persian + English.
+  ROUTE_STAGE=singbox-config
+  if [ -f "$ROUTE_CFG" ]; then cp "$ROUTE_CFG" /tmp/narcic/singbox-base.json; cp "$ROUTE_CFG" /tmp/narcic/singbox.json
+  else log_add ERROR routing "singbox.json missing in image"; return 1; fi
+  command -v sing-box >/dev/null || { log_add ERROR routing "sing-box binary not found"; return 1; }
+  # v1.0.33 Psiphon/Tor chain DNS, from NarcicGateway source (not web):
+  # DohPresets.kt DoH servers are DOMAIN names (cloudflare-dns.com,
+  # dns.google); DnsGuard.kt IP-literal DoH (1.1.1.1/8.8.8.8/9.9.9.9)
+  # is a direct lookup, never through a carrier; XrayJsonBuilder
+  # sing-box dns-remote is TCP 8.8.8.8 detour. v1.0.32 sent the one
+  # chain DNS server as DoH to IP literal 1.1.1.1:443 through the
+  # Psiphon SOCKS: exit trace by DOMAIN worked (DE) but that single
+  # IP-literal DoH never answered, sing-box DNS has no fallback for
+  # dns.final, and the probe was not hard-bounded, so acceptance sat
+  # at 88% for minutes. Chain: try each Narcic candidate in
+  # order, bounded, keep the first that really answers a LAN-style
+  # DNS query through the carrier.
+  # v1.0.36 hardware (v1.0.35 installed online OK, bridge/dongle
+  # OK, gool exit NL verified): non-chain sing-box base DNS (single
+  # TCP 1.1.1.1, dns.final=remote) probes youtube/www/googlevideo
+  # all len=0 tcp5354, then status stuck at 88% forever. Root
+  # cause: the parallel acceptance probes ended in a bare `wait`,
+  # which also waits for the Aether core (and sing-box) background
+  # jobs of this same shell - they never exit while connected.
+  # Every parallel probe below now waits only on its own PIDs
+  # (carrier_probe too); no bare wait anywhere in this file.
+  # Non-chain Aether (gool/MASQUE/WARP-in-WARP) now uses the same
+  # bounded NarcicGateway candidates as chain (udp-route Android
+  # mirror first, DoH dns.google/cloudflare-dns.com with hosts
+  # bootstrap, TCP 8.8.8.8 dns-remote, UDP 8.8.8.8) instead of the
+  # single base TCP 1.1.1.1. Aether mode/exit/gool flags and the
+  # YouTube-via-ROUTE_SOCKS check are untouched. WireGuard-profile
+  # routing keeps its profile DNS base config exactly (candidate
+  # detour is the Aether SOCKS, wrong for a direct WG profile).
+  _chain=0
+  if [ "${psi_mode:-off}" = chain ] || [ "${psi_mode:-off}" = only ] || [ "${tor_mode:-off}" = chain ] || [ "${tor_mode:-off}" = only ]; then _chain=1; fi
+  _use_cands=1; [ "$ROUTE_NAME" = WireGuard ] && _use_cands=0
+  # v1.0.37 ROOT CAUSE (hardware v1.0.36: update/bridge/dongle OK,
+  # gool GB exit, Psiphon DE exit, DoH-JSON via SOCKS answer 200
+  # both, but all 5 DNS candidates bounded len=0, carrier CONNECT
+  # rep=none, UDP ASSOCIATE none, sing-box debug log only
+  # inbound-started lines, no DNS exchange): Kwrt BusyBox is built
+  # WITHOUT NC_EXTRA, so its nc is TCP-only "nc IP PORT" - there is
+  # no -w and no -u option at all. Every nc probe with -w/-u options
+  # exited instantly with a usage error hidden by 2>/dev/null; the
+  # packets never reached sing-box or the carrier. Upstream was
+  # fine, raw probe transport was broken (also printf-octal query
+  # bytes and dd fill/EOF timing were fragile). Fix: the tiny
+  # static /usr/sbin/narcic-probe (C source in this package, built
+  # aarch64 in CI, host-tested against fake DNS/SOCKS servers)
+  # constructs DNS/SOCKS packets itself, hard-bounded, and
+  # validates id/QR/rcode/ancount. Fallback if the probe binary is
+  # missing: plain `nc IP PORT` TCP only (no options) + poll-file;
+  # UDP is then honestly reported unavailable. No nc options and
+  # no printf-octal domain bytes anywhere below.
+  PROBE=${NARCIC_PROBE:-/usr/sbin/narcic-probe}
+  dns_probe_nc_fallback(){ # name -> OK/FAIL line, plain nc TCP only
+    
 
 case "$1" in
       youtube.com) _q='\0224\001\000\000\001\000\000\000\000\000\000\007youtube\003com\000\000\001\000\001'; _lo='\035';;
