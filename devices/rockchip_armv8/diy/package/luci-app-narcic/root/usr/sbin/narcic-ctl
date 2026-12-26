@@ -676,7 +676,7 @@ start_aether(){
         [ -n "$ex" ] && [ "$exloc" != IR ] && break
         # NarcicGateway default: exitLoc blank, no --exit-loc passed,
         # IR exit accepted (Reza: NarcicGateway worked with MASQUE).
-        if [ -n "$ex" ] && [ "$exloc" = IR ] && [ "$exit_loc" = auto ] && { [ "$lbl" = masque ] || [ "$lbl" = masque-plain ]; }; then
+        if [ -n "$ex" ] && [ "$exloc" = IR ] && [ "$exit_loc" = auto ] && { [ "$lbl" = masque ] || [ "$lbl" = masque-plain ] || [ "$lbl" = wg ] || [ "$lbl" = mim ]; }; then
           log_add WARN aether "mode=$lbl exit loc=IR accepted like NarcicGateway (no --exit-loc); tunnel works, foreign exit needs gool"
           break
         fi
@@ -733,10 +733,10 @@ start_aether(){
         try_aether gool 90 --protocol gool --exit-loc "$exflag" && ok=1
       fi ;;
     masque) if [ "$exit_loc" = auto ]; then try_aether masque 60 --protocol masque && ok=1; else try_aether masque 60 --protocol masque --exit-loc "$exflag" && ok=1; fi ;;
-    wg) try_aether wg 60 --protocol wg --exit-loc "$exflag" && ok=1 ;;
+    wg) if [ "$exit_loc" = auto ]; then try_aether wg 90 --protocol wg && ok=1; else try_aether wg 90 --protocol wg --exit-loc "$exflag" && ok=1; fi ;;
     wiw) try_aether gool-classic 90 --protocol gool --gool-classic --wiw-scan --exit-loc "$exflag" && ok=1 ;;
     gool) try_aether gool 90 --protocol gool --exit-loc "$exflag" && ok=1 ;;
-    mim) try_aether mim 90 --protocol mim --mim-scan --exit-loc "$exflag" && ok=1 ;;
+    mim) if [ "$exit_loc" = auto ]; then try_aether mim 90 --protocol mim --mim-scan && ok=1; else try_aether mim 90 --protocol mim --mim-scan --exit-loc "$exflag" && ok=1; fi ;;
     wg-over-masque|*)
       case "$ae_nat64" in
         off) try_aether wg-over-masque 90 --protocol gool --nat64 off --exit-loc "$exflag" && ok=1 ;;
@@ -790,7 +790,7 @@ connect_flow(){
   else log_add INFO identity "connect flow: keys already present ok_files=$nok/5"; fi
   progress 25 "در حال اتصال؛ اسکن Endpoint و Port"
   rm -f /tmp/narcic/last-fail-stage
-  if scan_aether && [ -s /tmp/narcic/exit_ip ] && port_open; then progress 100 "متصل شد"; return 0; fi
+  if scan_aether && [ -s /tmp/narcic/exit_ip ] && port_open; then conn_status "ok:100:متصل شد (خروج $(cat /tmp/narcic/exit_loc 2>/dev/null))"; log_add INFO progress "connect progress 100% stage=متصل شد"; return 0; fi
   # v1.0.32 bounded chain: exit was verified but LAN/DNS routing
   # failed; rerunning the whole Psiphon chain only repeats the same
   # 85% hang for minutes. Honest bounded error instead.
@@ -808,7 +808,7 @@ connect_flow(){
     log_add WARN scan "connect flow: scan found no endpoint, connecting with saved endpoint"
   fi
   progress 40 "در حال اتصال؛ اتصال با Endpoint ذخیره‌شده"
-  if start_aether && [ -s /tmp/narcic/exit_ip ] && port_open; then progress 100 "متصل شد"; return 0; fi
+  if start_aether && [ -s /tmp/narcic/exit_ip ] && port_open; then conn_status "ok:100:متصل شد (خروج $(cat /tmp/narcic/exit_loc 2>/dev/null))"; log_add INFO progress "connect progress 100% stage=متصل شد"; return 0; fi
   killall aether psiphon-tunnel-core lyrebird 2>/dev/null
   rm -f /tmp/narcic/exit_ip /tmp/narcic/exit_loc
   conn_status "error:اتصال تأیید نشد؛ خروج واقعی دیده نشد، لاگ را ببینید"
@@ -884,7 +884,7 @@ identity_lines(){
   st=$(cat /tmp/narcic/identity-status 2>/dev/null || echo idle)
   printf 'state|%s|—|—|—
 ' "$st"
-  for spec in "wg aether-wg.toml" "wg-inner aether-wg-secondary.toml" "masque aether-masque.toml" "mim-inner aether-masque-secondary.toml" "gool aether-masque-gool.toml"; do
+  for spec in "wg aether.toml" "wg-inner aether-secondary.toml" "masque aether-masque.toml" "mim-inner aether-masque-secondary.toml" "gool aether-masque-gool.toml"; do
     set -- $spec; kind=$1; fn=$2; f="$BASE/aether-keys/$fn"
     if [ -s "$f" ] && grep -q '^device_id' "$f" 2>/dev/null; then
       mt=$(date -r "$f" '+%Y-%m-%d %H:%M' 2>/dev/null || echo '?')
@@ -902,7 +902,7 @@ register_missing_identities(){
   [ -x /usr/bin/aether ] || { log_add ERROR identity "auto-register missing failed: aether binary missing"; return 1; }
   mkdir -p "$BASE/aether-keys"; chmod 700 "$BASE/aether-keys"
   cd "$BASE/aether-keys" || return 1
-  for spec in "wg aether-wg.toml" "gool-classic aether-wg-secondary.toml" "masque aether-masque.toml" "mim aether-masque-secondary.toml" "gool aether-masque-gool.toml"; do
+  for spec in "wg aether.toml" "gool-classic aether-secondary.toml" "masque aether-masque.toml" "mim aether-masque-secondary.toml" "gool aether-masque-gool.toml"; do
     set -- $spec; _kind=$1; _fn=$2
     if [ ! -s "$BASE/aether-keys/$_fn" ] || ! grep -q '^device_id' "$BASE/aether-keys/$_fn" 2>/dev/null; then
       log_add INFO identity "auto-register missing identity $_fn kind=$_kind (bounded)"
@@ -928,7 +928,7 @@ register_keys(){
   # wg/wg-inner. Register each missing kind explicitly with the
   # core's own words (NarcicGateway keyKinds: wg, masque,
   # gool-classic, mim, gool), bounded, then re-check files.
-  for spec in "wg aether-wg.toml" "gool-classic aether-wg-secondary.toml" "masque aether-masque.toml" "mim aether-masque-secondary.toml" "gool aether-masque-gool.toml"; do
+  for spec in "wg aether.toml" "gool-classic aether-secondary.toml" "masque aether-masque.toml" "mim aether-masque-secondary.toml" "gool aether-masque-gool.toml"; do
     set -- $spec; _kind=$1; _fn=$2
     if [ ! -s "$BASE/aether-keys/$_fn" ] || ! grep -q '^device_id' "$BASE/aether-keys/$_fn" 2>/dev/null; then
       log_add INFO identity "identity $_fn missing after register all; registering kind=$_kind explicitly"
