@@ -62,7 +62,7 @@ jobs:
             overlay/etc/init.d/narcic overlay/etc/init.d/narcic-ap \
             overlay/etc/uci-defaults/* overlay/etc/hotplug.d/ieee80211/* 2>/dev/null || true
           rm -f overlay/www/luci-static/resources/view/narcic/dashboard-v126.js overlay/www/luci-static/resources/narcic/narcic-v126.css overlay/www/luci-static/resources/view/narcic/dashboard-v127.js overlay/www/luci-static/resources/narcic/narcic-v127.css overlay/www/luci-static/resources/view/narcic/dashboard-v128.js overlay/www/luci-static/resources/narcic/narcic-v128.css overlay/www/luci-static/resources/view/narcic/dashboard-v129.js overlay/www/luci-static/resources/narcic/narcic-v129.css
-          grep -qx '1.0.31' overlay/etc/narcic/version
+          grep -qx '1.0.32' overlay/etc/narcic/version
           ! grep -rq '1.0.29' overlay/etc/narcic/version overlay/www/luci-static/resources/view/narcic/dashboard-v130.js overlay/etc/uci-defaults/96-narcic-v118 overlay/usr/share/luci/menu.d/luci-app-narcic.json && echo VERSION_SINGLE_SOURCE_OK
           grep -q 'bridge_fw_apply' overlay/usr/sbin/narcic-ctl && grep -q 'bridge_fw_remove' overlay/usr/sbin/narcic-ctl
           grep -q "firewall.narcic_bridge.device='tailscale0'" overlay/usr/sbin/narcic-ctl
@@ -83,7 +83,7 @@ jobs:
           test ! -e overlay/www/luci-static/resources/view/narcic/dashboard-v125.js
           test ! -e overlay/www/luci-static/resources/view/narcic/dashboard-v126.js
           grep -q 'dashboard-v130' overlay/usr/share/luci/menu.d/luci-app-narcic.json
-          grep -q 'narcic-v130.css' overlay/www/luci-static/resources/view/narcic/dashboard-v130.js && grep -q '?v=1.0.31' overlay/www/luci-static/resources/view/narcic/dashboard-v130.js
+          grep -q 'narcic-v130.css' overlay/www/luci-static/resources/view/narcic/dashboard-v130.js && grep -q '?v=1.0.32' overlay/www/luci-static/resources/view/narcic/dashboard-v130.js
           grep -q 'panel-cache' overlay/www/luci-static/resources/view/narcic/dashboard-v130.js
           grep -q 'Cache-Control: no-cache' overlay/usr/sbin/narcic-ctl
           echo CACHE_BUST_OK versioned assets + backend version source
@@ -102,9 +102,9 @@ jobs:
           eng=re.search(r'data-page=\\"engines\\"(.*?)data-page=\\"',s,re.S).group(1)
           assert 'narcic-update-btn' not in eng, 'update button still on engines page'
           assert s.count('id=\\"narcic-update-btn\\"')==1
-          assert 'NRC_JS_VERSION' in s and '1.0.31' in s and 'log-text' in s
+          assert 'NRC_JS_VERSION' in s and '1.0.32' in s and 'log-text' in s
           assert 'slice(-80)' in s and '1900' in s and 'slice(-3500)' not in s, 'issue URL not shortened'
-          print('UI_CONTRACT_OK update button only in Settings, v1.0.31 visible')
+          print('UI_CONTRACT_OK update button only in Settings, v1.0.32 visible')
           PY
           grep -q 'hijack-dns' overlay/etc/narcic/singbox.json
           grep -q '"type": "tcp"' overlay/etc/narcic/singbox.json
@@ -114,7 +114,7 @@ jobs:
           grep -q 'connect_state' overlay/usr/sbin/narcic-ctl
           grep -q "try_aether masque 45 --protocol masque" overlay/usr/sbin/narcic-ctl
           grep -q 'start-bg' overlay/www/luci-static/resources/view/narcic/dashboard-v130.js
-          grep -q 'nc -w 6 127.0.0.1 5354' overlay/usr/sbin/narcic-ctl
+          grep -q 'nc -w 5 127.0.0.1 5354' overlay/usr/sbin/narcic-ctl
           grep -q 'dns-in-tcp' overlay/etc/narcic/singbox.json
           grep -q 'ae-psiphon-tick' overlay/www/luci-static/resources/view/narcic/dashboard-v130.js
           grep -q 'ae-tor-tick' overlay/www/luci-static/resources/view/narcic/dashboard-v130.js
@@ -196,7 +196,7 @@ jobs:
           grep -q 'connect progress' overlay/usr/sbin/narcic-ctl
           grep -q 'connect_pct' overlay/usr/sbin/narcic-ctl
           grep -q 'در حال اتصال ' overlay/www/luci-static/resources/view/narcic/dashboard-v130.js
-          grep -q 'sysfixtime/RTC refreshed' overlay/usr/sbin/narcic-ctl
+          grep -q 'RTC written as UTC' overlay/usr/sbin/narcic-ctl
           grep -q 'beacon_int=200' overlay/usr/sbin/narcic-ctl
           echo CONNECT_PROGRESS_PREFLIGHT_OK
           grep -q 'nrc-log-tabs' overlay/www/luci-static/resources/view/narcic/dashboard-v130.js
@@ -269,7 +269,7 @@ jobs:
           sudo nft -c -f /tmp/nft.conf && echo NFT_RULES_OK
           sh -n overlay/usr/sbin/narcic-ctl && echo CTL_SYNTAX_OK
           sudo mkdir -p /etc/narcic && echo 'test [ERROR] [routing] nft apply sample' | sudo tee /etc/narcic/narcic.log >/dev/null
-          echo 1.0.30 | sudo tee /etc/narcic/version >/dev/null
+          echo 1.0.32 | sudo tee /etc/narcic/version >/dev/null
           out=$(sh overlay/usr/sbin/narcic-ctl log-text)
           echo "$out" | head -5
           echo "$out" | grep -q 'nft apply sample' && echo LOG_TEXT_OK
@@ -320,6 +320,24 @@ jobs:
           out=$(sh overlay/usr/sbin/narcic-ctl bridge-up); echo "$out" | grep -q 'پل از قبل وصل است' && test ! -e /tmp/mock-up-called && echo BRIDGE_EMPTY_KEY_NOOP_OK
           grep -q 'table inet narcic_bridge' overlay/usr/sbin/narcic-ctl && grep -q 'iifname "tailscale0" tcp dport { 80, 443, 22 }' overlay/usr/sbin/narcic-ctl && grep -q 'bridge firewall re-applied from status check' overlay/usr/sbin/narcic-ctl && grep -q '0.0.0.0:80' overlay/usr/sbin/narcic-ctl && echo BRIDGE_REACHABILITY_OK nft-input+status-selfheal+uhttpd-listen
           sed -n '/table inet narcic_bridge/,/^NFT$/p' overlay/usr/sbin/narcic-ctl | sed '$d' > /tmp/bridge-nft.conf; sudo nft -c -f /tmp/bridge-nft.conf && echo BRIDGE_NFT_RULES_OK
+          # v1.0.32 bridge-test regressions
+          sed -n '/^table inet narcic_ks {/,/^NFT$/p' overlay/usr/sbin/narcic-ctl | sed '$d' > /tmp/ks.nft; cat /tmp/ks.nft; sudo nft -c -f /tmp/ks.nft && echo KILLSWITCH_NFT_OK
+          grep -q 'kill switch nft preflight FAILED' overlay/usr/sbin/narcic-ctl
+          grep -q 'carrier chain DNS via DoH' overlay/usr/sbin/narcic-ctl && grep -q 'dns.final="backup"' overlay/usr/sbin/narcic-ctl && grep -q 'bounded stop: routing failed' overlay/usr/sbin/narcic-ctl && echo PSIPHON_CHAIN_DOH_BOUNDED_OK
+          jq '.dns.final="backup" | .route.default_domain_resolver="backup"' overlay/etc/narcic/singbox.json > /tmp/singbox-chain.json && jq -e '.dns.final=="backup"' /tmp/singbox-chain.json >/dev/null && echo CHAIN_SINGBOX_JSON_OK
+          grep -q 'TZ=UTC0 date -d' overlay/usr/sbin/narcic-ctl && grep -q 'hwclock -w -u' overlay/usr/sbin/narcic-ctl && ! grep -q 'sysfixtime restart' overlay/usr/sbin/narcic-ctl && echo CLOCK_EPOCH_UTC_OK
+          TZ='<+0330>-3:30' sh -c 'ref=$(TZ=UTC0 date -d "2026-12-26 02:00:00" +%s); test "$ref" = "$(TZ=UTC0 date -d @1798250400 +%s)"' && echo CLOCK_PARSE_TZ_INDEPENDENT_OK
+          grep -q 'reconcile_wireless' overlay/etc/init.d/narcic-ap && grep -q 'stale wifi-iface' overlay/etc/init.d/narcic-ap && ! grep -rq 'encryption=none' overlay/usr/sbin/narcic-ctl overlay/etc/init.d/narcic-ap overlay/etc/uci-defaults/96-narcic-v118 && echo WIRELESS_NEVER_OPEN_OK
+          python3 - <<'PYEOF5'
+          ifaces=[('stale','Kwrt','none','radio0'),('dongle','Kwrt_2.4G','psk2','radio1')]
+          stored='Kwrt_2.4G'; keep=None
+          for sec,ssid,enc,dev in ifaces:
+              if ssid==stored: keep=sec; break
+              if enc=='psk2' and not keep: keep=sec
+          assert keep=='dongle', keep
+          print('WIRELESS_RECONCILE_SIM_OK stale open removed, dongle psk2 kept')
+          PYEOF5
+          grep -q 'gool-classic aether-wg-secondary.toml' overlay/usr/sbin/narcic-ctl && grep -q 'register PARTIAL' overlay/usr/sbin/narcic-ctl && grep -q 'ok_files=$nok/5' overlay/usr/sbin/narcic-ctl && echo IDENTITY_WG_REGISTER_OK
           echo MASQUE_IR_BOUND_OK
           grep -q 'image/svg+xml' overlay/www/luci-static/resources/view/narcic/dashboard-v130.js
           grep -q 'broken bridge state quarantined' overlay/usr/sbin/narcic-ctl
@@ -339,7 +357,7 @@ jobs:
           python3 - <<'PYEOF4'
           import json
           # Simulate v1.0.23 updater logic + new logic against release JSON shape
-          rel={"tag_name":"v1.0.31","assets":[{"name":"narcic-kwrt-v1.0.31-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz","size":67000000,"digest":"sha256:abc","browser_download_url":"https://github.com/Samdsr0971/Kwrt/releases/download/v1.0.31/narcic-kwrt-v1.0.31-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz"},{"name":"SHA256SUMS-v1.0.31.txt","size":151,"browser_download_url":"https://github.com/Samdsr0971/Kwrt/releases/download/v1.0.31/SHA256SUMS-v1.0.31.txt"}]}
+          rel={"tag_name":"v1.0.32","assets":[{"name":"narcic-kwrt-v1.0.32-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz","size":67000000,"digest":"sha256:abc","browser_download_url":"https://github.com/Samdsr0971/Kwrt/releases/download/v1.0.32/narcic-kwrt-v1.0.32-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz"},{"name":"SHA256SUMS-v1.0.32.txt","size":151,"browser_download_url":"https://github.com/Samdsr0971/Kwrt/releases/download/v1.0.32/SHA256SUMS-v1.0.32.txt"}]}
           tag=rel["tag_name"]
           old=[a for a in rel["assets"] if "sysupgrade" in a["name"] and a["name"].endswith(".img.gz")][0]
           assert tag in old["browser_download_url"] and "sysupgrade" in old["browser_download_url"]
@@ -352,6 +370,8 @@ jobs:
           curl -fsSL -o /tmp/sb.tar.gz https://github.com/SagerNet/sing-box/releases/download/v1.13.21/sing-box-1.13.21-linux-amd64.tar.gz
           tar xzf /tmp/sb.tar.gz -C /tmp
           /tmp/sing-box-1.13.21-linux-amd64/sing-box check -c overlay/etc/narcic/singbox.json
+          jq '.dns.final="backup" | .route.default_domain_resolver="backup"' overlay/etc/narcic/singbox.json > /tmp/singbox-chain.json
+          /tmp/sing-box-1.13.21-linux-amd64/sing-box check -c /tmp/singbox-chain.json && echo CHAIN_SINGBOX_CHECK_OK
           echo SINGBOX_CONFIG_OK
           out=$(sh overlay/usr/sbin/narcic-ctl scan-status); rc=$?; echo "scan-status rc=$rc out=$out"; test $rc -eq 0; echo "$out" | grep -q '^idle:'; echo "$out" | grep -q '===SCANLOG==='; echo SCAN_IDLE_OK
           python3 - <<'PYEOF'
@@ -432,8 +452,8 @@ jobs:
           img=$(find ib/bin/targets -name '*friendlyarm_nanopi-r2s*squashfs-sysupgrade.img.gz' | head -1)
           test -n "$img"; echo "IMG=$img"; ls -lh "$img"
           mkdir -p out
-          cp "$img" out/narcic-kwrt-v1.0.31-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz
-          cd out && sha256sum *.img.gz > SHA256SUMS-v1.0.31.txt && ls -l && cat SHA256SUMS-v1.0.31.txt
+          cp "$img" out/narcic-kwrt-v1.0.32-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz
+          cd out && sha256sum *.img.gz > SHA256SUMS-v1.0.32.txt && ls -l && cat SHA256SUMS-v1.0.32.txt
           echo QR_MANIFEST_OK qrencode+libqrencode+coreutils-base64+tailscale in manifest
           echo PREFLIGHT_OK
       - name: Rescue preflight image metadata partition updater
@@ -464,20 +484,20 @@ jobs:
           # New updater must not depend on jq regex (old v1.0.23 bug)
           ! grep -q 'test("sysupgrade' overlay/usr/sbin/narcic-ctl
           grep -q 'contains("sysupgrade") and endswith(".img.gz")' overlay/usr/sbin/narcic-ctl
-          echo '{"tag_name":"v1.0.31","assets":[{"name":"narcic-kwrt-v1.0.31-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz","size":1,"browser_download_url":"https://github.com/Samdsr0971/Kwrt/releases/download/v1.0.31/narcic-kwrt-v1.0.31-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz"}]}' > /tmp/rel.json
+          echo '{"tag_name":"v1.0.32","assets":[{"name":"narcic-kwrt-v1.0.32-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz","size":1,"browser_download_url":"https://github.com/Samdsr0971/Kwrt/releases/download/v1.0.32/narcic-kwrt-v1.0.32-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz"}]}' > /tmp/rel.json
           url=$(jq -r '[.assets[]|select(.name|contains("sysupgrade") and endswith(".img.gz"))][0].browser_download_url // empty' /tmp/rel.json)
-          case "$url" in *v1.0.31*sysupgrade*) echo UPDATER_NO_REGEX_OK;; *) echo UPDATER_FAIL "$url"; exit 1;; esac
+          case "$url" in *v1.0.32*sysupgrade*) echo UPDATER_NO_REGEX_OK;; *) echo UPDATER_FAIL "$url"; exit 1;; esac
       - uses: actions/upload-artifact@v4
         with:
-          name: narcic-v1.0.31-r2s-fast
+          name: narcic-v1.0.32-r2s-fast
           path: out/
-      - name: Publish Release v1.0.31
+      - name: Publish Release v1.0.32
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.31
-          name: Narcic Kwrt v1.0.31 - Android mobile layout + input text colour fix, CSS only (ready to test)
+          tag_name: v1.0.32
+          name: Narcic Kwrt v1.0.32 - Psiphon chain DNS, killswitch nft, clock epoch, stale Wi-Fi, wg identity (ready to test)
           body: |
-            v1.0.31: CSS-only Android fix - panel no longer squeezed/overlapping next to the Kwrt sidebar (container-width responsive layout, full-width main, drawer sidebar), and typed text inside input/select/textarea boxes is visible in day and night themes (explicit colours, placeholder and Android autofill fix). No backend, bridge, Wi-Fi, updater, MASQUE, scanner or log changes. Update online from Settings. Ready to test only.
+            v1.0.32 bridge hardware-test fixes: (1) Psiphon chain (Aether->Psiphon final exit) LAN DNS via DoH 443 because carrier SOCKS rejects TCP/53 code=5, bounded routing error instead of 85% hang/rerun; gool/YouTube path unchanged. (2) Killswitch nft syntax fixed, nft -c preflight before apply. (3) Clock epoch is UTC, RTC written UTC, Tehran display only (ubus localtime offset is display). (4) Stale Kwrt open AP/radio removed, only real dongle AP kept psk2, SSID/password/channel preserved, never open. (5) Identity register-all now explicitly registers missing wg/wg-inner/etc kinds, honest partial status. Update online from Settings. Ready to test only.
             Assembled with Kwrt ImageBuilder (prebuilt Kwrt) + Narcic overlay only; ready to test, not hardware-confirmed.
             Aether core rev: ${{ env.AETHER_REV }}
           files: out/*

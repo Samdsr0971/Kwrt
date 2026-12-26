@@ -42,7 +42,7 @@ var T = {
 	pingDone: 'سنجش پینگ انجام شد — کم‌پینگ‌ترین بالا آمد',
 	pinging: 'در حال سنجش…', pingAll: 'سنجش پینگ همه',
 	ssidEmpty: 'نام وای‌فای خالی است', ssidLong: 'نام وای‌فای باید حداکثر ۳۲ کاراکتر باشد',
-	wifiPassShort: 'رمز وای‌فای باید دست‌کم ۸ حرف باشد (یا خالی = بدون رمز)', wifiSaved: 'وای‌فای دانگل ذخیره و اعمال شد ✓ اگر با وای‌فای وصل بودید با نام/رمز جدید دوباره وصل شوید.',
+	wifiPassShort: 'رمز وای‌فای باید دست‌کم ۸ حرف باشد (خالی = رمز قبلی حفظ می‌شود)', wifiSaved: 'وای‌فای دانگل ذخیره و اعمال شد ✓ اگر با وای‌فای وصل بودید با نام/رمز جدید دوباره وصل شوید.',
 	emailBad: 'ایمیل حساب Firefox را درست بزنید.',
 	needConfig: 'فایل کانفیگ را انتخاب کنید یا متنش را بچسبانید.',
 	needNord: 'نام کاربری و رمز سرویس NordVPN را بزنید یا فایل کانفیگ بدهید.',
@@ -450,7 +450,7 @@ function bindUpload(root, btn, targetId, after) {
 }
 
 /* ============================ Init (modules) ============================ */
-var NRC_JS_VERSION = '1.0.31';
+var NRC_JS_VERSION = '1.0.32';
 function initPanel(root) {
 	var $ = function(s) { return root.querySelector(s); };
 	var $$ = function(s) { return Array.prototype.slice.call(root.querySelectorAll(s)); };
@@ -1861,7 +1861,7 @@ return view.extend({
 			'data-theme': 'dark' });
 		root.innerHTML = MARKUP;
 		var link = E('link', { 'rel': 'stylesheet', 'type': 'text/css',
-			'href': L.resource('narcic/narcic-v130.css') + '?v=1.0.31' });
+			'href': L.resource('narcic/narcic-v130.css') + '?v=1.0.32' });
 		var wrap = E('div', {}, [link, root]);
 		setTimeout(function() { initPanel(root); }, 0);
 		return wrap;

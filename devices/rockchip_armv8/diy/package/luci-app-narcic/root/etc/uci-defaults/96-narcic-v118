@@ -65,13 +65,21 @@ chmod +x /etc/init.d/narcic-ap 2>/dev/null
 stored_ssid=$(uci -q get narcic.main.wifi_ssid); stored_key=$(uci -q get narcic.main.wifi_key)
 stored_enc=$(uci -q get narcic.main.wifi_encryption); stored_ch=$(uci -q get narcic.main.wifi_channel)
 if [ -n "$stored_ssid" ] && [ -s /etc/config/wireless ]; then
-  iface=$(uci -q show wireless | sed -n "s/^wireless\.\([^.=]*\)=wifi-iface$/\1/p" | head -1)
-  radio=$(uci -q show wireless | sed -n "s/^wireless\.\([^.=]*\)=wifi-device$/\1/p" | head -1)
+  # v1.0.32: never write stored SSID onto stale open Kwrt iface;
+  # pick stored-SSID iface, else psk2 AP, else first.
+  iface=""
+  for sec in $(uci -q show wireless | sed -n "s/^wireless\.\([^.=]*\)=wifi-iface$/\1/p"); do
+    [ "$(uci -q get wireless.$sec.mode)" = ap ] || continue
+    if [ "$(uci -q get wireless.$sec.ssid)" = "$stored_ssid" ]; then iface=$sec; break; fi
+    case "$(uci -q get wireless.$sec.encryption)" in psk2|psk2+ccmp|sae|sae-mixed) [ -z "$iface" ] && iface=$sec;; esac
+  done
+  [ -n "$iface" ] || iface=$(uci -q show wireless | sed -n "s/^wireless\.\([^.=]*\)=wifi-iface$/\1/p" | head -1)
+  radio=$(uci -q get "wireless.$iface.device")
+  [ -n "$radio" ] || radio=$(uci -q show wireless | sed -n "s/^wireless\.\([^.=]*\)=wifi-device$/\1/p" | head -1)
   if [ -n "$iface" ]; then
     if [ "$(uci -q get wireless.$iface.ssid)" != "$stored_ssid" ] || [ "$(uci -q get wireless.$iface.key)" != "$stored_key" ]; then
       uci set "wireless.$iface.ssid=$stored_ssid"; uci set "wireless.$iface.mode=ap"; uci set "wireless.$iface.network=lan"
-      if [ -n "$stored_key" ]; then uci set "wireless.$iface.encryption=${stored_enc:-psk2}"; uci set "wireless.$iface.key=$stored_key";
-      else uci set "wireless.$iface.encryption=none"; uci -q delete "wireless.$iface.key"; fi
+      uci set "wireless.$iface.encryption=psk2"; uci set "wireless.$iface.key=${stored_key:-narcic1234}"
       [ -n "$radio" ] && [ -n "$stored_ch" ] && uci set "wireless.$radio.channel=$stored_ch"
       uci commit wireless
       printf '%s [INFO] [wifi] dongle Wi-Fi restored from stored copy after update ssid=%s (password not logged)\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$stored_ssid" >>/etc/narcic/narcic.log
@@ -80,10 +88,7 @@ if [ -n "$stored_ssid" ] && [ -s /etc/config/wireless ]; then
 elif [ -z "$stored_ssid" ] && [ -s /etc/narcic/backup/wireless.config.bak ] && [ ! -s /etc/config/wireless ]; then
   cp /etc/narcic/backup/wireless.config.bak /etc/config/wireless; chmod 600 /etc/config/wireless
 fi
-if [ -s /etc/config/wireless ]; then
-  for sec in $(uci -q show wireless | sed -n "s/^wireless\.\([^.=]*\)=wifi-device$/\1/p"); do uci set "wireless.$sec.disabled=0"; done
-  for sec in $(uci -q show wireless | sed -n "s/^wireless\.\([^.=]*\)=wifi-iface$/\1/p"); do uci -q delete "wireless.$sec.disabled"; done
-  uci commit wireless
-fi
+# v1.0.32: do not enable every stale radio/iface (open Kwrt AP);
+# narcic-ap start reconciles to only the real dongle AP, psk2.
 ( sleep 5; /etc/init.d/narcic-ap start >/dev/null 2>&1; wifi reload >/dev/null 2>&1 || wifi up >/dev/null 2>&1 ) >/dev/null 2>&1 &
 exit 0

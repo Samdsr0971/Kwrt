@@ -111,6 +111,18 @@ routing_up(){
   ROUTE_STAGE=singbox-config
   if [ -f "$ROUTE_CFG" ]; then cp "$ROUTE_CFG" /tmp/narcic/singbox.json
   else log_add ERROR routing "singbox.json missing in image"; return 1; fi
+  # v1.0.32 Psiphon/Tor chain: carrier SOCKS rejects TCP/53 to
+  # 1.1.1.1 (sing-box socks5 code=5) while 443 trace/exit works, so
+  # LAN DNS acceptance hung at 85%. Chain only: DNS via DoH (443)
+  # through the same carrier. Non-chain (gool/YouTube) unchanged.
+  if [ "${psi_mode:-off}" = chain ] || [ "${tor_mode:-off}" = chain ]; then
+    if jq '.dns.final="backup" | .route.default_domain_resolver="backup"' /tmp/narcic/singbox.json >/tmp/narcic/singbox-chain.json 2>/dev/null; then
+      mv /tmp/narcic/singbox-chain.json /tmp/narcic/singbox.json
+      log_add INFO routing "carrier chain DNS via DoH backup (TCP/53 rejected by carrier socks code=5); exit/YouTube still verified via carrier"
+    else
+      log_add ERROR routing "carrier chain DoH config transform failed (jq)"; return 1
+    fi
+  fi
   command -v sing-box >/dev/null || { log_add ERROR routing "sing-box binary not found"; return 1; }
   if ! sing-box check -c /tmp/narcic/singbox.json >/tmp/narcic/sb-check.log 2>&1; then
     log_add ERROR routing "sing-box config check failed: $(tail -n 3 /tmp/narcic/sb-check.log | tr '\n' ' ')"
@@ -194,7 +206,7 @@ NFT
       # Reza's R2S (v1.0.14 log: client DNS exchanged, probe len=0,
       # rollback). Probe sing-box dns-in-tcp (5354, same hijack-dns
       # rule) with a real length-prefixed TCP DNS query instead.
-      dns_len=$({ printf '\000\035'; printf "$_q"; } | nc -w 6 127.0.0.1 5354 2>/dev/null | head -c 512 | wc -c)
+      dns_len=$({ printf '\000\035'; printf "$_q"; } | nc -w 5 127.0.0.1 5354 2>/dev/null | head -c 512 | wc -c)
       [ "${dns_len:-0}" -gt 12 ] 2>/dev/null && break
       _try=$((_try+1)); sleep 1
     done
@@ -206,6 +218,7 @@ NFT
     return 1
   }
   dns_ok=1
+  progress 88 "در حال اتصال؛ بررسی DNS از تونل"
   # Probe the three YouTube domains in parallel (each waits for its
   # real DNS answer); status via files, logs stay in order-ish.
   rm -f /tmp/narcic/dns1 /tmp/narcic/dns2 /tmp/narcic/dns3
@@ -218,7 +231,8 @@ NFT
     log_add ERROR routing "DNS acceptance failed; not declaring connected"
     return 1
   fi
-  yt_code=$(curl -s --max-time 6 --socks5-hostname 127.0.0.1:$ROUTE_SOCKS -o /dev/null -w '%{http_code}' https://www.youtube.com/generate_204 2>/dev/null)
+  progress 92 "در حال اتصال؛ بررسی ترافیک واقعی"
+  yt_code=$(curl -s --max-time 8 --socks5-hostname 127.0.0.1:$ROUTE_SOCKS -o /dev/null -w '%{http_code}' https://www.youtube.com/generate_204 2>/dev/null)
   log_add INFO routing "YouTube HTTP fetch via tunnel: generate_204 code=${yt_code:-none}"
   case "$yt_code" in 200|204|301|302) ;; *) log_add ERROR routing "YouTube HTTP fetch failed code=${yt_code:-none}"; return 1;; esac
   log_add INFO routing "transparent LAN routing via $ROUTE_NAME enabled (TCP redirect + SNI domain, DNS hijack DoH via tunnel, QUIC/IPv6 rejected for fast TCP fallback, DNS+YouTube HTTP verified via tunnel)"
@@ -230,10 +244,23 @@ routing_down(){
 killswitch_on(){
   [ "$(uci_get kill_switch)" = 1 ] || return 0
   cat >/tmp/narcic/ks.nft <<'NFT'
-table inet narcic_ks { chain forward { type filter hook forward priority -10; policy drop;
- ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } accept; ct state established,related accept } }
+table inet narcic_ks {
+ chain forward {
+  type filter hook forward priority -10; policy drop;
+  ct state established,related accept
+  ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } accept
+ }
+}
 NFT
-  nft -c -f /tmp/narcic/ks.nft && { nft delete table inet narcic_ks 2>/dev/null; nft -f /tmp/narcic/ks.nft; }
+  if ! nft -c -f /tmp/narcic/ks.nft >/tmp/narcic/ks-check.log 2>&1; then
+    log_add ERROR killswitch "kill switch nft preflight FAILED: $(tail -n 3 /tmp/narcic/ks-check.log | tr '\n' ' ')"
+    return 1
+  fi
+  nft delete table inet narcic_ks 2>/dev/null
+  if ! nft -f /tmp/narcic/ks.nft 2>/tmp/narcic/ks-apply.log; then
+    log_add ERROR killswitch "kill switch nft apply FAILED: $(tail -n 3 /tmp/narcic/ks-apply.log | tr '\n' ' ')"
+    return 1
+  fi
   log_add WARN killswitch "kill switch armed/blocked (LAN internet blocked until tunnel verified; modem/local bypass allowed)"
 }
 killswitch_off(){ if nft list table inet narcic_ks >/dev/null 2>&1; then nft delete table inet narcic_ks 2>/dev/null; log_add INFO killswitch "kill switch released (LAN direct allowed)"; fi; }
@@ -264,16 +291,17 @@ ensure_time(){
         hdr=$(curl -sI --max-time 8 https://api.github.com 2>/dev/null | sed -n 's/^[Dd]ate: //p' | tr -d '\r')
         [ -n "$hdr" ] || hdr=$(curl -sI --max-time 8 https://www.cloudflare.com 2>/dev/null | sed -n 's/^[Dd]ate: //p' | tr -d '\r')
         if [ -n "$hdr" ]; then
-          ref=$(date -u -d "$(parse_http_date "$hdr")" +%s 2>/dev/null); now=$(date +%s)
+          ref=$(TZ=UTC0 date -d "$(parse_http_date "$hdr")" +%s 2>/dev/null); now=$(date +%s)
           case "$ref" in ''|*[!0-9]*) ref=0;; esac
           diff=$((now>ref?now-ref:ref-now))
           if [ "$ref" -gt 1767225600 ] && [ "$diff" -gt 300 ]; then
-            date -u -s "@$ref" >/dev/null 2>&1; hwclock -w >/dev/null 2>&1
+            date -s "@$ref" >/dev/null 2>&1; hwclock -w -u >/dev/null 2>&1 || hwclock -w >/dev/null 2>&1
             touch /etc/config/system 2>/dev/null
             log_add WARN time "clock was stale, corrected from HTTPS Date; Tehran time now $(TZ='<+0330>-3:30' date '+%Y-%m-%d %H:%M:%S')"
             synced=1
           elif [ "$ref" -gt 1767225600 ]; then
-            log_add INFO time "NTP/clock verified against HTTPS Date, Tehran time $(TZ='<+0330>-3:30' date '+%Y-%m-%d %H:%M:%S')"
+            hwclock -w -u >/dev/null 2>&1 || true
+            log_add INFO time "NTP/clock verified against HTTPS Date epoch=$now (UTC epoch, Tehran display only; ubus localtime=epoch+12600 is rpcd display offset, not epoch), Tehran time $(TZ='<+0330>-3:30' date '+%Y-%m-%d %H:%M:%S')"
             synced=1
           fi
         fi
@@ -286,9 +314,11 @@ ensure_time(){
   # TZ is set, refresh sysfixtime file + RTC so next boot is Tehran.
   if [ ! -f /tmp/narcic/sysfix-applied ]; then
     touch /tmp/narcic/sysfix-applied
-    touch /etc/narcic/version 2>/dev/null; /etc/init.d/sysfixtime restart >/dev/null 2>&1
-    hwclock -w >/dev/null 2>&1 || true
-    log_add INFO time "sysfixtime/RTC refreshed under Asia/Tehran, zone now $(date '+%Z %z') (was CST)"
+    # RTC holds UTC epoch; Tehran is display timezone only. Do NOT
+    # restart sysfixtime/touch files here: that can jump the clock
+    # to a file mtime and double-apply the Tehran offset.
+    hwclock -w -u >/dev/null 2>&1 || true
+    log_add INFO time "RTC written as UTC epoch=$(date +%s), display zone $(date '+%Z %z') Asia/Tehran (offset applied once, display only)"
     # rtl8xxxu beacon spam: longer beacon interval, AP stays up.
     for sec in $(uci -q show wireless 2>/dev/null | sed -n "s/^wireless\.\([^.=]*\)=wifi-iface$/\1/p"); do
       uci set "wireless.$sec.beacon_int=200"; uci set "wireless.$sec.dtim_period=2"
@@ -515,6 +545,7 @@ start_aether(){
     ex=$(cat /tmp/narcic/exit_ip); exloc=$(cat /tmp/narcic/exit_loc 2>/dev/null)
     progress 85 "در حال اتصال؛ مسیریابی LAN و DNS"
     if ! routing_up; then
+      echo routing >/tmp/narcic/last-fail-stage
       routing_down; [ "$(uci_get kill_switch)" = 1 ] && log_add WARN killswitch "kill switch stays armed/blocked after routing failure" || killswitch_off; rm -f /tmp/narcic/exit_ip /tmp/narcic/exit_loc /tmp/narcic/since
       uci set narcic.main.enabled=0; uci commit narcic
       conn_status "error:Aether بالا آمد ولی مسیریابی LAN نشد؛ لاگ را ببینید"
@@ -549,7 +580,18 @@ connect_flow(){
     register_keys || log_add WARN identity "connect flow: key register failed, core will enroll on start"
   else log_add INFO identity "connect flow: keys already present ok_files=$nok"; fi
   progress 25 "در حال اتصال؛ اسکن Endpoint و Port"
+  rm -f /tmp/narcic/last-fail-stage
   if scan_aether && [ -s /tmp/narcic/exit_ip ] && port_open; then progress 100 "متصل شد"; return 0; fi
+  # v1.0.32 bounded chain: exit was verified but LAN/DNS routing
+  # failed; rerunning the whole Psiphon chain only repeats the same
+  # 85% hang for minutes. Honest bounded error instead.
+  if [ "$(cat /tmp/narcic/last-fail-stage 2>/dev/null)" = routing ]; then
+    killall aether psiphon-tunnel-core lyrebird 2>/dev/null
+    rm -f /tmp/narcic/exit_ip /tmp/narcic/exit_loc
+    conn_status "error:خروج تونل دیده شد ولی مسیریابی LAN/DNS نشد؛ لاگ را ببینید"
+    log_add ERROR routing "connect flow bounded stop: routing failed after verified exit; not rerunning chain (no 85% hang)"
+    return 1
+  fi
   # v1.0.28 truthfulness: scan finding an endpoint is NOT connected.
   if [ -s "$BASE/scan-endpoints.txt" ]; then
     log_add WARN scan "connect flow: endpoint found but tunnel not verified; connecting with saved endpoint (no false connected)"
@@ -652,15 +694,31 @@ register_keys(){
   before=$(ls -la "$BASE/aether-keys"/*.toml 2>/dev/null | md5sum | cut -d' ' -f1)
   mark=$(wc -l <"$LOGF" 2>/dev/null || echo 0)
   run_timeout 240 /usr/bin/aether --register all --log-level info >>"$LOGF" 2>&1; rc=$?
+  # v1.0.32: --register all on R2S created masque/gool but not
+  # wg/wg-inner. Register each missing kind explicitly with the
+  # core's own words (NarcicGateway keyKinds: wg, masque,
+  # gool-classic, mim, gool), bounded, then re-check files.
+  for spec in "wg aether-wg.toml" "gool-classic aether-wg-secondary.toml" "masque aether-masque.toml" "mim aether-masque-secondary.toml" "gool aether-masque-gool.toml"; do
+    set -- $spec; _kind=$1; _fn=$2
+    if [ ! -s "$BASE/aether-keys/$_fn" ] || ! grep -q '^device_id' "$BASE/aether-keys/$_fn" 2>/dev/null; then
+      log_add INFO identity "identity $_fn missing after register all; registering kind=$_kind explicitly"
+      run_timeout 120 /usr/bin/aether --register "$_kind" --log-level info >>"$LOGF" 2>&1 || log_add WARN identity "register kind=$_kind returned non-zero"
+    fi
+  done
   ready=0; tail -n +$((mark+1)) "$LOGF" 2>/dev/null | grep -q 'identities ready:' && ready=1
   identity_lines > /tmp/narcic/identity.txt
   while IFS='|' read -r k st mid mt fn; do [ "$k" = state ] || log_add INFO identity "identity $k status=$st device=$mid time=$mt file=$fn"; done < /tmp/narcic/identity.txt
   after=$(ls -la "$BASE/aether-keys"/*.toml 2>/dev/null | md5sum | cut -d' ' -f1)
   nok=$(grep -c '|ok|' /tmp/narcic/identity.txt)
-  if [ "$ready" = 1 ] && [ "$nok" -ge 3 ]; then
+  if [ "$nok" -ge 5 ]; then
     echo ok >/tmp/narcic/identity-status
-    log_add INFO identity "key/identity register DONE identities-ready ok_files=$nok changed=$([ "$before" = "$after" ] && echo no || echo yes) rc=$rc"
+    log_add INFO identity "key/identity register DONE identities-ready ok_files=$nok/5 changed=$([ "$before" = "$after" ] && echo no || echo yes) rc=$rc"
     echo "کلیدها گرفته شد ($nok هویت)؛ داشبورد را ببینید"; return 0
+  fi
+  if [ "$nok" -ge 3 ]; then
+    echo partial >/tmp/narcic/identity-status
+    log_add WARN identity "key/identity register PARTIAL ok_files=$nok/5 (missing kinds listed above; masque/gool usable, wg may need retry) rc=$rc"
+    echo "بخشی از کلیدها گرفته شد ($nok از ۵)؛ داشبورد و لاگ را ببینید"; return 0
   fi
   echo error >/tmp/narcic/identity-status
   log_add ERROR identity "key/identity register FAILED rc=$rc identities_ready=$ready ok_files=$nok; see core lines above"
@@ -984,10 +1042,20 @@ case "$1" in
    # Find the dongle AP interface (mode=ap), not blindly @wifi-iface[0].
    [ -s /etc/config/wireless ] || wifi config >/dev/null 2>&1
    iface=""; dev=""
+   # v1.0.32: stale Kwrt radio/iface (SSID Kwrt, open) must not win
+   # over Reza's real dongle AP. Prefer stored SSID, then psk2 AP.
+   _stored=$(uci_get wifi_ssid)
    for sec in $(uci -q show wireless | sed -n "s/^wireless\.\([^.=]*\)=wifi-iface$/\1/p"); do
-     if [ "$(uci -q get wireless.$sec.mode)" = ap ]; then iface=$sec; break; fi
-     [ -z "$iface" ] && iface=$sec
+     [ "$(uci -q get wireless.$sec.mode)" = ap ] || continue
+     if [ -n "$_stored" ] && [ "$(uci -q get wireless.$sec.ssid)" = "$_stored" ]; then iface=$sec; break; fi
+     case "$(uci -q get wireless.$sec.encryption)" in psk2|psk2+ccmp|sae|sae-mixed) [ -z "$iface" ] && iface=$sec;; esac
    done
+   if [ -z "$iface" ]; then
+     for sec in $(uci -q show wireless | sed -n "s/^wireless\.\([^.=]*\)=wifi-iface$/\1/p"); do
+       if [ "$(uci -q get wireless.$sec.mode)" = ap ]; then iface=$sec; break; fi
+       [ -z "$iface" ] && iface=$sec
+     done
+   fi
    [ -n "$iface" ] && dev=$(uci -q get "wireless.$iface.device")
    [ -n "$dev" ] || dev=$(uci -q show wireless | sed -n "s/^wireless\.\([^.=]*\)=wifi-device$/\1/p" | head -1)
    if [ "$1" = wifi-json ]; then
@@ -1009,18 +1077,18 @@ case "$1" in
    fi
    if [ -z "$ssid" ] || [ "${#ssid}" -gt 32 ]; then echo "$(msg 'SSID must be 1-32 characters' 'نام وای‌فای باید ۱ تا ۳۲ حرف باشد')"; exit 1; fi
    if [ -n "$pass" ] && { [ "${#pass}" -lt 8 ] || [ "${#pass}" -gt 63 ]; }; then
-     echo "$(msg 'Wi-Fi password must be 8-63 characters (or empty for open)' 'رمز وای‌فای باید ۸ تا ۶۳ حرف باشد (یا خالی برای بدون رمز)')"; exit 1
+     echo "$(msg 'Wi-Fi password must be 8-63 characters' 'رمز وای‌فای باید ۸ تا ۶۳ حرف باشد')"; exit 1
+   fi
+   # Never open: empty password keeps existing/stored, else default.
+   if [ -z "$pass" ]; then
+     pass=$(uci -q get "wireless.$iface.key"); [ -n "$pass" ] || pass=$(uci_get wifi_key); [ -n "$pass" ] || pass=narcic1234
    fi
    uci set "wireless.$iface.mode=ap"
    uci set "wireless.$iface.network=lan"
    uci set "wireless.$iface.device=$dev"
    uci set "wireless.$iface.ssid=$ssid"
    uci -q delete "wireless.$iface.disabled"
-   if [ -n "$pass" ]; then
-     uci set "wireless.$iface.encryption=psk2"; uci set "wireless.$iface.key=$pass"
-   else
-     uci set "wireless.$iface.encryption=none"; uci -q delete "wireless.$iface.key"
-   fi
+   uci set "wireless.$iface.encryption=psk2"; uci set "wireless.$iface.key=$pass"
    case "$ch" in
      auto|"") : ;;  # keep current channel; 'auto' is not a valid uci value here
      [1-9]|1[0-3]) uci set "wireless.$dev.channel=$ch" ;;

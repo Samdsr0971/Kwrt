@@ -26,6 +26,40 @@ usb_diag() {
 	command -v lsusb >/dev/null && lsusb 2>/dev/null | while IFS= read -r l; do nlog INFO "lsusb $l"; done
 	dmesg 2>/dev/null | grep -iE 'usb|firmware|ieee80211|rtl8|ath9k|carl9170' | tail -n 15 | while IFS= read -r l; do nlog INFO "dmesg $l"; done
 }
+reconcile_wireless() {
+	# v1.0.32: remove stale radio/iface entries (e.g. Kwrt open AP)
+	# keeping only the real dongle AP: stored SSID first, then the
+	# psk2 AP on a radio that exists in /sys/class/ieee80211.
+	# Reza SSID/password/channel are preserved; never leave open AP.
+	[ -s /etc/config/wireless ] || return 0
+	stored_ssid=$(uci -q get narcic.main.wifi_ssid); stored_key=$(uci -q get narcic.main.wifi_key)
+	stored_enc=$(uci -q get narcic.main.wifi_encryption); stored_ch=$(uci -q get narcic.main.wifi_channel)
+	keep=""; keepdev=""
+	for sec in $(uci -q show wireless | sed -n "s/^wireless\.\([^.=]*\)=wifi-iface$/\1/p"); do
+		[ "$(uci -q get wireless.$sec.mode)" = ap ] || continue
+		if [ -n "$stored_ssid" ] && [ "$(uci -q get wireless.$sec.ssid)" = "$stored_ssid" ]; then keep=$sec; break; fi
+		case "$(uci -q get wireless.$sec.encryption)" in psk2|psk2+ccmp|sae|sae-mixed) [ -z "$keep" ] && keep=$sec;; esac
+	done
+	[ -n "$keep" ] || return 0
+	keepdev=$(uci -q get "wireless.$keep.device")
+	for sec in $(uci -q show wireless | sed -n "s/^wireless\.\([^.=]*\)=wifi-iface$/\1/p"); do
+		[ "$sec" = "$keep" ] || { uci -q delete "wireless.$sec"; nlog INFO "stale wifi-iface $sec removed (only real dongle AP kept)"; }
+	done
+	for sec in $(uci -q show wireless | sed -n "s/^wireless\.\([^.=]*\)=wifi-device$/\1/p"); do
+		[ "$sec" = "$keepdev" ] || { uci -q delete "wireless.$sec"; nlog INFO "stale wifi-device $sec removed"; }
+	done
+	# Never open: enforce psk2 with stored/existing/default key.
+	key=$(uci -q get "wireless.$keep.key"); [ -n "$key" ] || key=$stored_key; [ -n "$key" ] || key=narcic1234
+	uci set "wireless.$keep.encryption=${stored_enc:-psk2}"
+	case "$(uci -q get wireless.$keep.encryption)" in none|"") uci set "wireless.$keep.encryption=psk2";; esac
+	uci set "wireless.$keep.key=$key"
+	[ -n "$stored_ssid" ] && uci set "wireless.$keep.ssid=$stored_ssid"
+	[ -n "$keepdev" ] && [ -n "$stored_ch" ] && uci set "wireless.$keepdev.channel=$stored_ch"
+	[ -n "$keepdev" ] && uci set "wireless.$keepdev.disabled=0"
+	uci -q delete "wireless.$keep.disabled"
+	uci commit wireless
+	nlog INFO "wireless reconciled: only dongle AP kept ssid=$(uci -q get wireless.$keep.ssid) enc=$(uci -q get wireless.$keep.encryption) (SSID/رمز/کانال حفظ شد)"
+}
 setup_ap() {
 	for m in rtl8xxxu rtl8192cu ath9k_htc carl9170; do modprobe "$m" 2>/dev/null; done
 	usb_diag
@@ -48,6 +82,7 @@ setup_ap() {
 		return 1
 	fi
 
+	reconcile_wireless
 	radio="$(uci -q show wireless | sed -n "s/^wireless\.\([^.=]*\)=wifi-device$/\1/p" | head -n1)"
 	if [ -z "$radio" ]; then
 		nlog ERROR "رادیوی وای‌فای در کانفیگ wireless پیدا نشد"
@@ -85,8 +120,7 @@ setup_ap() {
 	stored_enc=$(uci -q get narcic.main.wifi_encryption); stored_ch=$(uci -q get narcic.main.wifi_channel)
 	if [ -n "$stored_ssid" ]; then
 		uci set "wireless.$iface.ssid=$stored_ssid"
-		if [ -n "$stored_key" ]; then uci set "wireless.$iface.encryption=${stored_enc:-psk2}"; uci set "wireless.$iface.key=$stored_key";
-		else uci set "wireless.$iface.encryption=none"; uci -q delete "wireless.$iface.key"; fi
+		uci set "wireless.$iface.encryption=psk2"; uci set "wireless.$iface.key=${stored_key:-narcic1234}"
 		[ -n "$stored_ch" ] && uci set "wireless.$radio.channel=$stored_ch"
 		nlog INFO "AP از روی نسخه ذخیره‌شده برگشت؛ SSID/رمز/کانال حفظ شد"
 	else
@@ -108,9 +142,7 @@ start() {
 		# After sysupgrade the marker+config survive but radio may be
 		# disabled/down: always re-enable and bring Wi-Fi up (this was
 		# the dongle-dead-after-update fault). SSID/pass/channel kept.
-		for sec in $(uci -q show wireless | sed -n "s/^wireless\.\([^.=]*\)=wifi-device$/\1/p"); do uci set "wireless.$sec.disabled=0"; done
-		for sec in $(uci -q show wireless | sed -n "s/^wireless\.\([^.=]*\)=wifi-iface$/\1/p"); do uci -q delete "wireless.$sec.disabled"; done
-		uci commit wireless
+		reconcile_wireless
 		nlog INFO "AP از قبل تنظیم شده؛ رادیو فعال و Wi-Fi بالا آورده می‌شود (SSID/رمز/کانال حفظ شد)"
 		( wifi reload >/dev/null 2>&1 || wifi up >/dev/null 2>&1 ) >/dev/null 2>&1 &
 		return 0
