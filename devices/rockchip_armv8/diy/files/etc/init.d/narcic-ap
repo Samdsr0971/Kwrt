@@ -2,7 +2,8 @@
 # Narcic AP: the TL-WN821N dongle broadcasts Wi-Fi (Access Point),
 # bridged to LAN so clients get DHCP and their traffic goes through
 # the Narcic engines like any LAN client.
-# Default SSID: NarcicGateway (change default WPA2 password after first boot)
+# Default SSID: NarcicGateway, default WPA2 password: narcic1234
+# (first-boot only, never overwrites saved SSID/password/channel)
 # Change it in LuCI: Network -> Wireless. This script only sets the
 # defaults once (marker file); later user changes are kept.
 START=99
@@ -91,7 +92,7 @@ setup_ap() {
 	else
 		uci set "wireless.$iface.ssid=NarcicGateway"
 		uci set "wireless.$iface.encryption=psk2"
-		[ -n "$(uci -q get "wireless.$iface.key")" ] || uci set "wireless.$iface.key=Narcic12345"
+		[ -n "$(uci -q get "wireless.$iface.key")" ] || uci set "wireless.$iface.key=narcic1234"
 	fi
 	uci set "wireless.$iface.network=lan"
 	uci commit wireless

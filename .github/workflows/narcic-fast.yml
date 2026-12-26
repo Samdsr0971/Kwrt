@@ -128,6 +128,7 @@ jobs:
           grep -q '/etc/config/wireless' overlay/usr/sbin/narcic-ctl
           grep -q 'narcic-ap enable' overlay/etc/uci-defaults/96-narcic-v118
           grep -q 'SSID/رمز/کانال حفظ شد' overlay/etc/init.d/narcic-ap
+          grep -q 'key=narcic1234' overlay/etc/init.d/narcic-ap && grep -q 'narcic1234' overlay/www/luci-static/resources/view/narcic/dashboard-v129.js && echo WIFI_DEFAULT_OK SSID NarcicGateway default WPA2 narcic1234 first-boot only
           grep -q 'wifi_ssid' overlay/usr/sbin/narcic-ctl && grep -q 'wifi_key' overlay/usr/sbin/narcic-ctl
           grep -q 'stored_ssid' overlay/etc/uci-defaults/96-narcic-v118 && grep -q 'stored_ssid' overlay/etc/init.d/narcic-ap
           grep -q '/etc/narcic-ap.done' overlay/usr/sbin/narcic-ctl
@@ -135,7 +136,7 @@ jobs:
           # Simulation: custom wireless config -> update resets it to
           # defaults -> first-boot restore logic must bring it back exact.
           stored={'ssid':'RezaHome','key':'custom-pass-123','enc':'psk2','ch':'11'}
-          cur={'ssid':'NarcicGateway','key':'Narcic12345','enc':'psk2','ch':'6'}
+          cur={'ssid':'NarcicGateway','key':'narcic1234','enc':'psk2','ch':'6'}
           if stored['ssid'] and (cur['ssid']!=stored['ssid'] or cur['key']!=stored['key']):
               cur={'ssid':stored['ssid'],'key':stored['key'],'enc':stored['enc'],'ch':stored['ch']}
           assert cur==stored, cur
