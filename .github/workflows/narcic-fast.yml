@@ -96,7 +96,7 @@ jobs:
                     grep -q 'DNS probe OK' overlay/usr/sbin/narcic-ctl
           grep -q 'start-bg' overlay/usr/sbin/narcic-ctl
           grep -q 'connect_state' overlay/usr/sbin/narcic-ctl
-          grep -q "masque) try_aether masque 60" overlay/usr/sbin/narcic-ctl
+          grep -q "try_aether masque 45 --protocol masque" overlay/usr/sbin/narcic-ctl
           grep -q 'start-bg' overlay/www/luci-static/resources/view/narcic/dashboard-v127.js
           grep -q 'nc -w 6 127.0.0.1 5354' overlay/usr/sbin/narcic-ctl
           grep -q 'dns-in-tcp' overlay/etc/narcic/singbox.json
@@ -200,7 +200,7 @@ jobs:
           grep -q 'wg-over-masque' overlay/usr/sbin/narcic-ctl
           grep -q 'rtl8xxxu_send_beacon_frame' overlay/usr/sbin/narcic-ctl
           ! grep -q '"inbound": \["dns-in"\], "outbound": "aether"' overlay/etc/narcic/singbox.json
-          grep -q 'DNS acceptance failed' overlay/usr/sbin/narcic-ctl
+          grep -q 'DNS probe FAILED' overlay/usr/sbin/narcic-ctl && grep -q 'DNS acceptance failed; not declaring connected' overlay/usr/sbin/narcic-ctl && echo DNS_ACCEPTANCE_OK
           grep -q -- '--gool' overlay/usr/sbin/narcic-ctl
           grep -q -- '--disable-extension-permutation' overlay/usr/sbin/narcic-ctl
           grep -q 'patterniha/Aether 2.5.4' overlay/usr/sbin/narcic-ctl
