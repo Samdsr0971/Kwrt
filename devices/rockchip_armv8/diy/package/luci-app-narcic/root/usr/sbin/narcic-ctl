@@ -121,12 +121,29 @@ routing_up(){
   # Psiphon SOCKS: exit trace by DOMAIN worked (DE) but that single
   # IP-literal DoH never answered, sing-box DNS has no fallback for
   # dns.final, and the probe was not hard-bounded, so acceptance sat
-  # at 88% for minutes. Chain only: try each Narcic candidate in
+  # at 88% for minutes. Chain: try each Narcic candidate in
   # order, bounded, keep the first that really answers a LAN-style
-  # DNS query through the carrier. Non-chain (gool/YouTube) config
-  # and path are byte-identical to before.
+  # DNS query through the carrier.
+  # v1.0.36 hardware (v1.0.35 installed online OK, bridge/dongle
+  # OK, gool exit NL verified): non-chain sing-box base DNS (single
+  # TCP 1.1.1.1, dns.final=remote) probes youtube/www/googlevideo
+  # all len=0 tcp5354, then status stuck at 88% forever. Root
+  # cause: the parallel acceptance probes ended in a bare `wait`,
+  # which also waits for the Aether core (and sing-box) background
+  # jobs of this same shell - they never exit while connected.
+  # Every parallel probe below now waits only on its own PIDs
+  # (carrier_probe too); no bare wait anywhere in this file.
+  # Non-chain Aether (gool/MASQUE/WARP-in-WARP) now uses the same
+  # bounded NarcicGateway candidates as chain (udp-route Android
+  # mirror first, DoH dns.google/cloudflare-dns.com with hosts
+  # bootstrap, TCP 8.8.8.8 dns-remote, UDP 8.8.8.8) instead of the
+  # single base TCP 1.1.1.1. Aether mode/exit/gool flags and the
+  # YouTube-via-ROUTE_SOCKS check are untouched. WireGuard-profile
+  # routing keeps its profile DNS base config exactly (candidate
+  # detour is the Aether SOCKS, wrong for a direct WG profile).
   _chain=0
   if [ "${psi_mode:-off}" = chain ] || [ "${tor_mode:-off}" = chain ]; then _chain=1; fi
+  _use_cands=1; [ "$ROUTE_NAME" = WireGuard ] && _use_cands=0
   # v1.0.34 probe transport fix: length prefix was hardcoded 29
   # (youtube.com only; www/googlevideo queries were truncated) and
   # BusyBox nc saw stdin EOF at once, closing before a slow chain
@@ -165,15 +182,15 @@ routing_up(){
     log_add ERROR routing "DNS probe FAILED $_name (len=${dns_len:-0} udp5353 LAN path)"
     return 1
   }
-  chain_diag(){
+  dns_diag(){
     # Distinguish probe transport vs upstream carrier, bounded:
     # listeners + sing-box alive = transport; direct DoH-JSON via
     # carrier SOCKS (domain CONNECT, like exit trace) = upstream.
     _t5354=no; grep -qi ':14EA ' /proc/net/tcp /proc/net/tcp6 2>/dev/null && _t5354=yes
     _u5353=no; grep -qi ':14E9 ' /proc/net/udp /proc/net/udp6 2>/dev/null && _u5353=yes
     _sb=no; kill -0 "$(cat /tmp/narcic/singbox.pid 2>/dev/null)" 2>/dev/null && _sb=yes
-    log_add INFO routing "chain diag transport: singbox_alive=$_sb tcp5354_listen=$_t5354 udp5353_listen=$_u5353 candidate=${_cand:-none}"
-    if [ -s /tmp/narcic/singbox.log ]; then tail -n 80 /tmp/narcic/singbox.log 2>/dev/null | grep -iE 'dns|error|failed|exchange|outbound|socks|dial' | tail -n 10 | while IFS= read -r _l; do log_add INFO routing "chain diag sing-box: $(echo "$_l" | cut -c1-220)"; done; else log_add WARN routing "chain diag sing-box: /tmp/narcic/singbox.log empty/missing candidate=${_cand:-none}"; fi
+    log_add INFO routing "dns diag transport: singbox_alive=$_sb tcp5354_listen=$_t5354 udp5353_listen=$_u5353 candidate=${_cand:-none}"
+    if [ -s /tmp/narcic/singbox.log ]; then tail -n 80 /tmp/narcic/singbox.log 2>/dev/null | grep -iE 'dns|error|failed|exchange|outbound|socks|dial' | tail -n 10 | while IFS= read -r _l; do log_add INFO routing "dns diag sing-box: $(echo "$_l" | cut -c1-220)"; done; else log_add WARN routing "dns diag sing-box: /tmp/narcic/singbox.log empty/missing candidate=${_cand:-none}"; fi
   }
   # v1.0.35: v1.0.34 hardware - chain DE exit OK, update/bridge/
   # dongle psk2 OK, but every DNS candidate (incl udp-google/udp-cf
@@ -199,15 +216,17 @@ routing_up(){
   carrier_probe(){
     log_add INFO routing "chain diag carrier: direct SOCKS probe on 127.0.0.1:$ROUTE_SOCKS before sing-box (CONNECT rep codes + UDP ASSOCIATE + DoH-JSON)"
     rm -f /tmp/narcic/carrier-*
-    carrier_connect dns.google:443 '\005\001\000\003\012dns.google\001\273' c1 &
-    carrier_connect cloudflare-dns.com:443 '\005\001\000\003\022cloudflare-dns.com\001\273' c2 &
-    carrier_connect 8.8.8.8:443 '\005\001\000\001\010\010\010\010\001\273' c3 &
-    carrier_connect 1.1.1.1:443 '\005\001\000\001\001\001\001\001\001\273' c4 &
-    carrier_connect 8.8.8.8:53 '\005\001\000\001\010\010\010\010\000\065' c5 &
-    carrier_connect 1.1.1.1:53 '\005\001\000\001\001\001\001\001\000\065' c6 &
-    ( _r=$(curl -s --max-time 10 --socks5-hostname 127.0.0.1:$ROUTE_SOCKS -H 'accept: application/dns-json' -w '|%{http_code}/%{time_total}s' 'https://dns.google/resolve?name=youtube.com&type=A' 2>/dev/null); case "$_r" in *'"Answer"'*) _a=answer;; *) _a=no-answer;; esac; echo "DoH-JSON dns.google $_a code/time=$(printf '%s' "$_r" | sed 's/.*|//')" >/tmp/narcic/carrier-d1 ) &
-    ( _r=$(curl -s --max-time 10 --socks5-hostname 127.0.0.1:$ROUTE_SOCKS -H 'accept: application/dns-json' -w '|%{http_code}/%{time_total}s' 'https://cloudflare-dns.com/dns-query?name=youtube.com&type=A' 2>/dev/null); case "$_r" in *'"Answer"'*) _a=answer;; *) _a=no-answer;; esac; echo "DoH-JSON cloudflare-dns.com $_a code/time=$(printf '%s' "$_r" | sed 's/.*|//')" >/tmp/narcic/carrier-d2 ) &
-    wait
+    # v1.0.36: wait ONLY on these probe PIDs. A bare wait here also
+    # waits the Aether core background job and hangs forever.
+    carrier_connect dns.google:443 '\005\001\000\003\012dns.google\001\273' c1 & _cp1=$!
+    carrier_connect cloudflare-dns.com:443 '\005\001\000\003\022cloudflare-dns.com\001\273' c2 & _cp2=$!
+    carrier_connect 8.8.8.8:443 '\005\001\000\001\010\010\010\010\001\273' c3 & _cp3=$!
+    carrier_connect 1.1.1.1:443 '\005\001\000\001\001\001\001\001\001\273' c4 & _cp4=$!
+    carrier_connect 8.8.8.8:53 '\005\001\000\001\010\010\010\010\000\065' c5 & _cp5=$!
+    carrier_connect 1.1.1.1:53 '\005\001\000\001\001\001\001\001\000\065' c6 & _cp6=$!
+    ( _r=$(curl -s --max-time 10 --socks5-hostname 127.0.0.1:$ROUTE_SOCKS -H 'accept: application/dns-json' -w '|%{http_code}/%{time_total}s' 'https://dns.google/resolve?name=youtube.com&type=A' 2>/dev/null); case "$_r" in *'"Answer"'*) _a=answer;; *) _a=no-answer;; esac; echo "DoH-JSON dns.google $_a code/time=$(printf '%s' "$_r" | sed 's/.*|//')" >/tmp/narcic/carrier-d1 ) & _cp7=$!
+    ( _r=$(curl -s --max-time 10 --socks5-hostname 127.0.0.1:$ROUTE_SOCKS -H 'accept: application/dns-json' -w '|%{http_code}/%{time_total}s' 'https://cloudflare-dns.com/dns-query?name=youtube.com&type=A' 2>/dev/null); case "$_r" in *'"Answer"'*) _a=answer;; *) _a=no-answer;; esac; echo "DoH-JSON cloudflare-dns.com $_a code/time=$(printf '%s' "$_r" | sed 's/.*|//')" >/tmp/narcic/carrier-d2 ) & _cp8=$!
+    for _cp in $_cp1 $_cp2 $_cp3 $_cp4 $_cp5 $_cp6 $_cp7 $_cp8; do wait "$_cp" 2>/dev/null; done
     for _f in c1 c2 c3 c4 c5 c6 d1 d2; do log_add INFO routing "chain diag carrier: $(cat /tmp/narcic/carrier-$_f 2>/dev/null || echo "$_f no-result")"; done
     # UDP ASSOCIATE: keep TCP control open in background, read bound
     # addr, send a real UDP DNS query through the relay to 8.8.8.8:53.
@@ -226,7 +245,7 @@ routing_up(){
     kill $_assoc_pid 2>/dev/null
     log_add INFO routing "chain diag carrier: UDP ASSOCIATE rep=${_rep:-none} bound_port=${_bport:-0} udp_dns_answer_bytes=${_ulen:-0} (header+answer; >22 = UDP DNS via carrier works, Android udp-route path)"
   }
-  chain_candidate(){
+  dns_candidate(){
     _extra='.'
     case "$1" in
       udp-route) _srv='{"type":"tcp","tag":"chain","server":"8.8.8.8","server_port":53,"detour":"aether"}'
@@ -239,27 +258,28 @@ routing_up(){
       udp-google) _srv='{"type":"udp","tag":"chain","server":"8.8.8.8","server_port":53,"detour":"aether"}';;
       *) return 1;;
     esac
-    # Chain only: own sing-box log file (debug) so DNS exchange
-    # errors are captured, local socks-in 18080 for acceptance.
+    # Candidate mode (chain + non-chain Aether): own sing-box log
+    # file (debug) so DNS exchange errors are captured, local
+    # socks-in 18080 for chain acceptance.
     jq --argjson srv "$_srv" ".dns.servers=[\$srv] | .dns.final=\"chain\" | .route.default_domain_resolver=\"chain\" | .log={\"level\":\"debug\",\"output\":\"/tmp/narcic/singbox.log\",\"timestamp\":true} | (.outbounds[]|select(.tag==\"aether\")|.connect_timeout)=\"10s\" | .inbounds += [{\"type\":\"socks\",\"tag\":\"accept-in\",\"listen\":\"127.0.0.1\",\"listen_port\":18080}] | $_extra" /tmp/narcic/singbox-base.json >/tmp/narcic/singbox.json 2>/dev/null
   }
-  if [ $_chain = 1 ]; then _cands="udp-route doh-google-hosts doh-cf-hosts tcp-google udp-google"; else _cands="base"; fi
+  if [ $_use_cands = 1 ]; then _cands="udp-route doh-google-hosts doh-cf-hosts tcp-google udp-google"; else _cands="base"; fi
   _dns_chosen=""
   if [ $_chain = 1 ]; then carrier_probe; fi
   for _cand in $_cands; do
-    if [ $_chain = 1 ]; then
-      progress 86 "در حال اتصال؛ بررسی DNS زنجیره"
-      if ! chain_candidate "$_cand"; then log_add ERROR routing "chain DNS candidate $_cand config transform failed (jq)"; continue; fi
-      log_add INFO routing "carrier chain DNS candidate $_cand via carrier SOCKS (bounded probe, Narcic DohPresets/dns-remote order)"
+    if [ $_use_cands = 1 ]; then
+      if [ $_chain = 1 ]; then progress 86 "در حال اتصال؛ بررسی DNS زنجیره"; else progress 86 "در حال اتصال؛ بررسی DNS از تونل"; fi
+      if ! dns_candidate "$_cand"; then log_add ERROR routing "DNS candidate $_cand config transform failed (jq)"; continue; fi
+      log_add INFO routing "DNS candidate $_cand via tunnel SOCKS chain=$_chain route=$ROUTE_NAME (bounded probe, NarcicGateway DohPresets/dns-remote order)"
     fi
     if ! sing-box check -c /tmp/narcic/singbox.json >/tmp/narcic/sb-check.log 2>&1; then
       log_add ERROR routing "sing-box config check failed candidate=$_cand: $(tail -n 3 /tmp/narcic/sb-check.log | tr '\n' ' ')"
-      [ $_chain = 1 ] && continue || return 1
+      [ $_use_cands = 1 ] && continue || return 1
     fi
     log_add INFO routing "sing-box config OK candidate=$_cand ($(sing-box version 2>/dev/null | head -1))"
     ROUTE_STAGE=singbox-start
     killall sing-box 2>/dev/null; sleep 1
-    if [ $_chain = 1 ]; then mkdir -p /tmp/narcic; : >/tmp/narcic/singbox.log; sing-box run -c /tmp/narcic/singbox.json >>/tmp/narcic/singbox.log 2>&1 & else sing-box run -c /tmp/narcic/singbox.json >>"$LOGF" 2>&1 & fi
+    if [ $_use_cands = 1 ]; then mkdir -p /tmp/narcic; : >/tmp/narcic/singbox.log; sing-box run -c /tmp/narcic/singbox.json >>/tmp/narcic/singbox.log 2>&1 & else sing-box run -c /tmp/narcic/singbox.json >>"$LOGF" 2>&1 & fi
     echo $! >/tmp/narcic/singbox.pid
     # 12345 = 0x3039, 5353 = 0x14E9 in /proc/net/{tcp,udp}; avoids netstat/ss quirks
     i=0; while [ $i -lt 10 ]; do
@@ -268,28 +288,30 @@ routing_up(){
       sleep 1; i=$((i+1)); done
     if ! grep -qi ':3039 ' /proc/net/tcp /proc/net/tcp6 2>/dev/null; then
       log_add ERROR routing "sing-box did not listen on 12345 candidate=$_cand (see sing-box lines above)"
-      [ $_chain = 1 ] && continue || return 1
+      [ $_use_cands = 1 ] && continue || return 1
     fi
     log_add INFO routing "sing-box listening on 12345/tcp + 5353/udp candidate=$_cand"
-    if [ $_chain = 1 ]; then
+    if [ $_use_cands = 1 ]; then
       progress 88 "در حال اتصال؛ بررسی DNS از تونل"
       _cand_ok=0
       if [ "$_cand" = udp-route ]; then
         dns_probe_udp youtube.com '\022\064\001\000\000\001\000\000\000\000\000\000\007\171\157\165\164\165\142\145\003\143\157\155\000\000\001\000\001' 1 && _cand_ok=1
+      elif dns_probe youtube.com '\022\064\001\000\000\001\000\000\000\000\000\000\007\171\157\165\164\165\142\145\003\143\157\155\000\000\001\000\001' 1; then
+        _cand_ok=1
       fi
-      if [ $_cand_ok = 1 ] || dns_probe youtube.com '\022\064\001\000\000\001\000\000\000\000\000\000\007\171\157\165\164\165\142\145\003\143\157\155\000\000\001\000\001' 1; then
+      if [ $_cand_ok = 1 ]; then
         _dns_chosen=$_cand
-        log_add INFO routing "carrier chain DNS chosen=$_cand (real answer through Psiphon/Tor carrier, bounded)"
+        log_add INFO routing "DNS chosen=$_cand chain=$_chain route=$ROUTE_NAME (real answer through tunnel, bounded)"
         break
       fi
-      log_add WARN routing "carrier chain DNS candidate $_cand did not answer bounded; trying next Narcic candidate"
-      chain_diag
+      log_add WARN routing "DNS candidate $_cand did not answer bounded; trying next NarcicGateway candidate"
+      dns_diag
       continue
     fi
     _dns_chosen=base; break
   done
   if [ -z "$_dns_chosen" ]; then
-    chain_diag; log_add ERROR routing "all carrier chain DNS candidates failed bounded (udp-route doh-google-hosts doh-cf-hosts tcp-google udp-google); not declaring connected"
+    dns_diag; log_add ERROR routing "all DNS candidates failed bounded (udp-route doh-google-hosts doh-cf-hosts tcp-google udp-google) chain=$_chain route=$ROUTE_NAME; not declaring connected"
     return 1
   fi
   echo "$_dns_chosen" >/tmp/narcic/dns-candidate
@@ -348,21 +370,23 @@ NFT
   progress 88 "در حال اتصال؛ بررسی DNS از تونل"
   # Probe the three YouTube domains in parallel (each waits for its
   # real DNS answer); status via files, logs stay in order-ish.
+  # v1.0.36: wait ONLY on the three probe PIDs. The old bare wait
+  # also waited the Aether core + sing-box background jobs of this
+  # shell and hung at 88% forever on Reza's R2S (gool NL exit OK).
   rm -f /tmp/narcic/dns1 /tmp/narcic/dns2 /tmp/narcic/dns3
   if [ "$_dns_chosen" = udp-route ]; then
-    ( dns_probe_udp youtube.com '\022\064\001\000\000\001\000\000\000\000\000\000\007\171\157\165\164\165\142\145\003\143\157\155\000\000\001\000\001' 1; echo $? >/tmp/narcic/dns1 ) &
-    ( dns_probe_udp www.youtube.com '\022\064\001\000\000\001\000\000\000\000\000\000\003\167\167\167\007\171\157\165\164\165\142\145\003\143\157\155\000\000\001\000\001' 1; echo $? >/tmp/narcic/dns2 ) &
-    ( dns_probe_udp redirector.googlevideo.com '\022\064\001\000\000\001\000\000\000\000\000\000\012\162\145\144\151\162\145\143\164\157\162\013\147\157\157\147\154\145\166\151\144\145\157\003\143\157\155\000\000\001\000\001' 1; echo $? >/tmp/narcic/dns3 ) &
-    wait
+    ( dns_probe_udp youtube.com '\022\064\001\000\000\001\000\000\000\000\000\000\007\171\157\165\164\165\142\145\003\143\157\155\000\000\001\000\001' 2; echo $? >/tmp/narcic/dns1 ) & _dp1=$!
+    ( dns_probe_udp www.youtube.com '\022\064\001\000\000\001\000\000\000\000\000\000\003\167\167\167\007\171\157\165\164\165\142\145\003\143\157\155\000\000\001\000\001' 2; echo $? >/tmp/narcic/dns2 ) & _dp2=$!
+    ( dns_probe_udp redirector.googlevideo.com '\022\064\001\000\000\001\000\000\000\000\000\000\012\162\145\144\151\162\145\143\164\157\162\013\147\157\157\147\154\145\166\151\144\145\157\003\143\157\155\000\000\001\000\001' 2; echo $? >/tmp/narcic/dns3 ) & _dp3=$!
   else
-  ( dns_probe youtube.com '\022\064\001\000\000\001\000\000\000\000\000\000\007\171\157\165\164\165\142\145\003\143\157\155\000\000\001\000\001'; echo $? >/tmp/narcic/dns1 ) &
-  ( dns_probe www.youtube.com '\022\064\001\000\000\001\000\000\000\000\000\000\003\167\167\167\007\171\157\165\164\165\142\145\003\143\157\155\000\000\001\000\001'; echo $? >/tmp/narcic/dns2 ) &
-  ( dns_probe redirector.googlevideo.com '\022\064\001\000\000\001\000\000\000\000\000\000\012\162\145\144\151\162\145\143\164\157\162\013\147\157\157\147\154\145\166\151\144\145\157\003\143\157\155\000\000\001\000\001'; echo $? >/tmp/narcic/dns3 ) &
-  wait
+    ( dns_probe youtube.com '\022\064\001\000\000\001\000\000\000\000\000\000\007\171\157\165\164\165\142\145\003\143\157\155\000\000\001\000\001'; echo $? >/tmp/narcic/dns1 ) & _dp1=$!
+    ( dns_probe www.youtube.com '\022\064\001\000\000\001\000\000\000\000\000\000\003\167\167\167\007\171\157\165\164\165\142\145\003\143\157\155\000\000\001\000\001'; echo $? >/tmp/narcic/dns2 ) & _dp2=$!
+    ( dns_probe redirector.googlevideo.com '\022\064\001\000\000\001\000\000\000\000\000\000\012\162\145\144\151\162\145\143\164\157\162\013\147\157\157\147\154\145\166\151\144\145\157\003\143\157\155\000\000\001\000\001'; echo $? >/tmp/narcic/dns3 ) & _dp3=$!
   fi
+  wait "$_dp1" 2>/dev/null; wait "$_dp2" 2>/dev/null; wait "$_dp3" 2>/dev/null
   [ "$(cat /tmp/narcic/dns1 2>/dev/null)" = 0 ] && [ "$(cat /tmp/narcic/dns2 2>/dev/null)" = 0 ] && [ "$(cat /tmp/narcic/dns3 2>/dev/null)" = 0 ] || dns_ok=0
   if [ $dns_ok != 1 ]; then
-    [ $_chain = 1 ] && chain_diag
+    dns_diag
     log_add ERROR routing "DNS acceptance failed; not declaring connected"
     return 1
   fi
@@ -370,9 +394,9 @@ NFT
     # UDP probe is diagnostic only: BusyBox nc -u never delivered a
     # reply on Reza's R2S (v1.0.14), so it must not false-rollback a
     # chain whose tcp5354 DNS + YouTube via sing-box just proved the
-    # upstream; udp5353 listener state is in chain_diag.
+    # upstream; udp5353 listener state is in dns_diag.
     if ! dns_probe_udp youtube.com '\022\064\001\000\000\001\000\000\000\000\000\000\007\171\157\165\164\165\142\145\003\143\157\155\000\000\001\000\001'; then
-      chain_diag
+      dns_diag
       log_add WARN routing "LAN UDP DNS probe no answer (diagnostic only, nc -u unreliable on R2S; tcp5354 DNS + YouTube acceptance decide)"
     fi
   fi
@@ -385,10 +409,10 @@ NFT
     log_add INFO routing "YouTube HTTP fetch via sing-box+carrier chain: generate_204 code=${yt_code:-none} dns_candidate=$_dns_chosen"
   else
     yt_code=$(curl -s --max-time 8 --socks5-hostname 127.0.0.1:$ROUTE_SOCKS -o /dev/null -w '%{http_code}' https://www.youtube.com/generate_204 2>/dev/null)
-    log_add INFO routing "YouTube HTTP fetch via tunnel: generate_204 code=${yt_code:-none}"
+    log_add INFO routing "YouTube HTTP fetch via tunnel: generate_204 code=${yt_code:-none} dns_candidate=$_dns_chosen"
   fi
   case "$yt_code" in 200|204|301|302) ;; *) log_add ERROR routing "YouTube HTTP fetch failed code=${yt_code:-none}"; return 1;; esac
-  log_add INFO routing "transparent LAN routing via $ROUTE_NAME enabled (TCP redirect + SNI domain, DNS hijack DoH via tunnel, QUIC/IPv6 rejected for fast TCP fallback, DNS+YouTube HTTP verified via tunnel)"
+  log_add INFO routing "transparent LAN routing via $ROUTE_NAME enabled (TCP redirect + SNI domain, DNS candidate=$_dns_chosen via tunnel, QUIC/IPv6 rejected for fast TCP fallback, DNS+YouTube HTTP verified via tunnel)"
 }
 routing_down(){
   # Log redirect counters so the Log proves whether LAN traffic hit us.
