@@ -881,6 +881,26 @@ start_aether(){
     elif [ "$exloc" = IR ]; then conn_status "ok:100:متصل شد — خروج: ایران (مثل نارسیس؛ برای خروج خارجی gool را انتخاب کن)"; log_add WARN aether "connected with IR exit like NarcicGateway; suggest gool for foreign exit"; else conn_status "ok:100:Aether متصل شد (خروج ${exloc:-?})"; fi
     log_add INFO aether "connected, exit IP verified loc=${exloc:-unknown}"
     echo "$(msg "Aether connected (exit ${exloc:-?})" "Aether متصل شد (خروج ${exloc:-?})")"
+  elif [ -n "$ae_server" ] && [ "$psi_mode" != only ] && [ "$tor_mode" != only ] && [ -z "$NARCIC_PEER_RETRY" ]; then
+    # v1.0.48: a saved forced peer can validate the tunnel yet pass
+    # no TCP traffic (router 162.159.199.1:8095 vs Android app
+    # 162.159.199.2:4443 on Hamrah Aval). Clear the stale endpoint
+    # cache once and let the core hunt/scan fresh, like the app
+    # profile with no server set; then save the edge actually used.
+    log_add WARN aether "saved endpoint $ae_server:$ae_port did not verify real traffic; clearing stale endpoint cache and retrying once with fresh core scan (settings preserved)"
+    conn_status "connecting:Endpoint ذخیره‌شده جواب نداد؛ اسکن تازه…"
+    uci set narcic.main.aether_server=""; uci set narcic.main.aether_port=""; uci commit narcic
+    if NARCIC_PEER_RETRY=1 start_aether; then
+      if [ "$proto" = masque ]; then
+        _edge=$(grep -aEo 'using cloudflare edge [0-9.]+:[0-9]+' "$LOGF" 2>/dev/null | tail -1 | awk '{print $4}')
+        if [ -n "$_edge" ]; then
+          uci set narcic.main.aether_server="${_edge%:*}"; uci set narcic.main.aether_port="${_edge##*:}"; uci commit narcic
+          log_add INFO aether "fresh scan verified; saved actually-used MASQUE endpoint $_edge"
+        fi
+      fi
+      return 0
+    fi
+    return 1
   else
     [ "$(uci_get kill_switch)" = 1 ] && log_add WARN killswitch "kill switch stays armed/blocked: tunnel not verified" || killswitch_off
     conn_status "error:Aether وصل نشد؛ لاگ را ببینید"
@@ -980,10 +1000,20 @@ scan_aether(){
     | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+:[0-9]+' >> /tmp/narcic/scan-cand.txt
   grep -Eo 'using cloudflare edge [0-9.]+:[0-9]+ \(outer\)' /tmp/narcic/scan-raw.txt 2>/dev/null \
     | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+:[0-9]+' >> /tmp/narcic/scan-cand.txt
-  # best first, then unique candidates
-  best=$(grep -Eo 'best gateway [0-9.]+:[0-9]+' /tmp/narcic/scan-raw.txt | tail -1 | awk '{print $3}')
+  # v1.0.48 (Android log 21:41 vs router): AetherScanner in
+  # NarcicGateway only accepts 'selected MASQUE gateway' / ready
+  # lines, never a bare prober 'candidate ok'. A candidate-ok
+  # endpoint (162.159.199.1:8095) validated the MASQUE tunnel and
+  # showed an IR exit, yet no TCP traffic passed through it, while
+  # the app's selected peer carried traffic. So the saved endpoint
+  # is only the gateway the core selected / actually used.
+  best=""
+  if [ "$scan_ok" = 1 ]; then
+    best=$(grep -Eo 'using cloudflare edge [0-9.]+:[0-9]+' /tmp/narcic/scan-raw.txt | tail -1 | awk '{print $4}')
+  fi
   [ -n "$best" ] || best=$(grep -Eo 'selected MASQUE gateway [0-9.]+:[0-9]+' /tmp/narcic/scan-raw.txt | tail -1 | awk '{print $4}')
-  [ -n "$best" ] || best=$(head -1 /tmp/narcic/scan-cand.txt | awk '{print $1}')
+  [ -n "$best" ] || best=$(grep -Eo 'best gateway [0-9.]+:[0-9]+' /tmp/narcic/scan-raw.txt | tail -1 | awk '{print $3}')
+  [ -n "$best" ] && log_add INFO scan "scan best is core-selected/used gateway $best (candidate-ok lines are prober RTT only, never saved as forced peer, like NarcicGateway AetherScanner)"
   { [ -n "$best" ] && echo "$best"; awk '{print $1}' /tmp/narcic/scan-cand.txt; } | awk 'NF && !seen[$0]++' > "$BASE/scan-endpoints.txt"
   n=$(wc -l <"$BASE/scan-endpoints.txt" 2>/dev/null || echo 0)
   while IFS= read -r ep; do [ -n "$ep" ] && log_add INFO scan "scan candidate healthy endpoint=$ep"; done < "$BASE/scan-endpoints.txt"
