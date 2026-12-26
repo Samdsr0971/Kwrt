@@ -450,7 +450,7 @@ function bindUpload(root, btn, targetId, after) {
 }
 
 /* ============================ Init (modules) ============================ */
-var NRC_JS_VERSION = '1.0.41';
+var NRC_JS_VERSION = '1.0.42';
 function initPanel(root) {
 	var $ = function(s) { return root.querySelector(s); };
 	var $$ = function(s) { return Array.prototype.slice.call(root.querySelectorAll(s)); };
@@ -502,16 +502,19 @@ function initPanel(root) {
 		'<label class="chk"><input type="checkbox" id="ae-psiphon-tick"' + (get('aether_psiphon_tick', '0') === '1' ? ' checked' : '') + '> Psiphon — تیک بزن کشو باز شود (زنجیره یا خالی)؛ نزن خودکار (Aether تنها)</label>' +
 		'<div id="ae-psiphon-box" class="nrc-carrier-box" style="display:none">' +
 		'<label>حالت Psiphon<select id="ae-psiphon-mode" class="input">' + opts([['chain','زنجیره‌ای — Aether ← Psiphon (خروج Psiphon)'],['only','Psiphon خالی — بدون زنجیره (فقط Psiphon)']], get('aether_psiphon_mode', 'chain') === 'only' ? 'only' : 'chain') + '</select></label>' +
+		'<label>اتصال Psiphon<select id="ae-psiphon-conn" class="input">' + opts([['auto','Automatic — خودکار (منوی CDN باز)'],['cdn','CDN fronting — فرانتینگ CDN (منوی CDN باز)'],['direct','Direct — مستقیم خصوصی (بدون CDN)']], ['auto','cdn','direct'].indexOf(get('aether_psiphon_conn','auto'))>=0?get('aether_psiphon_conn','auto'):'auto') + '</select></label>' +
 		'<small>دو حالت مثل NarcicGateway: زنجیره‌ای یعنی Psiphon داخل Aether و خروج نهایی Psiphon؛ خالی یعنی فقط Psiphon بدون Aether. هر دو ترافیک واقعی رد می‌کنند.</small>' +
 		'<input id="ae-psiphon-search" class="input" placeholder="جستجوی لوکیشن سایفون…">' +
 		'<div class="nrc-loc-grid">' + [['auto', 'خودکار Auto'], ['AT', 'اتریش AT'], ['AU', 'استرالیا AU'], ['BE', 'بلژیک BE'], ['BG', 'بلغارستان BG'], ['CA', 'کانادا CA'], ['CH', 'سوئیس CH'], ['CZ', 'چک CZ'], ['DE', 'آلمان DE'], ['DK', 'دانمارک DK'], ['EE', 'استونی EE'], ['ES', 'اسپانیا ES'], ['FI', 'فنلاند FI'], ['FR', 'فرانسه FR'], ['GB', 'انگلستان GB'], ['HR', 'کرواسی HR'], ['HU', 'مجارستان HU'], ['IE', 'ایرلند IE'], ['IN', 'هند IN'], ['IT', 'ایتالیا IT'], ['JP', 'ژاپن JP'], ['KR', 'کره جنوبی KR'], ['LV', 'لتونی LV'], ['MX', 'مکزیک MX'], ['NL', 'هلند NL'], ['NO', 'نروژ NO'], ['PL', 'لهستان PL'], ['PT', 'پرتغال PT'], ['RO', 'رومانی RO'], ['RS', 'صربستان RS'], ['SE', 'سوئد SE'], ['SG', 'سنگاپور SG'], ['SK', 'اسلواکی SK'], ['UA', 'اوکراین UA'], ['US', 'آمریکا US']].map(function(c){return '<label class="nrc-loc-row"><input type="radio" name="ae-psiphon-region" value="'+c[0]+'"'+(c[0]===get('aether_psiphon_region','auto')?' checked':'')+'> '+c[1]+'</label>';}).join('') + '</div>' +
+		'<div id="ae-psiphon-cdn-box">' +
 		'<label>IPهای CDN فرانتینگ Psiphon (چندتا با کاما، سمی‌کالن، فاصله یا خط جدید)<textarea id="ae-psiphon-cdn-ips" class="input" rows="2" placeholder="23.215.0.206, 23.215.0.203; 92.123.102.43">' + get('aether_psiphon_cdn_ips', '') + '</textarea></label>' +
 		'<label>دامنه‌های SNI فرانتینگ Psiphon (چندتا با کاما، سمی‌کالن، فاصله یا خط جدید)<textarea id="ae-psiphon-cdn-sni" class="input" rows="2" placeholder="a248.e.akamai.net, a.akamaized.net; www.akamai.com">' + get('aether_psiphon_cdn_sni', '') + '</textarea></label>' +
-		'<small>فرانتینگ CDN فقط برای Psiphon است (زنجیره‌ای یا خالی، نه Tor و نه MASQUE تنها)؛ مقادیر خراب خودکار حذف می‌شوند، مثل NarcicGateway.</small>' +
-		'</div>' +
+		'<small>فرانتینگ CDN فقط برای Psiphon است (زنجیره‌ای یا خالی، نه Tor و نه MASQUE تنها)؛ Automatic و CDN منوی CDN را باز نگه می‌دارند، Direct مستقیم خصوصی است و CDN مخفی می‌شود؛ مقادیر خراب خودکار حذف می‌شوند، مثل NarcicGateway.</small>' +
+		'</div></div>' +
 		'<label class="chk"><input type="checkbox" id="ae-tor-tick"' + (get('aether_tor_tick', '0') === '1' ? ' checked' : '') + '> Tor — تیک بزن لوکیشن‌ها بیاید؛ نزن خودکار (Aether تنها)</label>' +
 		'<div id="ae-tor-box" class="nrc-carrier-box" style="display:none">' +
-		'<label>حالت زنجیره Tor<select id="ae-tor-mode" class="input">' + opts([['chain','Chain — Tor داخل Aether'],['reverse','Reverse — Aether از داخل Tor'],['only','Only — فقط Tor']], get('aether_tor_mode', 'chain')) + '</select></label>' +
+		'<label>حالت Tor<select id="ae-tor-mode" class="input">' + opts([['chain','زنجیره‌ای — Aether ← Tor (خروج Tor)'],['only','Tor خالی — بدون زنجیره (فقط Tor)']], get('aether_tor_mode','chain')==='only'?'only':'chain') + '</select></label>' +
+		'<small>دو حالت Tor: زنجیره‌ای یا Tor خالی؛ Tor فرانتینگ CDN ندارد.</small>' +
 		'<input id="ae-tor-search" class="input" placeholder="جستجوی لوکیشن Tor…">' +
 		'<div class="nrc-loc-grid">' + [['auto', 'خودکار Auto'], ['AT', 'اتریش AT'], ['AU', 'استرالیا AU'], ['BE', 'بلژیک BE'], ['BG', 'بلغارستان BG'], ['CA', 'کانادا CA'], ['CH', 'سوئیس CH'], ['CZ', 'چک CZ'], ['DE', 'آلمان DE'], ['DK', 'دانمارک DK'], ['EE', 'استونی EE'], ['ES', 'اسپانیا ES'], ['FI', 'فنلاند FI'], ['FR', 'فرانسه FR'], ['GB', 'انگلستان GB'], ['HR', 'کرواسی HR'], ['HU', 'مجارستان HU'], ['IE', 'ایرلند IE'], ['IN', 'هند IN'], ['IT', 'ایتالیا IT'], ['JP', 'ژاپن JP'], ['KR', 'کره جنوبی KR'], ['LV', 'لتونی LV'], ['MX', 'مکزیک MX'], ['NL', 'هلند NL'], ['NO', 'نروژ NO'], ['PL', 'لهستان PL'], ['PT', 'پرتغال PT'], ['RO', 'رومانی RO'], ['RS', 'صربستان RS'], ['SE', 'سوئد SE'], ['SG', 'سنگاپور SG'], ['SK', 'اسلواکی SK'], ['UA', 'اوکراین UA'], ['US', 'آمریکا US']].map(function(c){return '<label class="nrc-loc-row"><input type="radio" name="ae-tor-region" value="'+c[0]+'"'+(c[0]===get('aether_tor_region','auto')?' checked':'')+'> '+c[1]+'</label>';}).join('') + '</div>' +
 		'</div>' +
@@ -565,7 +568,9 @@ function initPanel(root) {
 		function syncCarriers() {
 			$('#ae-psiphon-box').style.display = $('#ae-psiphon-tick').checked ? '' : 'none';
 			$('#ae-tor-box').style.display = $('#ae-tor-tick').checked ? '' : 'none';
+			$('#ae-psiphon-cdn-box').style.display = $('#ae-psiphon-conn').value === 'direct' ? 'none' : '';
 		}
+		$('#ae-psiphon-conn').addEventListener('change', syncCarriers);
 		$('#ae-psiphon-tick').addEventListener('change', syncCarriers);
 		$('#ae-tor-tick').addEventListener('change', syncCarriers); syncCarriers();
 		[['#ae-psiphon-search','ae-psiphon-region'],['#ae-tor-search','ae-tor-region']].forEach(function(pair) {
@@ -599,7 +604,8 @@ function initPanel(root) {
 				$('#ae-tor-tick').checked ? '1' : '0', $('#ae-tor-mode').value,
 				(root.querySelector('input[name="ae-tor-region"]:checked') || {}).value || 'auto',
 				$('#ae-psiphon-cdn-ips').value.replace(/[\r\n]+/g, ','),
-				$('#ae-psiphon-cdn-sni').value.replace(/[\r\n]+/g, ',')
+				$('#ae-psiphon-cdn-sni').value.replace(/[\r\n]+/g, ','),
+				$('#ae-psiphon-conn').value
 			];
 			return fs.write('/tmp/narcic-aether.txt', lines.join('\n')).then(function() {
 				return ctl(['set-aether-profile']);
@@ -1867,7 +1873,7 @@ return view.extend({
 			'data-theme': 'dark' });
 		root.innerHTML = MARKUP;
 		var link = E('link', { 'rel': 'stylesheet', 'type': 'text/css',
-			'href': L.resource('narcic/narcic-v130.css') + '?v=1.0.41' });
+			'href': L.resource('narcic/narcic-v130.css') + '?v=1.0.42' });
 		var wrap = E('div', {}, [link, root]);
 		setTimeout(function() { initPanel(root); }, 0);
 		return wrap;

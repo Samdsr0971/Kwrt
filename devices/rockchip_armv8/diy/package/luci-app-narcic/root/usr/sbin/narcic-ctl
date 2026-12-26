@@ -187,7 +187,7 @@ routing_up(){
   # routing keeps its profile DNS base config exactly (candidate
   # detour is the Aether SOCKS, wrong for a direct WG profile).
   _chain=0
-  if [ "${psi_mode:-off}" = chain ] || [ "${psi_mode:-off}" = only ] || [ "${tor_mode:-off}" = chain ]; then _chain=1; fi
+  if [ "${psi_mode:-off}" = chain ] || [ "${psi_mode:-off}" = only ] || [ "${tor_mode:-off}" = chain ] || [ "${tor_mode:-off}" = only ]; then _chain=1; fi
   _use_cands=1; [ "$ROUTE_NAME" = WireGuard ] && _use_cands=0
   # v1.0.37 ROOT CAUSE (hardware v1.0.36: update/bridge/dongle OK,
   # gool GB exit, Psiphon DE exit, DoH-JSON via SOCKS answer 200
@@ -607,8 +607,9 @@ start_aether(){
   ae_dns=$(uci_get aether_dns)
   psi_tick=$(uci_get aether_psiphon_tick); psi_mode=$(uci_get aether_psiphon_mode); psi_region=$(uci_get aether_psiphon_region)
   tor_tick=$(uci_get aether_tor_tick); tor_mode=$(uci_get aether_tor_mode); tor_region=$(uci_get aether_tor_region)
+  psi_conn=$(uci_get aether_psiphon_conn); case "$psi_conn" in auto|cdn|direct) ;; *) psi_conn=auto;; esac
   psi_cdn_ips=$(cdn_ip_list "$(uci_get aether_psiphon_cdn_ips)"); psi_cdn_sni=$(cdn_sni_list "$(uci_get aether_psiphon_cdn_sni)")
-  # Reza v1.0.41: Psiphon tick opens ONE drawer with TWO modes, like
+  # Reza v1.0.42: Psiphon tick opens ONE drawer with TWO modes, like
   # NarcicGateway AetherProfile carrierModes: chain = Aether ->
   # Psiphon (carrier inside Aether, exit Psiphon, previous behaviour
   # and default so old settings are preserved), only = Psiphon alone
@@ -619,7 +620,7 @@ start_aether(){
   else psi_mode=off; fi
   [ "$tor_tick" = 1 ] || tor_mode=off
   case "$psi_mode" in chain|reverse|only) ;; *) psi_mode=off;; esac
-  case "$tor_mode" in chain|reverse|only) ;; *) tor_mode=off;; esac
+  case "$tor_mode" in chain|only) ;; *) [ "$tor_tick" = 1 ] && tor_mode=chain || tor_mode=off;; esac
   case "$psi_region" in auto|[A-Z][A-Z]) ;; *) psi_region=auto;; esac
   case "$tor_region" in auto|[A-Z][A-Z]) ;; *) tor_region=auto;; esac
   # Valid AetherCommands.problemOf: both carriers together only nested
@@ -703,17 +704,21 @@ start_aether(){
     case "$psi_mode" in chain) set -- "$@" --psiphon;; reverse) set -- "$@" --psiphon-reverse;; only) set -- "$@" --psiphon-only;; esac
     [ -n "$_psibind" ] && set -- "$@" --psiphon-bind "127.0.0.1:$_psibind"
     if [ "$psi_mode" != off ]; then
-      set -- "$@" --psiphon-mode auto --psiphon-bin /usr/bin/pt/psiphon-tunnel-core --psiphon-dir "$BASE/psiphon"
+      set -- "$@" --psiphon-mode "$psi_conn" --psiphon-bin /usr/bin/pt/psiphon-tunnel-core --psiphon-dir "$BASE/psiphon"
       [ "$psi_region" != auto ] && set -- "$@" --psiphon-region "$psi_region"
       # Hermione CDN fronting ONLY for Psiphon (never Tor/MASQUE):
       # cleaned multi IP/domain lists + overlay config (dial
       # overrides Fastly+Akamai, probability 1.0, built-in scan
       # spec, beast, DNS resolvers) exactly PsiphonFronting.kt.
-      [ -n "$psi_cdn_ips" ] && set -- "$@" --psiphon-cdn-ips "$psi_cdn_ips"
-      [ -n "$psi_cdn_sni" ] && set -- "$@" --psiphon-cdn-sni "$psi_cdn_sni"
-      _ov=$(psiphon_overlay_write "$psi_cdn_sni")
-      set -- "$@" --psiphon-config "$_ov"
-      log_add INFO chain "psiphon CDN fronting on (psiphon only): cdn_ips=${psi_cdn_ips:-builtin} cdn_sni=${psi_cdn_sni:-builtin} overlay=$_ov probability=1.0 builtin_scan=1 beast=1"
+      if [ "$psi_conn" = direct ]; then
+        log_add INFO chain "psiphon DIRECT private: no CDN fronting flags/overlay (CDN menu hidden in panel)"
+      else
+        [ -n "$psi_cdn_ips" ] && set -- "$@" --psiphon-cdn-ips "$psi_cdn_ips"
+        [ -n "$psi_cdn_sni" ] && set -- "$@" --psiphon-cdn-sni "$psi_cdn_sni"
+        _ov=$(psiphon_overlay_write "$psi_cdn_sni")
+        set -- "$@" --psiphon-config "$_ov"
+        log_add INFO chain "psiphon CDN fronting on conn=$psi_conn (psiphon only, auto/cdn menu open): cdn_ips=${psi_cdn_ips:-builtin} cdn_sni=${psi_cdn_sni:-builtin} overlay=$_ov probability=1.0 builtin_scan=1 beast=1"
+      fi
     fi
     _logmark=$(wc -l <"$LOGF" 2>/dev/null || echo 0)
     progress 50 "در حال اتصال؛ هسته Aether شروع شد"
@@ -790,8 +795,11 @@ start_aether(){
   log_add INFO aether "exit rule: chosen=$exit_loc proto=$proto (auto+MASQUE=no --exit-loc like NarcicGateway, IR accepted+labelled; country=--exit-loc $exflag bounded; gool=foreign exit)"
   log_add INFO aether "protocol selected=$proto transport=$transport exit_loc=$exit_loc (strict, no cross-protocol fallback)"
   if [ "$psi_mode" = only ]; then
-    log_add INFO chain "Psiphon ONLY mode (drawer): no Aether protocol, core --psiphon-only region=$psi_region, real traffic via Psiphon SOCKS 1819"
+    log_add INFO chain "Psiphon ONLY mode (drawer): no Aether protocol, core --psiphon-only conn=$psi_conn region=$psi_region, real traffic via Psiphon SOCKS 1819"
     try_aether psiphon 120 && ok=1
+  elif [ "$tor_mode" = only ]; then
+    log_add INFO chain "Tor ONLY mode (drawer): no Aether protocol, core --tor-only region=$tor_region, no Tor CDN, real traffic via Tor SOCKS 1819"
+    try_aether tor 180 && ok=1
   else
   case "$proto" in
     auto)
@@ -836,6 +844,8 @@ start_aether(){
     killswitch_off
     uci set narcic.main.enabled=1; uci commit narcic
     if [ "$psi_mode" = only ]; then conn_status "ok:100:Psiphon خالی متصل شد (بدون زنجیره، خروج ${exloc:-?})"; log_add INFO chain "Psiphon ONLY connected real exit loc=${exloc:-unknown}"
+    elif [ "$tor_mode" = only ]; then conn_status "ok:100:Tor خالی متصل شد (بدون زنجیره، خروج ${exloc:-?})"; log_add INFO chain "Tor ONLY connected real exit loc=${exloc:-unknown}"
+    elif [ "$tor_mode" = chain ]; then conn_status "ok:100:زنجیره Aether ← Tor متصل شد (خروج ${exloc:-?})"; log_add INFO chain "Tor CHAIN connected real exit loc=${exloc:-unknown}"
     elif [ "$psi_mode" = chain ]; then conn_status "ok:100:زنجیره Aether ← Psiphon متصل شد (خروج ${exloc:-?})"; log_add INFO chain "Psiphon CHAIN connected real exit loc=${exloc:-unknown}"
     elif [ "$exloc" = IR ]; then conn_status "ok:100:متصل شد — خروج: ایران (مثل نارسیس؛ برای خروج خارجی gool را انتخاب کن)"; log_add WARN aether "connected with IR exit like NarcicGateway; suggest gool for foreign exit"; else conn_status "ok:100:Aether متصل شد (خروج ${exloc:-?})"; fi
     log_add INFO aether "connected, exit IP verified loc=${exloc:-unknown}"
@@ -1473,7 +1483,7 @@ case "$1" in
    # Lines from Aether page (Narcic AetherSheet order). Validate enums;
    # never log values that could be secrets (none here are).
    n=0; while IFS= read -r line || [ -n "$line" ]; do n=$((n+1))
-     case $n in 1) ae_v1=$line;; 2) ae_v2=$line;; 3) ae_v3=$line;; 4) ae_v4=$line;; 5) ae_v5=$line;; 6) ae_v6=$line;; 7) ae_v7=$line;; 8) ae_v8=$line;; 9) ae_v9=$line;; 10) ae_v10=$line;; 11) ae_v11=$line;; 12) ae_v12=$line;; 13) ae_v13=$line;; 14) ae_v14=$line;; 15) ae_v15=$line;; 16) ae_v16=$line;; 17) ae_v17=$line;; 18) ae_v18=$line;; 19) ae_v19=$line;; 20) ae_v20=$line;; 21) ae_v21=$line;; 22) ae_v22=$line;; 23) ae_v23=$line;; 24) ae_v24=$line;; 25) ae_v25=$line;; 26) ae_v26=$line;; esac
+     case $n in 1) ae_v1=$line;; 2) ae_v2=$line;; 3) ae_v3=$line;; 4) ae_v4=$line;; 5) ae_v5=$line;; 6) ae_v6=$line;; 7) ae_v7=$line;; 8) ae_v8=$line;; 9) ae_v9=$line;; 10) ae_v10=$line;; 11) ae_v11=$line;; 12) ae_v12=$line;; 13) ae_v13=$line;; 14) ae_v14=$line;; 15) ae_v15=$line;; 16) ae_v16=$line;; 17) ae_v17=$line;; 18) ae_v18=$line;; 19) ae_v19=$line;; 20) ae_v20=$line;; 21) ae_v21=$line;; 22) ae_v22=$line;; 23) ae_v23=$line;; 24) ae_v24=$line;; 25) ae_v25=$line;; 26) ae_v26=$line;; 27) ae_v27=$line;; esac
    done < /tmp/narcic-aether.txt
    rm -f /tmp/narcic-aether.txt
    case "$ae_v2" in auto|masque|wg|gool|mim|wg-over-masque) ;; *) echo "$(msg 'Invalid Aether protocol' 'پروتکل Aether درست نیست')"; exit 1;; esac
@@ -1495,8 +1505,8 @@ case "$1" in
    uci set narcic.main.aether_ip="$ae_v15"; uci set narcic.main.aether_nat64="$ae_v16"
    uci set narcic.main.aether_exit_loc="$ae_v17"; uci set narcic.main.aether_dns="$ae_v18"
   case "$ae_v19" in 1) ;; *) ae_v19=0;; esac; case "$ae_v22" in 1) ;; *) ae_v22=0;; esac
-  case "$ae_v20" in chain|reverse|only) ;; *) ae_v20=chain;; esac
-  case "$ae_v23" in chain|reverse|only) ;; *) ae_v23=chain;; esac
+  case "$ae_v20" in chain|only) ;; *) ae_v20=chain;; esac
+  case "$ae_v23" in chain|only) ;; *) ae_v23=chain;; esac
   case "$ae_v21" in auto|[A-Z][A-Z]) ;; *) ae_v21=auto;; esac
   case "$ae_v24" in auto|[A-Z][A-Z]) ;; *) ae_v24=auto;; esac
   uci set narcic.main.aether_psiphon_tick="$ae_v19"; uci set narcic.main.aether_psiphon_mode="$ae_v20"; uci set narcic.main.aether_psiphon_region="$ae_v21"
@@ -1504,7 +1514,7 @@ case "$1" in
   # Multi-value CDN boxes: cleaned like PsiphonFronting (junk dropped),
   # stored comma list; other settings untouched (preserve previous).
   ae_v25=$(cdn_ip_list "$ae_v25"); ae_v26=$(cdn_sni_list "$ae_v26")
-  uci set narcic.main.aether_psiphon_cdn_ips="$ae_v25"; uci set narcic.main.aether_psiphon_cdn_sni="$ae_v26"
+  uci set narcic.main.aether_psiphon_cdn_ips="$ae_v25"; uci set narcic.main.aether_psiphon_cdn_sni="$ae_v26"; case "$ae_v27" in auto|cdn|direct) uci set narcic.main.aether_psiphon_conn="$ae_v27";; esac
    uci commit narcic
    log_add INFO aether "Aether profile saved proto=$ae_v2 transport=$ae_v3 scan=$ae_v9 exit=$ae_v17 nat64=$ae_v16 psiphon_tick=$ae_v19/$ae_v20/$ae_v21 tor_tick=$ae_v22/$ae_v23/$ae_v24 cdn_ips=${ae_v25:-none} cdn_sni=${ae_v26:-none}"
    echo ok ;;
