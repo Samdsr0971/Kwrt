@@ -7,6 +7,16 @@ uci set system.ntp.enabled='1'; uci set system.ntp.enable_server='0'
 uci commit system
 [ -f /usr/share/zoneinfo/Asia/Tehran ] && ln -sf /usr/share/zoneinfo/Asia/Tehran /etc/localtime
 printf '<+0330>-3:30\n' >/etc/TZ
+# Whole LuCI/Kwrt menu opens in English by default (Reza): migrate the
+# old 'auto' (browser language, Persian on his phone) to 'en' once.
+# An explicit later choice (fa/en) is preserved across updates.
+case "$(uci -q get luci.main.lang)" in
+  ''|auto) uci set luci.main.lang='en'; uci commit luci;;
+esac
+case "$(uci -q get narcic.main.language)" in
+  fa|en) ;;
+  *) uci set narcic.main.language='en'; uci commit narcic 2>/dev/null;;
+esac
 uci set dhcp.lan.ra='disabled'; uci set dhcp.lan.dhcpv6='disabled'; uci commit dhcp
 /etc/init.d/sysntpd restart 2>/dev/null
 /etc/init.d/odhcpd restart 2>/dev/null

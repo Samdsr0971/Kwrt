@@ -97,6 +97,37 @@ port_open(){ netstat -lnt 2>/dev/null | grep -q '127.0.0.1:1819' || ss -lnt 2>/d
 exit_ip(){ curl -s --max-time 8 --socks5-hostname 127.0.0.1:1819 https://api.ipify.org 2>/dev/null; }
 connected(){ port_open && [ -n "$(aether_pid)" ]; }
 
+# Real exit info refresh: Psiphon/Tor auto exits can move after connect,
+# so the connect-time exit_loc goes stale. Re-probe THROUGH the tunnel at
+# most once a minute in the background (status stays fast); country, city
+# and provider/organisation all come from the actual exit, never the menu.
+exit_info_refresh(){
+  connected || return 0
+  _ts=$(cat /tmp/narcic/exit-info.ts 2>/dev/null || echo 0); _now=$(date +%s)
+  [ $((_now-_ts)) -lt 60 ] && return 0
+  [ -f /tmp/narcic/exit-info.lock ] && return 0
+  echo "$_now" >/tmp/narcic/exit-info.ts
+  (
+    touch /tmp/narcic/exit-info.lock
+    _j=$(curl -s --max-time 8 --socks5-hostname 127.0.0.1:1819 https://ipwho.is/ 2>/dev/null)
+    _cc=$(printf '%s' "$_j" | sed -n 's/.*"country_code":"\([A-Z][A-Z]\)".*/\1/p' | head -1)
+    _city=$(printf '%s' "$_j" | sed -n 's/.*"city":"\([^"]*\)".*/\1/p' | head -1)
+    _org=$(printf '%s' "$_j" | sed -n 's/.*"connection":{[^}]*"org":"\([^"]*\)".*/\1/p' | head -1)
+    _ip=$(printf '%s' "$_j" | sed -n 's/.*"ip":"\([^"]*\)".*/\1/p' | head -1)
+    if [ -n "$_cc" ]; then
+      echo "$_cc" >/tmp/narcic/exit_loc
+      printf '%s' "$_city" | tr -d '"\\' >/tmp/narcic/exit_city
+      printf '%s' "$_org" | tr -d '"\\' >/tmp/narcic/exit_org
+      [ -n "$_ip" ] && printf '%s' "$_ip" >/tmp/narcic/exit_ip
+    else
+      _trace=$(curl -s --max-time 6 --socks5-hostname 127.0.0.1:1819 https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null)
+      _loc=$(printf '%s' "$_trace" | sed -n 's/^loc=//p' | head -1)
+      case "$_loc" in [A-Z][A-Z]) echo "$_loc" >/tmp/narcic/exit_loc; : >/tmp/narcic/exit_city; : >/tmp/narcic/exit_org;; esac
+    fi
+    rm -f /tmp/narcic/exit-info.lock
+  ) >/dev/null 2>&1 &
+}
+
 # Muse Bridge firewall: dedicated zone on tailscale0 ONLY (tailnet),
 # input to LuCI 80/443 + SSH 22, no forwarding, no WAN exposure.
 # Applied when bridge connects, removed when bridge off/fails.
@@ -1322,14 +1353,18 @@ case "$1" in
  killswitch-status) echo "enabled=$(uci_get kill_switch) armed=$(killswitch_armed)" ;;
  ping-live) ping_live ;;
  status-json)
-   ex=$(cat /tmp/narcic/exit_ip 2>/dev/null); exloc=$(cat /tmp/narcic/exit_loc 2>/dev/null); wan=$(wan_ip); en=0; connected && [ -n "$ex" ] && en=1; eng=aether; prof=aether; if [ -s /tmp/narcic/wg-active ]; then eng=wireguard; prof=$(cat /tmp/narcic/wg-active); [ -n "$ex" ] && en=1; fi
+   exit_info_refresh
+   ex=$(cat /tmp/narcic/exit_ip 2>/dev/null); exloc=$(cat /tmp/narcic/exit_loc 2>/dev/null); excity=$(cat /tmp/narcic/exit_city 2>/dev/null | tr -d '"\\'); exorg=$(cat /tmp/narcic/exit_org 2>/dev/null | tr -d '"\\'); wan=$(wan_ip); en=0; connected && [ -n "$ex" ] && en=1; eng=aether; prof=aether; if [ -s /tmp/narcic/wg-active ]; then eng=wireguard; prof=$(cat /tmp/narcic/wg-active); [ -n "$ex" ] && en=1; fi
    since=$(cat /tmp/narcic/since 2>/dev/null || echo 0); now=$(date +%s); up=0; [ "$since" -gt 0 ] && up=$((now-since))
    temp=$(cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null); [ -n "$temp" ] && temp=$((temp/1000)) || temp=0
-   tx=$(awk '/br-lan/{print $2}' /proc/net/dev); rx=$(awk '/br-lan/{print $10}' /proc/net/dev)
+   # br-lan counters: field2 = received FROM LAN clients (their upload),
+   # field10 = transmitted TO LAN clients (their download). Dashboard
+   # download/upload are from the clients' point of view.
+   ul_b=$(awk '/br-lan/{print $2}' /proc/net/dev); dl_b=$(awk '/br-lan/{print $10}' /proc/net/dev)
    ping=$(cat /tmp/narcic/ping_ms 2>/dev/null || echo 0)
    cs=$(cat /tmp/narcic/connect-status 2>/dev/null); cstate=${cs%%:*}; crest=${cs#*:}; cpct=0; case "$crest" in [0-9]*:*) cpct=${crest%%:*}; cmsg=${crest#*:};; *) cmsg=$crest;; esac; [ "$cstate" = "$cs" ] && cmsg=""; [ "$cstate" = ok ] && cpct=100; cmsg=$(printf '%s' "$cmsg" | tr -d '"\\')
-   printf '{"enabled":%s,"connect_state":"%s","connect_msg":"%s","connect_pct":%s,"engine":"%s","profile":"%s","wan_ip":"%s","exit_ip":"%s","exit_loc":"%s","uptime_s":%s,"rx_mb":%s,"tx_mb":%s,"temp_c":%s,"version":"%s","language":"%s","engines":{"aether":%s},"profiles":[{"id":"aether","name":"aether","engine":"aether","ping":%s}],"settings":{"kill_switch":%s,"lan_bypass":%s,"aether_default":%s}}\n' \
-     "$en" "${cstate:-idle}" "$cmsg" "${cpct:-0}" "$eng" "$prof" "$wan" "$ex" "$exloc" "$up" "$((${rx:-0}/1048576))" "$((${tx:-0}/1048576))" "$temp" "$(cat $BASE/version)" "$LANG_SEL" "$en" "${ping:-0}" "$(uci_get kill_switch)" "$(uci_get lan_bypass)" "$(uci_get aether_default)" ;;
+   printf '{"enabled":%s,"connect_state":"%s","connect_msg":"%s","connect_pct":%s,"engine":"%s","profile":"%s","wan_ip":"%s","exit_ip":"%s","exit_loc":"%s","exit_city":"%s","exit_org":"%s","uptime_s":%s,"rx_mb":%s,"tx_mb":%s,"dl_bytes":%s,"ul_bytes":%s,"temp_c":%s,"version":"%s","language":"%s","engines":{"aether":%s},"profiles":[{"id":"aether","name":"aether","engine":"aether","ping":%s}],"settings":{"kill_switch":%s,"lan_bypass":%s,"aether_default":%s}}\n' \
+     "$en" "${cstate:-idle}" "$cmsg" "${cpct:-0}" "$eng" "$prof" "$wan" "$ex" "$exloc" "$excity" "$exorg" "$up" "$((${dl_b:-0}/1048576))" "$((${ul_b:-0}/1048576))" "${dl_b:-0}" "${ul_b:-0}" "$temp" "$(cat $BASE/version)" "$LANG_SEL" "$en" "${ping:-0}" "$(uci_get kill_switch)" "$(uci_get lan_bypass)" "$(uci_get aether_default)" ;;
  log-add) shift; lvl=$1; src=$2; shift 2; log_add "$lvl" "$src" "$*" ;;
  log-text|log-json)
    # v1.0.6 log fix: plain text first (no JSON to break), capped at 220
@@ -1560,7 +1595,7 @@ case "$1" in
    log_add INFO aether "Aether profile saved proto=$ae_v2 transport=$ae_v3 scan=$ae_v9 exit=$ae_v17 nat64=$ae_v16 psiphon_tick=$ae_v19/$ae_v20/$ae_v21 tor_tick=$ae_v22/$ae_v23/$ae_v24 cdn_ips=${ae_v25:-none} cdn_sni=${ae_v26:-none}"
    echo ok ;;
  set-main) case "$2" in aether_exit_loc) case "$3" in auto|[A-Z][A-Z]) uci set "narcic.main.$2=$3"; uci commit narcic; echo ok;; *) echo "$(msg 'Invalid exit location' 'کشور خروج درست نیست')"; exit 1;; esac;; kill_switch) [ "$(uci_get kill_switch)" = "$3" ] || "$0" killswitch-toggle >/dev/null; echo ok;; lan_bypass|aether_default|run_all|auto_best|language) uci set "narcic.main.$2=$3"; uci commit narcic; echo ok;; *) echo "$(msg 'Unknown setting' 'تنظیم ناشناخته')"; exit 1;; esac ;;
- set-language) uci set "narcic.main.language=$2"; uci commit narcic; echo ok ;;
+ set-language) case "$2" in fa|en) uci set "narcic.main.language=$2"; uci commit narcic; uci set "luci.main.lang=$2"; uci commit luci; echo ok;; *) echo "bad language"; exit 1;; esac ;;
  import-connect) ensure_time; wg_import_connect "$2" "$3" "$4" ;;
  wg-connect) wg_connect ;;
  select|delete|set-aether|ping-all|sub-update|save-provider|provider-connect|nord-fetch-all|firefox-login-start|firefox-login-verify|firefox-login-resend|windscribe-captcha|windscribe-fetch)
