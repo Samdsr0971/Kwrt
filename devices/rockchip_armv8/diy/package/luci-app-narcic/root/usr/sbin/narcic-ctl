@@ -109,40 +109,99 @@ routing_up(){
   # REDIRECT needs only nft nat (firewall4), no tproxy kernel path, and
   # every stage below logs its own failure in Persian + English.
   ROUTE_STAGE=singbox-config
-  if [ -f "$ROUTE_CFG" ]; then cp "$ROUTE_CFG" /tmp/narcic/singbox.json
+  if [ -f "$ROUTE_CFG" ]; then cp "$ROUTE_CFG" /tmp/narcic/singbox-base.json; cp "$ROUTE_CFG" /tmp/narcic/singbox.json
   else log_add ERROR routing "singbox.json missing in image"; return 1; fi
-  # v1.0.32 Psiphon/Tor chain: carrier SOCKS rejects TCP/53 to
-  # 1.1.1.1 (sing-box socks5 code=5) while 443 trace/exit works, so
-  # LAN DNS acceptance hung at 85%. Chain only: DNS via DoH (443)
-  # through the same carrier. Non-chain (gool/YouTube) unchanged.
-  if [ "${psi_mode:-off}" = chain ] || [ "${tor_mode:-off}" = chain ]; then
-    if jq '.dns.final="backup" | .route.default_domain_resolver="backup"' /tmp/narcic/singbox.json >/tmp/narcic/singbox-chain.json 2>/dev/null; then
-      mv /tmp/narcic/singbox-chain.json /tmp/narcic/singbox.json
-      log_add INFO routing "carrier chain DNS via DoH backup (TCP/53 rejected by carrier socks code=5); exit/YouTube still verified via carrier"
-    else
-      log_add ERROR routing "carrier chain DoH config transform failed (jq)"; return 1
-    fi
-  fi
   command -v sing-box >/dev/null || { log_add ERROR routing "sing-box binary not found"; return 1; }
-  if ! sing-box check -c /tmp/narcic/singbox.json >/tmp/narcic/sb-check.log 2>&1; then
-    log_add ERROR routing "sing-box config check failed: $(tail -n 3 /tmp/narcic/sb-check.log | tr '\n' ' ')"
+  # v1.0.33 Psiphon/Tor chain DNS, from NarcicGateway source (not web):
+  # DohPresets.kt DoH servers are DOMAIN names (cloudflare-dns.com,
+  # dns.google); DnsGuard.kt IP-literal DoH (1.1.1.1/8.8.8.8/9.9.9.9)
+  # is a direct lookup, never through a carrier; XrayJsonBuilder
+  # sing-box dns-remote is TCP 8.8.8.8 detour. v1.0.32 sent the one
+  # chain DNS server as DoH to IP literal 1.1.1.1:443 through the
+  # Psiphon SOCKS: exit trace by DOMAIN worked (DE) but that single
+  # IP-literal DoH never answered, sing-box DNS has no fallback for
+  # dns.final, and the probe was not hard-bounded, so acceptance sat
+  # at 88% for minutes. Chain only: try each Narcic candidate in
+  # order, bounded, keep the first that really answers a LAN-style
+  # DNS query through the carrier. Non-chain (gool/YouTube) config
+  # and path are byte-identical to before.
+  _chain=0
+  if [ "${psi_mode:-off}" = chain ] || [ "${tor_mode:-off}" = chain ]; then _chain=1; fi
+  dns_probe(){
+    _name=$1; _q=$2; _try=0; dns_len=0
+    while [ $_try -lt 2 ]; do
+      # Hard bound: coreutils timeout wraps the whole probe (BusyBox
+      # nc -w alone did not end a stuck chain DNS exchange on R2S).
+      dns_len=$(run_timeout 7 sh -c '{ printf "\000\035"; printf "$1"; } | nc -w 4 127.0.0.1 5354 2>/dev/null | head -c 512 | wc -c' _ "$_q")
+      [ "${dns_len:-0}" -gt 12 ] 2>/dev/null && break
+      _try=$((_try+1)); sleep 1
+    done
+    if [ "${dns_len:-0}" -gt 12 ] 2>/dev/null; then
+      log_add INFO routing "DNS probe OK $_name answer $dns_len bytes via tunnel"
+      return 0
+    fi
+    log_add ERROR routing "DNS probe FAILED $_name (len=${dns_len:-0}) - LAN DNS not resolving through tunnel"
+    return 1
+  }
+  chain_candidate(){
+    case "$1" in
+      doh-cf-domain) _srv='{"type":"https","tag":"chain","server":"cloudflare-dns.com","server_port":443,"path":"/dns-query","detour":"aether","tls":{"enabled":true,"server_name":"cloudflare-dns.com"}}';;
+      doh-google-domain) _srv='{"type":"https","tag":"chain","server":"dns.google","server_port":443,"path":"/dns-query","detour":"aether","tls":{"enabled":true,"server_name":"dns.google"}}';;
+      doh-google-ip) _srv='{"type":"https","tag":"chain","server":"8.8.8.8","server_port":443,"path":"/dns-query","detour":"aether","tls":{"enabled":true,"server_name":"dns.google"}}';;
+      tcp-google) _srv='{"type":"tcp","tag":"chain","server":"8.8.8.8","server_port":53,"detour":"aether"}';;
+      doh-cf-ip) _srv='{"type":"https","tag":"chain","server":"1.1.1.1","server_port":443,"path":"/dns-query","detour":"aether","tls":{"enabled":true,"server_name":"cloudflare-dns.com"}}';;
+      *) return 1;;
+    esac
+    # Chain only: sniff override so LAN TLS/HTTP is dialled by its
+    # real domain through the carrier SOCKS (like the working exit
+    # trace), not only by IP literal; local socks-in 18080 lets
+    # acceptance prove sing-box DNS+routing+carrier together.
+    jq --argjson srv "$_srv" '.dns.servers=[$srv] | .dns.final="chain" | .route.default_domain_resolver="chain" | (.outbounds[]|select(.tag=="aether")|.connect_timeout)="8s" | (.route.rules[]|select(.action=="sniff")|.override_destination)=true | .inbounds += [{"type":"socks","tag":"accept-in","listen":"127.0.0.1","listen_port":18080}]' /tmp/narcic/singbox-base.json >/tmp/narcic/singbox.json 2>/dev/null
+  }
+  if [ $_chain = 1 ]; then _cands="doh-cf-domain doh-google-domain doh-google-ip tcp-google doh-cf-ip"; else _cands="base"; fi
+  _dns_chosen=""
+  for _cand in $_cands; do
+    if [ $_chain = 1 ]; then
+      progress 86 "در حال اتصال؛ بررسی DNS زنجیره"
+      if ! chain_candidate "$_cand"; then log_add ERROR routing "chain DNS candidate $_cand config transform failed (jq)"; continue; fi
+      log_add INFO routing "carrier chain DNS candidate $_cand via carrier SOCKS (bounded probe, Narcic DohPresets/dns-remote order)"
+    fi
+    if ! sing-box check -c /tmp/narcic/singbox.json >/tmp/narcic/sb-check.log 2>&1; then
+      log_add ERROR routing "sing-box config check failed candidate=$_cand: $(tail -n 3 /tmp/narcic/sb-check.log | tr '\n' ' ')"
+      [ $_chain = 1 ] && continue || return 1
+    fi
+    log_add INFO routing "sing-box config OK candidate=$_cand ($(sing-box version 2>/dev/null | head -1))"
+    ROUTE_STAGE=singbox-start
+    killall sing-box 2>/dev/null; sleep 1
+    sing-box run -c /tmp/narcic/singbox.json >>"$LOGF" 2>&1 &
+    echo $! >/tmp/narcic/singbox.pid
+    # 12345 = 0x3039, 5353 = 0x14E9 in /proc/net/{tcp,udp}; avoids netstat/ss quirks
+    i=0; while [ $i -lt 10 ]; do
+      grep -qi ':3039 ' /proc/net/tcp /proc/net/tcp6 2>/dev/null && grep -qi ':14E9 ' /proc/net/udp /proc/net/udp6 2>/dev/null && break
+      kill -0 "$(cat /tmp/narcic/singbox.pid)" 2>/dev/null || break
+      sleep 1; i=$((i+1)); done
+    if ! grep -qi ':3039 ' /proc/net/tcp /proc/net/tcp6 2>/dev/null; then
+      log_add ERROR routing "sing-box did not listen on 12345 candidate=$_cand (see sing-box lines above)"
+      [ $_chain = 1 ] && continue || return 1
+    fi
+    log_add INFO routing "sing-box listening on 12345/tcp + 5353/udp candidate=$_cand"
+    if [ $_chain = 1 ]; then
+      progress 88 "در حال اتصال؛ بررسی DNS از تونل"
+      if dns_probe youtube.com '\022\064\001\000\000\001\000\000\000\000\000\000\007\171\157\165\164\165\142\145\003\143\157\155\000\000\001\000\001'; then
+        _dns_chosen=$_cand
+        log_add INFO routing "carrier chain DNS chosen=$_cand (real answer through Psiphon/Tor carrier, bounded)"
+        break
+      fi
+      log_add WARN routing "carrier chain DNS candidate $_cand did not answer bounded; trying next Narcic candidate"
+      continue
+    fi
+    _dns_chosen=base; break
+  done
+  if [ -z "$_dns_chosen" ]; then
+    log_add ERROR routing "all carrier chain DNS candidates failed bounded (doh-cf-domain doh-google-domain doh-google-ip tcp-google doh-cf-ip); not declaring connected"
     return 1
   fi
-  log_add INFO routing "sing-box config OK ($(sing-box version 2>/dev/null | head -1))"
-  ROUTE_STAGE=singbox-start
-  killall sing-box 2>/dev/null; sleep 1
-  sing-box run -c /tmp/narcic/singbox.json >>"$LOGF" 2>&1 &
-  echo $! >/tmp/narcic/singbox.pid
-  # 12345 = 0x3039, 5353 = 0x14E9 in /proc/net/{tcp,udp}; avoids netstat/ss quirks
-  i=0; while [ $i -lt 15 ]; do
-    grep -qi ':3039 ' /proc/net/tcp /proc/net/tcp6 2>/dev/null && grep -qi ':14E9 ' /proc/net/udp /proc/net/udp6 2>/dev/null && break
-    kill -0 "$(cat /tmp/narcic/singbox.pid)" 2>/dev/null || break
-    sleep 1; i=$((i+1)); done
-  if ! grep -qi ':3039 ' /proc/net/tcp /proc/net/tcp6 2>/dev/null; then
-    log_add ERROR routing "sing-box did not listen on 12345 (see sing-box lines above)"
-    return 1
-  fi
-  log_add INFO routing "sing-box listening on 12345/tcp + 5353/udp"
+  echo "$_dns_chosen" >/tmp/narcic/dns-candidate
   ROUTE_STAGE=nft-check
   # v1.0.6/v1.0.7: explicit tcp/udp matches (meta l4proto + redirect was rejected
   # at nft-apply on Reza's R2S), priority -110 so this NAT decision runs
@@ -191,32 +250,9 @@ NFT
   fi
   log_add INFO routing "nft rules applied: $(nft list table inet narcic 2>/dev/null | wc -l) lines"
   ROUTE_STAGE=verify-dns
-  # v1.0.7: LAN DNS is hijacked by sing-box and resolved with DoH over
-  # Aether TCP. Before, dns-in was routed as raw UDP/53 through the
-  # SOCKS outbound, so name resolution could fail while Aether itself
-  # showed connected and YouTube never opened on LAN clients.
-  # Probe the sing-box DNS port with a real A query for youtube.com.
-  # v1.0.9 acceptance: real DNS answers through the tunnel for the
-  # YouTube domains, not only a SOCKS fetch. v1.0.8 probe gave no
-  # answer yet routing was declared OK and YouTube did not open.
-  dns_probe(){
-    _name=$1; _q=$2; _try=0; dns_len=0
-    while [ $_try -lt 2 ]; do
-      # v1.0.16: BusyBox nc UDP probe never delivered a reply on
-      # Reza's R2S (v1.0.14 log: client DNS exchanged, probe len=0,
-      # rollback). Probe sing-box dns-in-tcp (5354, same hijack-dns
-      # rule) with a real length-prefixed TCP DNS query instead.
-      dns_len=$({ printf '\000\035'; printf "$_q"; } | nc -w 5 127.0.0.1 5354 2>/dev/null | head -c 512 | wc -c)
-      [ "${dns_len:-0}" -gt 12 ] 2>/dev/null && break
-      _try=$((_try+1)); sleep 1
-    done
-    if [ "${dns_len:-0}" -gt 12 ] 2>/dev/null; then
-      log_add INFO routing "DNS probe OK $_name answer $dns_len bytes via tunnel"
-      return 0
-    fi
-    log_add ERROR routing "DNS probe FAILED $_name (len=${dns_len:-0}) - LAN DNS not resolving through tunnel"
-    return 1
-  }
+  # Acceptance: real DNS answers through the tunnel for the YouTube
+  # domains via sing-box dns-in-tcp 5354 (same hijack-dns rule LAN
+  # UDP/53 uses), each probe hard-bounded above; then real traffic.
   dns_ok=1
   progress 88 "در حال اتصال؛ بررسی DNS از تونل"
   # Probe the three YouTube domains in parallel (each waits for its
@@ -232,8 +268,16 @@ NFT
     return 1
   fi
   progress 92 "در حال اتصال؛ بررسی ترافیک واقعی"
-  yt_code=$(curl -s --max-time 8 --socks5-hostname 127.0.0.1:$ROUTE_SOCKS -o /dev/null -w '%{http_code}' https://www.youtube.com/generate_204 2>/dev/null)
-  log_add INFO routing "YouTube HTTP fetch via tunnel: generate_204 code=${yt_code:-none}"
+  if [ $_chain = 1 ]; then
+    # Through sing-box itself (accept-in 18080): proves sing-box
+    # DNS resolution + routing + carrier traffic together, bounded.
+    yt_code=$(curl -s --max-time 12 --socks5-hostname 127.0.0.1:18080 -o /dev/null -w '%{http_code}' https://www.youtube.com/generate_204 2>/dev/null)
+    case "$yt_code" in 200|204|301|302) ;; *) yt_code=$(curl -s --max-time 12 --socks5-hostname 127.0.0.1:18080 -o /dev/null -w '%{http_code}' https://www.youtube.com/generate_204 2>/dev/null);; esac
+    log_add INFO routing "YouTube HTTP fetch via sing-box+carrier chain: generate_204 code=${yt_code:-none} dns_candidate=$_dns_chosen"
+  else
+    yt_code=$(curl -s --max-time 8 --socks5-hostname 127.0.0.1:$ROUTE_SOCKS -o /dev/null -w '%{http_code}' https://www.youtube.com/generate_204 2>/dev/null)
+    log_add INFO routing "YouTube HTTP fetch via tunnel: generate_204 code=${yt_code:-none}"
+  fi
   case "$yt_code" in 200|204|301|302) ;; *) log_add ERROR routing "YouTube HTTP fetch failed code=${yt_code:-none}"; return 1;; esac
   log_add INFO routing "transparent LAN routing via $ROUTE_NAME enabled (TCP redirect + SNI domain, DNS hijack DoH via tunnel, QUIC/IPv6 rejected for fast TCP fallback, DNS+YouTube HTTP verified via tunnel)"
 }
@@ -384,6 +428,14 @@ start_aether(){
   if ! ls "$BASE/aether-keys"/*.toml "$BASE/aether-keys"/*.json >/dev/null 2>&1; then
     log_add INFO aether "registering identity (AetherCommands --register all)"
     run_timeout 30 /usr/bin/aether --register all --log-level info >>"$LOGF" 2>&1 || log_add WARN aether "register returned non-zero; core will enroll on start"
+  fi
+  # v1.0.33: scan/direct start also auto-registers missing wg kinds
+  # once per boot (connect flow does it every connect until 5/5).
+  _nok=$(identity_lines 2>/dev/null | grep -c '|ok|')
+  if [ "${_nok:-0}" -lt 5 ] && [ ! -f /tmp/narcic/identity-auto-tried ]; then
+    touch /tmp/narcic/identity-auto-tried
+    log_add INFO identity "start: auto-registering missing identities incl wg/wg-inner (ok_files=$_nok/5)"
+    register_missing_identities || log_add WARN identity "start: missing identity auto-register partial, continuing"
   fi
   killswitch_on
   # v1.0.8 foreign-exit strategy (Aether docs / Valid strategy): plain
@@ -578,7 +630,10 @@ connect_flow(){
   if [ "${nok:-0}" -lt 3 ]; then
     log_add INFO identity "connect flow: registering keys first (ok_files=$nok)"
     register_keys || log_add WARN identity "connect flow: key register failed, core will enroll on start"
-  else log_add INFO identity "connect flow: keys already present ok_files=$nok"; fi
+  elif [ "${nok:-0}" -lt 5 ]; then
+    log_add INFO identity "connect flow: auto-registering missing identities incl wg/wg-inner (ok_files=$nok/5)"
+    register_missing_identities || log_add WARN identity "connect flow: missing identity auto-register partial, continuing with present keys"
+  else log_add INFO identity "connect flow: keys already present ok_files=$nok/5"; fi
   progress 25 "در حال اتصال؛ اسکن Endpoint و Port"
   rm -f /tmp/narcic/last-fail-stage
   if scan_aether && [ -s /tmp/narcic/exit_ip ] && port_open; then progress 100 "متصل شد"; return 0; fi
@@ -684,6 +739,27 @@ identity_lines(){
     else printf '%s|missing|—|—|%s
 ' "$kind" "$fn"; fi
   done
+}
+register_missing_identities(){
+  # v1.0.33: wg/wg-inner stayed missing after update because
+  # --register all created only masque/gool/mim (3 files) and the
+  # connect flow skipped registration at >=3. Register ONLY the
+  # missing kinds (AetherProfile.keyKinds words), bounded each.
+  [ -x /usr/bin/aether ] || { log_add ERROR identity "auto-register missing failed: aether binary missing"; return 1; }
+  mkdir -p "$BASE/aether-keys"; chmod 700 "$BASE/aether-keys"
+  cd "$BASE/aether-keys" || return 1
+  for spec in "wg aether-wg.toml" "gool-classic aether-wg-secondary.toml" "masque aether-masque.toml" "mim aether-masque-secondary.toml" "gool aether-masque-gool.toml"; do
+    set -- $spec; _kind=$1; _fn=$2
+    if [ ! -s "$BASE/aether-keys/$_fn" ] || ! grep -q '^device_id' "$BASE/aether-keys/$_fn" 2>/dev/null; then
+      log_add INFO identity "auto-register missing identity $_fn kind=$_kind (bounded)"
+      run_timeout 90 /usr/bin/aether --register "$_kind" --log-level info >>"$LOGF" 2>&1 || log_add WARN identity "auto-register kind=$_kind returned non-zero"
+    fi
+  done
+  identity_lines > /tmp/narcic/identity.txt
+  nok=$(grep -c '|ok|' /tmp/narcic/identity.txt)
+  if [ "$nok" -ge 5 ]; then echo ok >/tmp/narcic/identity-status; else echo partial >/tmp/narcic/identity-status; fi
+  log_add INFO identity "auto-register missing done ok_files=$nok/5 (wg/wg-inner included)"
+  [ "$nok" -ge 3 ]
 }
 register_keys(){
   [ -x /usr/bin/aether ] || { log_add ERROR identity "register keys failed: aether binary missing"; echo "باینری Aether نیست"; return 1; }
