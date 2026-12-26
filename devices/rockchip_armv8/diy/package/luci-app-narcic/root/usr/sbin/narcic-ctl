@@ -152,11 +152,9 @@ routing_up(){
       doh-cf-ip) _srv='{"type":"https","tag":"chain","server":"1.1.1.1","server_port":443,"path":"/dns-query","detour":"aether","tls":{"enabled":true,"server_name":"cloudflare-dns.com"}}';;
       *) return 1;;
     esac
-    # Chain only: sniff override so LAN TLS/HTTP is dialled by its
-    # real domain through the carrier SOCKS (like the working exit
-    # trace), not only by IP literal; local socks-in 18080 lets
+    # Chain only: local socks-in 18080 lets
     # acceptance prove sing-box DNS+routing+carrier together.
-    jq --argjson srv "$_srv" '.dns.servers=[$srv] | .dns.final="chain" | .route.default_domain_resolver="chain" | (.outbounds[]|select(.tag=="aether")|.connect_timeout)="8s" | (.route.rules[]|select(.action=="sniff")|.override_destination)=true | .inbounds += [{"type":"socks","tag":"accept-in","listen":"127.0.0.1","listen_port":18080}]' /tmp/narcic/singbox-base.json >/tmp/narcic/singbox.json 2>/dev/null
+    jq --argjson srv "$_srv" '.dns.servers=[$srv] | .dns.final="chain" | .route.default_domain_resolver="chain" | (.outbounds[]|select(.tag=="aether")|.connect_timeout)="8s" | .inbounds += [{"type":"socks","tag":"accept-in","listen":"127.0.0.1","listen_port":18080}]' /tmp/narcic/singbox-base.json >/tmp/narcic/singbox.json 2>/dev/null
   }
   if [ $_chain = 1 ]; then _cands="doh-cf-domain doh-google-domain doh-google-ip tcp-google doh-cf-ip"; else _cands="base"; fi
   _dns_chosen=""
