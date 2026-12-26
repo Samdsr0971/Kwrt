@@ -194,7 +194,7 @@ bridge_rpcd_reload_deferred(){
 }
 bridge_pair_user_set(){
   command -v uci >/dev/null 2>&1 || return 1
-  # v1.0.58: rpcd password must be a crypt hash (or $p$user), NOT
+  # v1.0.59: rpcd password must be a crypt hash (or $p$user), NOT
   # plain text. v1.0.55-v1.0.57 stored the pairing code plain, so
   # session login always returned permission denied [6] even with
   # a fresh valid QR (proven on Reza R2S v1.0.57, 2026-12-27).
