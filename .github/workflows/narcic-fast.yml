@@ -114,7 +114,7 @@ jobs:
           grep -q 'connect_state' overlay/usr/sbin/narcic-ctl
           grep -q "try_aether masque 45 --protocol masque" overlay/usr/sbin/narcic-ctl
           grep -q 'start-bg' overlay/www/luci-static/resources/view/narcic/dashboard-v130.js
-          grep -q 'nc -w 4 127.0.0.1 5354' overlay/usr/sbin/narcic-ctl
+          grep -q 'nc -w 6 127.0.0.1 5354' overlay/usr/sbin/narcic-ctl
           grep -q 'dns-in-tcp' overlay/etc/narcic/singbox.json
           grep -q 'ae-psiphon-tick' overlay/www/luci-static/resources/view/narcic/dashboard-v130.js
           grep -q 'ae-tor-tick' overlay/www/luci-static/resources/view/narcic/dashboard-v130.js
@@ -324,7 +324,7 @@ jobs:
           sed -n '/^table inet narcic_ks {/,/^NFT$/p' overlay/usr/sbin/narcic-ctl | sed '$d' > /tmp/ks.nft; cat /tmp/ks.nft; sudo nft -c -f /tmp/ks.nft && echo KILLSWITCH_NFT_OK
           grep -q 'kill switch nft preflight FAILED' overlay/usr/sbin/narcic-ctl
           grep -q 'udp-google udp-cf doh-google-domain doh-cf-domain tcp-google' overlay/usr/sbin/narcic-ctl && grep -q 'chain diag transport' overlay/usr/sbin/narcic-ctl && grep -q 'chain diag upstream' overlay/usr/sbin/narcic-ctl && grep -q 'dns_probe_udp' overlay/usr/sbin/narcic-ctl && grep -q 'carrier chain DNS chosen' overlay/usr/sbin/narcic-ctl && grep -q 'all carrier chain DNS candidates failed bounded' overlay/usr/sbin/narcic-ctl && grep -q 'bounded stop: routing failed' overlay/usr/sbin/narcic-ctl && echo PSIPHON_CHAIN_DNS_CANDIDATES_OK
-          grep -q 'cloudflare-dns.com' overlay/usr/sbin/narcic-ctl && grep -q 'accept-in' overlay/usr/sbin/narcic-ctl && grep -q 'run_timeout 7 sh -c' overlay/usr/sbin/narcic-ctl && echo CHAIN_DNS_DOMAIN_SNIFF_PROBE_OK
+          grep -q 'cloudflare-dns.com' overlay/usr/sbin/narcic-ctl && grep -q 'accept-in' overlay/usr/sbin/narcic-ctl && grep -q 'run_timeout 9 sh -c' overlay/usr/sbin/narcic-ctl && echo CHAIN_DNS_DOMAIN_SNIFF_PROBE_OK
           grep -q 'register_missing_identities' overlay/usr/sbin/narcic-ctl && grep -q 'auto-registering missing identities incl wg/wg-inner' overlay/usr/sbin/narcic-ctl && echo IDENTITY_AUTO_REGISTER_OK
           # non-chain gool/YouTube path untouched: base singbox dns final remote, no chain inbound in base config
           jq -e '.dns.final=="remote" and (.inbounds|length==3)' overlay/etc/narcic/singbox.json >/dev/null && echo NONCHAIN_BASE_UNCHANGED_OK
