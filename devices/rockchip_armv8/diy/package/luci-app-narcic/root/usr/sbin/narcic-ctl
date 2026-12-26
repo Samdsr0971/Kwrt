@@ -537,7 +537,7 @@ connect_flow(){
   else log_add INFO identity "connect flow: keys already present ok_files=$nok"; fi
   progress 25 "در حال اتصال؛ اسکن Endpoint و Port"
   if scan_aether && [ -s /tmp/narcic/exit_ip ] && port_open; then progress 100 "متصل شد"; return 0; fi
-  # v1.0.27 truthfulness: scan finding an endpoint is NOT connected.
+  # v1.0.28 truthfulness: scan finding an endpoint is NOT connected.
   if [ -s "$BASE/scan-endpoints.txt" ]; then
     log_add WARN scan "connect flow: endpoint found but tunnel not verified; connecting with saved endpoint (no false connected)"
   else
@@ -768,7 +768,7 @@ update_check(){
   # JSON can belong to SHA256SUMS and made updates abort/mismatch).
   printf '%s' "$api" >/tmp/narcic/update-api.json
   tag=$(jq -r '.tag_name // empty' /tmp/narcic/update-api.json 2>/dev/null)
-  # v1.0.27: NO jq regex test() here - on Reza's v1.0.23 router the
+  # v1.0.28: NO jq regex test() here - on Reza's v1.0.23 router the
   # asset select returned empty (tag parsed, url empty) and update
   # aborted with asset/tag mismatch. contains/endswith need no
   # regex engine; grep fallback if jq itself fails.
@@ -854,7 +854,7 @@ update_apply(){
       /etc/init.d/tailscale stop >/dev/null 2>&1; /etc/init.d/tailscale disable >/dev/null 2>&1; killall tailscaled 2>/dev/null
       log_add WARN update "broken bridge state quarantined before update (bridge off, key/pairing cleared; other settings kept)"
     fi
-    printf '/etc/config/narcic\n/etc/narcic/aether-keys/\n/etc/narcic/profiles/\n/etc/narcic/backup/\n/etc/config/wireless\n' >>/etc/sysupgrade.conf
+    printf '/etc/config/narcic\n/etc/narcic/aether-keys/\n/etc/narcic/profiles/\n/etc/narcic/backup/\n/etc/config/wireless\n/etc/narcic-ap.done\n/etc/narcic/tailscale/\n/etc/config/firewall\n' >>/etc/sysupgrade.conf
     sync
     sysupgrade /tmp/narcic/fw.img.gz >>"$LOGF" 2>&1
     # sysupgrade reboots on success; reaching here means it failed.
@@ -1028,7 +1028,15 @@ case "$1" in
      log_add ERROR wifi "Wi-Fi read-back mismatch ssid=$rb_ssid enc=$rb_enc"
      echo "$(msg 'Wi-Fi save did not persist; see Log' 'ذخیره وای‌فای ماندگار نشد؛ لاگ را ببینید')"; exit 1
    fi
-   log_add INFO wifi "dongle Wi-Fi saved ssid=$ssid enc=$rb_enc channel=$(uci -q get wireless.$dev.channel) on=$on (password not logged)"
+   # v1.0.29: stored copy in preserved narcic config + backup file,
+   # so SSID/password/channel survive sysupgrade exactly (Reza:
+   # password reset after every update). Password never logged.
+   uci set "narcic.main.wifi_ssid=$ssid"; uci set "narcic.main.wifi_key=$pass"
+   uci set "narcic.main.wifi_encryption=$rb_enc"; uci set "narcic.main.wifi_channel=$(uci -q get wireless.$dev.channel)"
+   uci commit narcic 2>/dev/null
+   mkdir -p /etc/narcic/backup; cp /etc/config/wireless /etc/narcic/backup/wireless.config.bak 2>/dev/null; chmod 600 /etc/narcic/backup/wireless.config.bak 2>/dev/null
+   grep -qx '/etc/narcic-ap.done' /etc/sysupgrade.conf 2>/dev/null || echo '/etc/narcic-ap.done' >>/etc/sysupgrade.conf
+   log_add INFO wifi "dongle Wi-Fi saved ssid=$ssid enc=$rb_enc channel=$(uci -q get wireless.$dev.channel) on=$on (password not logged, stored copy kept for update)"
    # Reload after replying, so the client gets feedback before Wi-Fi drops.
    ( sleep 2; wifi reload >>"$LOGF" 2>&1 || wifi up >>"$LOGF" 2>&1 ) >/dev/null 2>&1 &
    echo ok ;;

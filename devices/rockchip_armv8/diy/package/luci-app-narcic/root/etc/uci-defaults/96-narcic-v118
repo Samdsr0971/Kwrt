@@ -13,7 +13,7 @@ uci set dhcp.lan.ra='disabled'; uci set dhcp.lan.dhcpv6='disabled'; uci commit d
 rm -rf /tmp/luci-* /var/run/luci-* 2>/dev/null
 sed -i '\#^/etc/narcic/$#d' /etc/sysupgrade.conf 2>/dev/null
 mkdir -p /etc/narcic/profiles; chmod 700 /etc/narcic/profiles
-for p in /etc/config/narcic /etc/narcic/aether-keys/ /etc/narcic/profiles/ /etc/narcic/backup/ /etc/config/wireless /etc/narcic/tailscale/ /etc/config/firewall; do
+for p in /etc/config/narcic /etc/narcic/aether-keys/ /etc/narcic/profiles/ /etc/narcic/backup/ /etc/config/wireless /etc/narcic-ap.done /etc/narcic/tailscale/ /etc/config/firewall; do
   grep -qx "$p" /etc/sysupgrade.conf 2>/dev/null || echo "$p" >>/etc/sysupgrade.conf
 done
 printf '%s [INFO] [update] Narcic %s first boot, timezone Asia/Tehran, NTP on (not yet synced), LuCI cache cleared\n' "$(TZ='<+0330>-3:30' date '+%Y-%m-%d %H:%M:%S')" "$(cat /etc/narcic/version 2>/dev/null)" >>/etc/narcic/narcic.log
@@ -50,6 +50,27 @@ for d in /sys/bus/usb/devices/*; do echo -1 >"$d/power/autosuspend" 2>/dev/null;
 # service, keep SSID/password/channel, only un-disable radio/iface.
 chmod +x /etc/init.d/narcic-ap 2>/dev/null
 /etc/init.d/narcic-ap enable 2>/dev/null
+# v1.0.29: restore stored dongle Wi-Fi exactly if update/first-boot
+# reset it (SSID/password/channel from preserved narcic config).
+# Defaults are only for a truly fresh install with nothing stored.
+stored_ssid=$(uci -q get narcic.main.wifi_ssid); stored_key=$(uci -q get narcic.main.wifi_key)
+stored_enc=$(uci -q get narcic.main.wifi_encryption); stored_ch=$(uci -q get narcic.main.wifi_channel)
+if [ -n "$stored_ssid" ] && [ -s /etc/config/wireless ]; then
+  iface=$(uci -q show wireless | sed -n "s/^wireless\.\([^.=]*\)=wifi-iface$/\1/p" | head -1)
+  radio=$(uci -q show wireless | sed -n "s/^wireless\.\([^.=]*\)=wifi-device$/\1/p" | head -1)
+  if [ -n "$iface" ]; then
+    if [ "$(uci -q get wireless.$iface.ssid)" != "$stored_ssid" ] || [ "$(uci -q get wireless.$iface.key)" != "$stored_key" ]; then
+      uci set "wireless.$iface.ssid=$stored_ssid"; uci set "wireless.$iface.mode=ap"; uci set "wireless.$iface.network=lan"
+      if [ -n "$stored_key" ]; then uci set "wireless.$iface.encryption=${stored_enc:-psk2}"; uci set "wireless.$iface.key=$stored_key";
+      else uci set "wireless.$iface.encryption=none"; uci -q delete "wireless.$iface.key"; fi
+      [ -n "$radio" ] && [ -n "$stored_ch" ] && uci set "wireless.$radio.channel=$stored_ch"
+      uci commit wireless
+      printf '%s [INFO] [wifi] dongle Wi-Fi restored from stored copy after update ssid=%s (password not logged)\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$stored_ssid" >>/etc/narcic/narcic.log
+    fi
+  fi
+elif [ -z "$stored_ssid" ] && [ -s /etc/narcic/backup/wireless.config.bak ] && [ ! -s /etc/config/wireless ]; then
+  cp /etc/narcic/backup/wireless.config.bak /etc/config/wireless; chmod 600 /etc/config/wireless
+fi
 if [ -s /etc/config/wireless ]; then
   for sec in $(uci -q show wireless | sed -n "s/^wireless\.\([^.=]*\)=wifi-device$/\1/p"); do uci set "wireless.$sec.disabled=0"; done
   for sec in $(uci -q show wireless | sed -n "s/^wireless\.\([^.=]*\)=wifi-iface$/\1/p"); do uci -q delete "wireless.$sec.disabled"; done

@@ -79,9 +79,20 @@ setup_ap() {
 	fi
 	uci set "wireless.$iface.device=$radio"
 	uci set "wireless.$iface.mode=ap"
-	uci set "wireless.$iface.ssid=NarcicGateway"
-	uci set "wireless.$iface.encryption=psk2"
-	[ -n "$(uci -q get "wireless.$iface.key")" ] || uci set "wireless.$iface.key=Narcic12345"
+	# v1.0.29: stored user Wi-Fi wins over defaults, always.
+	stored_ssid=$(uci -q get narcic.main.wifi_ssid); stored_key=$(uci -q get narcic.main.wifi_key)
+	stored_enc=$(uci -q get narcic.main.wifi_encryption); stored_ch=$(uci -q get narcic.main.wifi_channel)
+	if [ -n "$stored_ssid" ]; then
+		uci set "wireless.$iface.ssid=$stored_ssid"
+		if [ -n "$stored_key" ]; then uci set "wireless.$iface.encryption=${stored_enc:-psk2}"; uci set "wireless.$iface.key=$stored_key";
+		else uci set "wireless.$iface.encryption=none"; uci -q delete "wireless.$iface.key"; fi
+		[ -n "$stored_ch" ] && uci set "wireless.$radio.channel=$stored_ch"
+		nlog INFO "AP از روی نسخه ذخیره‌شده برگشت؛ SSID/رمز/کانال حفظ شد"
+	else
+		uci set "wireless.$iface.ssid=NarcicGateway"
+		uci set "wireless.$iface.encryption=psk2"
+		[ -n "$(uci -q get "wireless.$iface.key")" ] || uci set "wireless.$iface.key=Narcic12345"
+	fi
 	uci set "wireless.$iface.network=lan"
 	uci commit wireless
 
