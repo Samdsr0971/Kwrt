@@ -885,7 +885,7 @@ start_aether(){
     t=$(curl -s -o /dev/null --max-time 8 --socks5-hostname 127.0.0.1:1819 -w '%{time_total}' https://www.youtube.com/generate_204 2>/dev/null)
     [ -n "$t" ] && awk -v t="$t" 'BEGIN{printf "%d", t*1000}' >/tmp/narcic/ping_ms
     killswitch_off
-    uci set narcic.main.enabled=1; uci commit narcic
+    uci set narcic.main.enabled=1; uci commit narcic; watchdog_launch
     if [ "$psi_mode" = only ]; then conn_status "ok:100:Psiphon خالی متصل شد (بدون زنجیره، خروج ${exloc:-?})"; log_add INFO chain "Psiphon ONLY connected real exit loc=${exloc:-unknown}"
     elif [ "$tor_mode" = only ]; then conn_status "ok:100:Tor خالی متصل شد (بدون زنجیره، خروج ${exloc:-?})"; log_add INFO chain "Tor ONLY connected real exit loc=${exloc:-unknown}"
     elif [ "$tor_mode" = chain ]; then conn_status "ok:100:زنجیره Aether ← Tor متصل شد (خروج ${exloc:-?})"; log_add INFO chain "Tor CHAIN connected real exit loc=${exloc:-unknown}"
@@ -949,7 +949,56 @@ start_aether(){
     echo "$(msg 'Aether did not connect; see Log' 'Aether وصل نشد؛ لاگ را ببینید')"; return 1
   fi
 }
-stop_all(){ conn_status 'idle:'; routing_down; [ "$(uci_get kill_switch)" = 1 ] && { killswitch_on; log_add WARN killswitch "kill switch armed/blocked after disconnect (toggle off to release)"; } || killswitch_off; killall aether psiphon-tunnel-core lyrebird 2>/dev/null; rm -f /tmp/narcic/exit_ip /tmp/narcic/exit_loc /tmp/narcic/since /tmp/narcic/ping_ms /tmp/narcic/wg-active; uci set narcic.main.enabled=0; uci commit narcic; log_add INFO narcic "stopped"; echo "$(msg 'Disconnected' 'قطع شد')"; }
+
+# v1.0.51 watchdog: a MASQUE gateway can die minutes after a good
+# connect (YouTube opened, then "no internet" while panel still said
+# Connected). Probe real traffic through the tunnel every 25s; two
+# failed probes = rotate to the next gateway and reconnect with the
+# same user settings. Explicit user disconnect removes the want-file
+# and stops the watchdog; internal scan stop keeps it.
+watchdog_launch(){
+  [ "$(uci_get enabled)" = 1 ] || return 0
+  touch /tmp/narcic/watchdog.want
+  launch_bg watchdog-run /tmp/narcic/watchdog.pid >/dev/null 2>&1 || true
+}
+watchdog_probe(){
+  _c=$(curl -s -o /dev/null --max-time 8 --socks5-hostname 127.0.0.1:1819 -w '%{http_code}' https://www.youtube.com/generate_204 2>/dev/null)
+  [ "$_c" = 204 ]
+}
+watchdog_run(){
+  _fails=0
+  log_add INFO watchdog "watchdog started (real-traffic probe every 25s, rotate gateway after 2 fails)"
+  while [ -f /tmp/narcic/watchdog.want ] && [ "$(uci_get enabled)" = 1 ]; do
+    sleep 25
+    [ -f /tmp/narcic/watchdog.want ] || break
+    _cp=$(cat /tmp/narcic/connect.pid 2>/dev/null)
+    if [ -n "$_cp" ] && kill -0 "$_cp" 2>/dev/null; then continue; fi
+    if watchdog_probe; then _fails=0; continue; fi
+    _fails=$((_fails+1))
+    log_add WARN watchdog "tunnel real-traffic probe failed ($_fails/2); gateway may be dead"
+    if [ "$_fails" -ge 2 ]; then
+      _cur="$(uci_get aether_server):$(uci_get aether_port)"
+      log_add WARN watchdog "gateway $_cur dead; rotating to next gateway and reconnecting (settings preserved)"
+      conn_status "connecting:Gateway قطع شد؛ خودکار به gateway بعدی…"
+      NARCIC_TRIED="$_cur" NARCIC_PEER_RETRY=0 connect_flow >>/tmp/narcic/connect.out 2>&1 || { uci set narcic.main.enabled=1; uci commit narcic; log_add WARN watchdog "reconnect failed; will retry (settings preserved)"; sleep 35; }
+      _fails=0
+    fi
+  done
+  log_add INFO watchdog "watchdog stopped"
+}
+kill_connect_bg(){
+  for _d in /proc/[0-9]*; do
+    _p=${_d#/proc/}; [ "$_p" = "$$" ] && continue
+    _cmd=$(tr '\0' ' ' <"$_d/cmdline" 2>/dev/null)
+    case "$_cmd" in *narcic-ctl*" start"*|*narcic-ctl*" restart"*|*narcic-ctl*" scan"*)
+      case "$_cmd" in *watchdog*|*stop*) continue;; esac
+      kill "$_p" 2>/dev/null && log_add INFO backend "cancelled background connect pid=$_p (shield disconnect)" ;;
+    esac
+  done
+  rm -f /tmp/narcic/connect.pid /tmp/narcic/scan.pid
+}
+stop_all(){
+  if [ "$1" != keep-watchdog ]; then rm -f /tmp/narcic/watchdog.want; _wp=$(cat /tmp/narcic/watchdog.pid 2>/dev/null); [ -n "$_wp" ] && kill "$_wp" 2>/dev/null; rm -f /tmp/narcic/watchdog.pid; kill_connect_bg; fi; conn_status 'idle:'; routing_down; [ "$(uci_get kill_switch)" = 1 ] && { killswitch_on; log_add WARN killswitch "kill switch armed/blocked after disconnect (toggle off to release)"; } || killswitch_off; killall aether psiphon-tunnel-core lyrebird 2>/dev/null; rm -f /tmp/narcic/exit_ip /tmp/narcic/exit_loc /tmp/narcic/since /tmp/narcic/ping_ms /tmp/narcic/wg-active; uci set narcic.main.enabled=0; uci commit narcic; log_add INFO narcic "stopped"; echo "$(msg 'Disconnected' 'قطع شد')"; }
 
 connect_flow(){
   if [ "$(uci_get aether_psiphon_tick)" = 1 ] && [ "$(uci_get aether_psiphon_mode)" = only ]; then
@@ -1029,7 +1078,7 @@ scan_aether(){
   uci set narcic.main.aether_server=""; uci set narcic.main.aether_port=""; uci commit narcic
   rm -f "$BASE/aether-keys/aether-masque-lastconn.toml" "$BASE/aether-keys/aether-lastconn.toml"
   log_add INFO scan "core lastconn gateway cache cleared so scan really hunts fresh (identity keys untouched)"
-  stop_all >/dev/null 2>&1
+  stop_all keep-watchdog >/dev/null 2>&1
   # stop_all may arm killswitch; scan connect re-verifies tunnel.
   if start_aether; then scan_ok=1; else scan_ok=0; fi
   tail -n +$((mark+1)) "$LOGF" 2>/dev/null > /tmp/narcic/scan-raw.txt
@@ -1414,6 +1463,7 @@ case "$1" in
    if [ "$1" = scan-bg ]; then echo 'در حال اسکن…'; else echo 'در حال اتصال…'; fi ;;
  start|engine-connect) if [ -z "$2" ] || [ "$2" = aether ]; then connect_flow; else echo "$(msg 'This engine comes in a later stage; Stage 1 is Aether only' 'این موتور در مرحله بعد می‌آید؛ مرحله ۱ فقط Aether است')"; log_add WARN engine "engine $2 requested before its stage"; exit 1; fi ;;
  stop) stop_all ;;
+ watchdog-run) watchdog_run ;;
  restart) stop_all >/dev/null; start_aether ;;
  scan) scan_aether ;;
  scan-status) st=$(cat /tmp/narcic/scan-status 2>/dev/null); [ -n "$st" ] || st='idle:'; printf '%s\n' "$st"; cat "$BASE/scan-endpoints.txt" 2>/dev/null; printf '===SCANLOG===\n'; scan_log_lines; exit 0 ;;
@@ -1426,6 +1476,7 @@ case "$1" in
  killswitch-status) echo "enabled=$(uci_get kill_switch) armed=$(killswitch_armed)" ;;
  ping-live) ping_live ;;
  status-json)
+   watchdog_launch
    exit_info_refresh
    ex=$(cat /tmp/narcic/exit_ip 2>/dev/null); exloc=$(cat /tmp/narcic/exit_loc 2>/dev/null); excity=$(cat /tmp/narcic/exit_city 2>/dev/null | tr -d '"\\'); exorg=$(cat /tmp/narcic/exit_org 2>/dev/null | tr -d '"\\'); wan=$(wan_ip); en=0; connected && [ -n "$ex" ] && en=1; eng=aether; prof=aether; if [ -s /tmp/narcic/wg-active ]; then eng=wireguard; prof=$(cat /tmp/narcic/wg-active); [ -n "$ex" ] && en=1; fi
    since=$(cat /tmp/narcic/since 2>/dev/null || echo 0); now=$(date +%s); up=0; [ "$since" -gt 0 ] && up=$((now-since))
