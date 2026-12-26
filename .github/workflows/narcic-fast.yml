@@ -385,6 +385,7 @@ jobs:
           done
           echo CHAIN_SINGBOX_ALL_CANDIDATES_CHECK_OK
           # v1.0.35 candidate shapes: doh hosts bootstrap + udp-route
+          mkdir -p /tmp/narcic && : >/tmp/narcic/singbox.log
           jq '.dns.servers=[{"type":"https","tag":"chain","server":"dns.google","server_port":443,"path":"/dns-query","detour":"aether","domain_resolver":"bootstrap","tls":{"enabled":true,"server_name":"dns.google"}},{"type":"hosts","tag":"bootstrap","predefined":{"dns.google":["8.8.8.8","8.8.4.4"]}}] | .dns.final="chain" | .log={"level":"debug","output":"/tmp/narcic/singbox.log","timestamp":true} | .inbounds += [{"type":"socks","tag":"accept-in","listen":"127.0.0.1","listen_port":18080}]' overlay/etc/narcic/singbox.json > /tmp/singbox-doh-hosts.json
           /tmp/sing-box-1.13.21-linux-amd64/sing-box check -c /tmp/singbox-doh-hosts.json && echo CHAIN_DOH_HOSTS_CHECK_OK
           jq '.dns.servers=[{"type":"tcp","tag":"chain","server":"8.8.8.8","server_port":53,"detour":"aether"}] | .dns.final="chain" | .log={"level":"debug","output":"/tmp/narcic/singbox.log","timestamp":true} | .inbounds += [{"type":"socks","tag":"accept-in","listen":"127.0.0.1","listen_port":18080}] | .route.rules=[{"inbound":["dns-in"],"outbound":"aether"}]+(.route.rules|map(if .action=="hijack-dns" and (.inbound//null)!=null then .inbound=["dns-in-tcp"] else . end)) | (.inbounds[]|select(.tag=="dns-in")|.override_address)="8.8.8.8"' overlay/etc/narcic/singbox.json > /tmp/singbox-udp-route.json
@@ -496,6 +497,7 @@ jobs:
               print('CHAIN_UDP_ROUTE_VIA_CARRIER_OK')
           finally:
               sb.terminate()
+              print('SINGBOX_LOG_TAIL'); print(open('/tmp/narcic/singbox.log').read()[-3000:])
           PYEOF7
           echo SINGBOX_CONFIG_OK
           out=$(sh overlay/usr/sbin/narcic-ctl scan-status); rc=$?; echo "scan-status rc=$rc out=$out"; test $rc -eq 0; echo "$out" | grep -q '^idle:'; echo "$out" | grep -q '===SCANLOG==='; echo SCAN_IDLE_OK

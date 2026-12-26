@@ -259,7 +259,7 @@ routing_up(){
     log_add INFO routing "sing-box config OK candidate=$_cand ($(sing-box version 2>/dev/null | head -1))"
     ROUTE_STAGE=singbox-start
     killall sing-box 2>/dev/null; sleep 1
-    if [ $_chain = 1 ]; then : >/tmp/narcic/singbox.log; sing-box run -c /tmp/narcic/singbox.json >>/tmp/narcic/singbox.log 2>&1 & else sing-box run -c /tmp/narcic/singbox.json >>"$LOGF" 2>&1 & fi
+    if [ $_chain = 1 ]; then mkdir -p /tmp/narcic; : >/tmp/narcic/singbox.log; sing-box run -c /tmp/narcic/singbox.json >>/tmp/narcic/singbox.log 2>&1 & else sing-box run -c /tmp/narcic/singbox.json >>"$LOGF" 2>&1 & fi
     echo $! >/tmp/narcic/singbox.pid
     # 12345 = 0x3039, 5353 = 0x14E9 in /proc/net/{tcp,udp}; avoids netstat/ss quirks
     i=0; while [ $i -lt 10 ]; do
