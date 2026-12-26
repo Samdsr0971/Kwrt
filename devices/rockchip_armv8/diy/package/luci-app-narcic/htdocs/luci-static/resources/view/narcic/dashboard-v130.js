@@ -450,7 +450,7 @@ function bindUpload(root, btn, targetId, after) {
 }
 
 /* ============================ Init (modules) ============================ */
-var NRC_JS_VERSION = '1.0.40';
+var NRC_JS_VERSION = '1.0.41';
 function initPanel(root) {
 	var $ = function(s) { return root.querySelector(s); };
 	var $$ = function(s) { return Array.prototype.slice.call(root.querySelectorAll(s)); };
@@ -499,14 +499,15 @@ function initPanel(root) {
 		'<label>بازکننده (Opener)<select id="ae-opener" class="input">' + opts([['auto','Auto'],['stun','STUN'],['quic-v2','QUIC v2'],['off','Off']], get('aether_opener', 'auto')) + '</select></label>' +
 		'<label>اثر انگشت TLS<select id="ae-fingerprint" class="input">' + opts([['chrome','Chrome'],['chrome-120','Chrome 120'],['firefox','Firefox'],['semi-python','Semi-Python'],['go','Go'],['chrome-shuffle','Chrome shuffle extensions'],['chrome-120-shuffle','Chrome 120 shuffle extensions'],['firefox-shuffle','Firefox shuffle extensions'],['semi-python-shuffle','Semi-Python shuffle extensions'],['go-shuffle','Go shuffle extensions']], get('aether_fingerprint', 'chrome')) + '</select></label>' +
 		'<small>پیش‌فرض ولید: shuffle خاموش و SNI برابر chatgpt.com؛ shuffle فقط با انتخاب خودت روشن می‌شود.</small>' +
-		'<label class="chk"><input type="checkbox" id="ae-psiphon-tick"' + (get('aether_psiphon_tick', '0') === '1' ? ' checked' : '') + '> Psiphon — تیک بزن لوکیشن‌ها بیاید؛ نزن خودکار (Aether تنها)</label>' +
+		'<label class="chk"><input type="checkbox" id="ae-psiphon-tick"' + (get('aether_psiphon_tick', '0') === '1' ? ' checked' : '') + '> Psiphon — تیک بزن کشو باز شود (زنجیره یا خالی)؛ نزن خودکار (Aether تنها)</label>' +
 		'<div id="ae-psiphon-box" class="nrc-carrier-box" style="display:none">' +
-		'<small>زنجیره ثابت: Aether ← Psiphon؛ حامل Psiphon داخل Aether و خروج نهایی Psiphon است. گزینه دیگری نیست.</small>' +
+		'<label>حالت Psiphon<select id="ae-psiphon-mode" class="input">' + opts([['chain','زنجیره‌ای — Aether ← Psiphon (خروج Psiphon)'],['only','Psiphon خالی — بدون زنجیره (فقط Psiphon)']], get('aether_psiphon_mode', 'chain') === 'only' ? 'only' : 'chain') + '</select></label>' +
+		'<small>دو حالت مثل NarcicGateway: زنجیره‌ای یعنی Psiphon داخل Aether و خروج نهایی Psiphon؛ خالی یعنی فقط Psiphon بدون Aether. هر دو ترافیک واقعی رد می‌کنند.</small>' +
 		'<input id="ae-psiphon-search" class="input" placeholder="جستجوی لوکیشن سایفون…">' +
 		'<div class="nrc-loc-grid">' + [['auto', 'خودکار Auto'], ['AT', 'اتریش AT'], ['AU', 'استرالیا AU'], ['BE', 'بلژیک BE'], ['BG', 'بلغارستان BG'], ['CA', 'کانادا CA'], ['CH', 'سوئیس CH'], ['CZ', 'چک CZ'], ['DE', 'آلمان DE'], ['DK', 'دانمارک DK'], ['EE', 'استونی EE'], ['ES', 'اسپانیا ES'], ['FI', 'فنلاند FI'], ['FR', 'فرانسه FR'], ['GB', 'انگلستان GB'], ['HR', 'کرواسی HR'], ['HU', 'مجارستان HU'], ['IE', 'ایرلند IE'], ['IN', 'هند IN'], ['IT', 'ایتالیا IT'], ['JP', 'ژاپن JP'], ['KR', 'کره جنوبی KR'], ['LV', 'لتونی LV'], ['MX', 'مکزیک MX'], ['NL', 'هلند NL'], ['NO', 'نروژ NO'], ['PL', 'لهستان PL'], ['PT', 'پرتغال PT'], ['RO', 'رومانی RO'], ['RS', 'صربستان RS'], ['SE', 'سوئد SE'], ['SG', 'سنگاپور SG'], ['SK', 'اسلواکی SK'], ['UA', 'اوکراین UA'], ['US', 'آمریکا US']].map(function(c){return '<label class="nrc-loc-row"><input type="radio" name="ae-psiphon-region" value="'+c[0]+'"'+(c[0]===get('aether_psiphon_region','auto')?' checked':'')+'> '+c[1]+'</label>';}).join('') + '</div>' +
 		'<label>IPهای CDN فرانتینگ Psiphon (چندتا با کاما، سمی‌کالن، فاصله یا خط جدید)<textarea id="ae-psiphon-cdn-ips" class="input" rows="2" placeholder="23.215.0.206, 23.215.0.203; 92.123.102.43">' + get('aether_psiphon_cdn_ips', '') + '</textarea></label>' +
 		'<label>دامنه‌های SNI فرانتینگ Psiphon (چندتا با کاما، سمی‌کالن، فاصله یا خط جدید)<textarea id="ae-psiphon-cdn-sni" class="input" rows="2" placeholder="a248.e.akamai.net, a.akamaized.net; www.akamai.com">' + get('aether_psiphon_cdn_sni', '') + '</textarea></label>' +
-		'<small>فرانتینگ CDN فقط برای زنجیره Psiphon است (نه Tor و نه MASQUE تنها)؛ مقادیر خراب خودکار حذف می‌شوند، مثل NarcicGateway.</small>' +
+		'<small>فرانتینگ CDN فقط برای Psiphon است (زنجیره‌ای یا خالی، نه Tor و نه MASQUE تنها)؛ مقادیر خراب خودکار حذف می‌شوند، مثل NarcicGateway.</small>' +
 		'</div>' +
 		'<label class="chk"><input type="checkbox" id="ae-tor-tick"' + (get('aether_tor_tick', '0') === '1' ? ' checked' : '') + '> Tor — تیک بزن لوکیشن‌ها بیاید؛ نزن خودکار (Aether تنها)</label>' +
 		'<div id="ae-tor-box" class="nrc-carrier-box" style="display:none">' +
@@ -593,7 +594,7 @@ function initPanel(root) {
 				$('#ae-opener').value, $('#ae-fingerprint').value, $('#ae-server').value,
 				$('#ae-port').value, $('#ae-ip').value, 'auto', loc,
 				$('#ae-dns').value,
-				$('#ae-psiphon-tick').checked ? '1' : '0', 'chain',
+				$('#ae-psiphon-tick').checked ? '1' : '0', $('#ae-psiphon-mode').value,
 				(root.querySelector('input[name="ae-psiphon-region"]:checked') || {}).value || 'auto',
 				$('#ae-tor-tick').checked ? '1' : '0', $('#ae-tor-mode').value,
 				(root.querySelector('input[name="ae-tor-region"]:checked') || {}).value || 'auto',
@@ -1866,7 +1867,7 @@ return view.extend({
 			'data-theme': 'dark' });
 		root.innerHTML = MARKUP;
 		var link = E('link', { 'rel': 'stylesheet', 'type': 'text/css',
-			'href': L.resource('narcic/narcic-v130.css') + '?v=1.0.40' });
+			'href': L.resource('narcic/narcic-v130.css') + '?v=1.0.41' });
 		var wrap = E('div', {}, [link, root]);
 		setTimeout(function() { initPanel(root); }, 0);
 		return wrap;

@@ -187,7 +187,7 @@ routing_up(){
   # routing keeps its profile DNS base config exactly (candidate
   # detour is the Aether SOCKS, wrong for a direct WG profile).
   _chain=0
-  if [ "${psi_mode:-off}" = chain ] || [ "${tor_mode:-off}" = chain ]; then _chain=1; fi
+  if [ "${psi_mode:-off}" = chain ] || [ "${psi_mode:-off}" = only ] || [ "${tor_mode:-off}" = chain ]; then _chain=1; fi
   _use_cands=1; [ "$ROUTE_NAME" = WireGuard ] && _use_cands=0
   # v1.0.37 ROOT CAUSE (hardware v1.0.36: update/bridge/dongle OK,
   # gool GB exit, Psiphon DE exit, DoH-JSON via SOCKS answer 200
@@ -608,9 +608,15 @@ start_aether(){
   psi_tick=$(uci_get aether_psiphon_tick); psi_mode=$(uci_get aether_psiphon_mode); psi_region=$(uci_get aether_psiphon_region)
   tor_tick=$(uci_get aether_tor_tick); tor_mode=$(uci_get aether_tor_mode); tor_region=$(uci_get aether_tor_region)
   psi_cdn_ips=$(cdn_ip_list "$(uci_get aether_psiphon_cdn_ips)"); psi_cdn_sni=$(cdn_sni_list "$(uci_get aether_psiphon_cdn_sni)")
-  # Reza rule: Psiphon tick = ONLY Aether -> Psiphon chain (carrier
-  # Psiphon inside Aether, exit is Psiphon). No other Psiphon option.
-  if [ "$psi_tick" = 1 ]; then psi_mode=chain; tor_mode=off; else psi_mode=off; fi
+  # Reza v1.0.41: Psiphon tick opens ONE drawer with TWO modes, like
+  # NarcicGateway AetherProfile carrierModes: chain = Aether ->
+  # Psiphon (carrier inside Aether, exit Psiphon, previous behaviour
+  # and default so old settings are preserved), only = Psiphon alone
+  # (--psiphon-only in AetherCommands.kt, no Aether protocol at all).
+  if [ "$psi_tick" = 1 ]; then
+    case "$psi_mode" in chain|only) ;; *) psi_mode=chain;; esac
+    tor_mode=off
+  else psi_mode=off; fi
   [ "$tor_tick" = 1 ] || tor_mode=off
   case "$psi_mode" in chain|reverse|only) ;; *) psi_mode=off;; esac
   case "$tor_mode" in chain|reverse|only) ;; *) tor_mode=off;; esac
@@ -645,19 +651,23 @@ start_aether(){
   # refuses an Iranian exit. Fallbacks keep the tunnel up if gool fails.
   try_aether(){ # label wait_seconds mode_flags...
     lbl=$1; wait_s=$2; shift 2
-    if [ "$psi_mode" = only ] || [ "$tor_mode" = only ]; then set --; lbl="$lbl-only"; fi
+    _only=0
+    if [ "$psi_mode" = only ] || [ "$tor_mode" = only ]; then set --; lbl="$lbl-only"; _only=1; fi
     killall aether psiphon-tunnel-core lyrebird 2>/dev/null; sleep 1; rm -f /tmp/narcic/exit_ip /tmp/narcic/exit_loc
     log_add INFO aether "starting Aether mode=$lbl protocol=$proto transport=$transport flags=$* scan=$scan sni=$sni bind=127.0.0.1:1819"
     # Narcic AetherSheet options -> core flags (AetherCommands.kt).
     # Valid defaults: shuffle off unless a *-shuffle fingerprint was
     # explicitly chosen; MASQUE SNI chatgpt.com unless changed.
+    if [ $_only = 0 ]; then
     set -- "$@" --scan "$scan" --ip "$ae_ip" --masque-sni "$sni" \
       --tls-ciphers 'ALL:!aPSK:!ECDSA+SHA1:!3DES' \
       --tls-groups 'X25519MLKEM768:X25519:P-256:P-384'
+    fi
     # patterniha/Aether 2.5.4: --disable-extension-permutation is real
     # (AETHER_DISABLE_EXTENSION_PERMUTATION); shuffle stays off unless a
     # *-shuffle fingerprint was explicitly chosen. Core refuses it on
     # --wg/--gool-classic, so only MASQUE-family modes get it.
+    if [ $_only = 0 ]; then
     case "$lbl" in wg|gool-classic) ;; *) case "$fingerprint" in *-shuffle) ;; *) set -- "$@" --disable-extension-permutation ;; esac;; esac
     [ "$noize" != auto ] && [ "$transport" != h2 ] && set -- "$@" --noize "$noize"
     case "$proto" in masque|mim|wg-over-masque)
@@ -675,6 +685,7 @@ start_aether(){
     [ -n "$ae_dns" ] && set -- "$@" --dns "$ae_dns"
     if [ -n "$ae_server" ]; then
       if [ -n "$ae_port" ]; then set -- "$@" --peer "$ae_server:$ae_port"; else set -- "$@" --peer "$ae_server"; fi
+    fi
     fi
     # Carrier binds exactly as Valid AetherCommands.buildArguments:
     # chain listener is the carrier bind on 1819 (app/LAN dials it),
@@ -706,7 +717,7 @@ start_aether(){
     fi
     _logmark=$(wc -l <"$LOGF" 2>/dev/null || echo 0)
     progress 50 "در حال اتصال؛ هسته Aether شروع شد"
-    log_add INFO chain "launch mode=$lbl own_bind=$_own tor=$tor_mode tor_bind=${_torbind:-none} psiphon=$psi_mode psiphon_bind=${_psibind:-none} listener=1819"
+    log_add INFO chain "launch mode=$lbl own_bind=$_own tor=$tor_mode tor_bind=${_torbind:-none} psiphon=$psi_mode psiphon_bind=${_psibind:-none} listener=1819 only=$_only (only=Psiphon alone no Aether protocol, chain=Aether->Psiphon)"
     mkdir -p "$BASE/tor" "$BASE/psiphon"
     AETHER_TOR_COUNTRY=$([ "$tor_region" = auto ] && echo "" || echo "$tor_region") /usr/bin/aether --bind "127.0.0.1:$_own" "$@" \
       --quick-reconnect --log-level info >>"$LOGF" 2>&1 &
@@ -778,6 +789,10 @@ start_aether(){
   # noize auto=omitted, --peer only if set, --register identity).
   log_add INFO aether "exit rule: chosen=$exit_loc proto=$proto (auto+MASQUE=no --exit-loc like NarcicGateway, IR accepted+labelled; country=--exit-loc $exflag bounded; gool=foreign exit)"
   log_add INFO aether "protocol selected=$proto transport=$transport exit_loc=$exit_loc (strict, no cross-protocol fallback)"
+  if [ "$psi_mode" = only ]; then
+    log_add INFO chain "Psiphon ONLY mode (drawer): no Aether protocol, core --psiphon-only region=$psi_region, real traffic via Psiphon SOCKS 1819"
+    try_aether psiphon 120 && ok=1
+  else
   case "$proto" in
     auto)
       log_add INFO aether "protocol Auto: MASQUE like NarcicGateway first (auto exit=no --exit-loc, IR accepted), gool only if MASQUE fails (logged fallback, Auto only)"
@@ -801,6 +816,7 @@ start_aether(){
            else try_aether wg-over-masque 90 --protocol gool --nat64 GB,NL,FI,US --exit-loc "$exflag" && ok=1; fi ;;
       esac ;;
   esac
+  fi
   [ $ok = 1 ] || { log_add ERROR aether "selected protocol $proto failed (transport=$transport exit_loc=$exit_loc); NOT falling back to another protocol - change protocol/exit or see log"; [ "$proto" = masque ] && conn_status "error:MASQUE وصل نشد؛ لاگ را ببین یا gool (خروج خارجی) را انتخاب کن"; killall aether psiphon-tunnel-core lyrebird 2>/dev/null; }
   if [ $ok = 1 ]; then
     ex=$(cat /tmp/narcic/exit_ip); exloc=$(cat /tmp/narcic/exit_loc 2>/dev/null)
@@ -819,7 +835,9 @@ start_aether(){
     [ -n "$t" ] && awk -v t="$t" 'BEGIN{printf "%d", t*1000}' >/tmp/narcic/ping_ms
     killswitch_off
     uci set narcic.main.enabled=1; uci commit narcic
-    if [ "$exloc" = IR ]; then conn_status "ok:100:متصل شد — خروج: ایران (مثل نارسیس؛ برای خروج خارجی gool را انتخاب کن)"; log_add WARN aether "connected with IR exit like NarcicGateway; suggest gool for foreign exit"; else conn_status "ok:100:Aether متصل شد (خروج ${exloc:-?})"; fi
+    if [ "$psi_mode" = only ]; then conn_status "ok:100:Psiphon خالی متصل شد (بدون زنجیره، خروج ${exloc:-?})"; log_add INFO chain "Psiphon ONLY connected real exit loc=${exloc:-unknown}"
+    elif [ "$psi_mode" = chain ]; then conn_status "ok:100:زنجیره Aether ← Psiphon متصل شد (خروج ${exloc:-?})"; log_add INFO chain "Psiphon CHAIN connected real exit loc=${exloc:-unknown}"
+    elif [ "$exloc" = IR ]; then conn_status "ok:100:متصل شد — خروج: ایران (مثل نارسیس؛ برای خروج خارجی gool را انتخاب کن)"; log_add WARN aether "connected with IR exit like NarcicGateway; suggest gool for foreign exit"; else conn_status "ok:100:Aether متصل شد (خروج ${exloc:-?})"; fi
     log_add INFO aether "connected, exit IP verified loc=${exloc:-unknown}"
     echo "$(msg "Aether connected (exit ${exloc:-?})" "Aether متصل شد (خروج ${exloc:-?})")"
   else
@@ -832,6 +850,13 @@ start_aether(){
 stop_all(){ conn_status 'idle:'; routing_down; [ "$(uci_get kill_switch)" = 1 ] && { killswitch_on; log_add WARN killswitch "kill switch armed/blocked after disconnect (toggle off to release)"; } || killswitch_off; killall aether psiphon-tunnel-core lyrebird 2>/dev/null; rm -f /tmp/narcic/exit_ip /tmp/narcic/exit_loc /tmp/narcic/since /tmp/narcic/ping_ms /tmp/narcic/wg-active; uci set narcic.main.enabled=0; uci commit narcic; log_add INFO narcic "stopped"; echo "$(msg 'Disconnected' 'قطع شد')"; }
 
 connect_flow(){
+  if [ "$(uci_get aether_psiphon_tick)" = 1 ] && [ "$(uci_get aether_psiphon_mode)" = only ]; then
+    progress 10 "در حال اتصال؛ Psiphon خالی (بدون زنجیره و بدون اسکن Aether)"
+    log_add INFO chain "connect flow: Psiphon ONLY drawer mode, skipping Aether keys/scan, real Psiphon traffic"
+    if start_aether && [ -s /tmp/narcic/exit_ip ] && port_open; then conn_status "ok:100:Psiphon خالی متصل شد (خروج $(cat /tmp/narcic/exit_loc 2>/dev/null))"; log_add INFO progress "connect progress 100% stage=Psiphon خالی متصل شد"; return 0; fi
+    killall aether psiphon-tunnel-core lyrebird 2>/dev/null; rm -f /tmp/narcic/exit_ip /tmp/narcic/exit_loc
+    conn_status "error:Psiphon خالی وصل نشد؛ لاگ را ببینید"; log_add ERROR chain "connect flow Psiphon ONLY FAILED no verified exit/traffic"; return 1
+  fi
   # Reza approved Hermione suggestion: Connect = keys + scan + connect
   # together, button shows real stage progress %.
   progress 5 "در حال اتصال؛ گرفتن/بررسی کلیدها"
@@ -883,6 +908,12 @@ scan_log_lines(){
   tail -n +$((_m+1)) "$LOGF" 2>/dev/null | grep -E '\[(scan|aether|chain)\]|aether::|candidate|best gateway|selected .*gateway|selected .*endpoint|using cloudflare edge|hunting|prober|gateway .*failed|no usable|no clean|exit location|scan (start|failed|best|candidate|button)' | tail -n 200 | sanitize_log
 }
 scan_aether(){
+  if [ "$(uci_get aether_psiphon_tick)" = 1 ] && [ "$(uci_get aether_psiphon_mode)" = only ]; then
+    scan_status "error:در حالت Psiphon خالی اسکن Endpoint Aether نیست؛ اتصال را بزنید"
+    log_add WARN scan "scan skipped: Psiphon ONLY mode has no Aether endpoint (settings/endpoint preserved, not disconnected)"
+    echo "$(msg 'No Aether endpoint scan in Psiphon-only mode' 'در حالت Psiphon خالی اسکن Endpoint نیست')"
+    return 1
+  fi
   # Narcic strategy: endpoint scan is part of Aether connect (prober
   # candidate ok / best gateway in core log). Scan button runs it in
   # background, extracts healthy endpoints, saves best to profile.
