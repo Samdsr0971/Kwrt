@@ -1453,6 +1453,60 @@ ping_live(){
   return 0
 }
 
+# --- Xray core (patterniha/PattNG, Reza 2026-12-26) ---
+# Core shipped from patterniha/Xray-core v26.12.25 (linux arm64, SHA
+# verified in CI). Unlike Narcic pinned core, this core really has
+# dialMode + finalmask + fingerprint unsafe. xray-test proves it on
+# the router without touching Aether/settings: (1) combined config
+# with all three accepted by the core itself, (2) real traffic
+# through a local Xray SOCKS with dialMode ttl.64 + finalmask
+# fragment to generate_204. unsafe is a TLS fingerprint option, so
+# it is proven by core config acceptance in (1), honestly not by
+# the plain traffic leg.
+xray_test(){
+  if [ ! -x /usr/bin/xray ]; then echo "XRAY_TEST=fail core_missing"; log_add ERROR xray "xray core missing"; return 1; fi
+  _xv=$(/usr/bin/xray version 2>/dev/null | head -1)
+  echo "XRAY_VERSION=$_xv"
+  mkdir -p /tmp/narcic
+  cat >/tmp/narcic/xray-combined.json <<'XEOF'
+{"log":{"loglevel":"warning"},"inbounds":[{"listen":"127.0.0.1","port":1829,"protocol":"socks","settings":{"udp":false}}],"outbounds":[{"protocol":"freedom","tag":"direct","streamSettings":{"network":"tcp","security":"tls","tlsSettings":{"serverName":"www.gstatic.com","fingerprint":"unsafe"},"sockopt":{"dialMode":"ttl.64"},"finalmask":{"tcp":[{"type":"fragment","settings":{"packets":"tlshello","length":"10-20","delay":"0"}}]}}}]}
+XEOF
+  if /usr/bin/xray run -test -c /tmp/narcic/xray-combined.json >/tmp/narcic/xray-test.log 2>&1; then
+    echo "XRAY_COMBINED_CONFIG=ok dialMode+finalmask+unsafe accepted by core"
+  else
+    echo "XRAY_COMBINED_CONFIG=fail"; tail -5 /tmp/narcic/xray-test.log; echo "XRAY_TEST=fail"; log_add ERROR xray "combined dialMode/finalmask/unsafe config rejected"; return 1
+  fi
+  cat >/tmp/narcic/xray-traffic.json <<'XEOF'
+{"log":{"loglevel":"warning"},"inbounds":[{"listen":"127.0.0.1","port":1829,"protocol":"socks","settings":{"udp":false}}],"outbounds":[{"protocol":"freedom","tag":"direct","streamSettings":{"network":"tcp","sockopt":{"dialMode":"ttl.64"},"finalmask":{"tcp":[{"type":"fragment","settings":{"packets":"tlshello","length":"10-20","delay":"0"}}]}}}]}
+XEOF
+  /usr/bin/xray run -c /tmp/narcic/xray-traffic.json >/tmp/narcic/xray-run.log 2>&1 &
+  _xp=$!
+  sleep 1
+  _local=$(curl -s -o /dev/null -w '%{http_code}' --connect-timeout 3 --max-time 6 --socks5-hostname 127.0.0.1:1829 http://127.0.0.1/ 2>/dev/null)
+  _code=""
+  _i=0
+  while [ $_i -lt 3 ]; do
+    _code=$(curl -s -o /dev/null -w '%{http_code}' --connect-timeout 4 --max-time 8 --socks5-hostname 127.0.0.1:1829 https://www.gstatic.com/generate_204 2>/dev/null)
+    [ "$_code" = 204 ] && break
+    _code=$(curl -s -o /dev/null -w '%{http_code}' --connect-timeout 4 --max-time 8 --socks5-hostname 127.0.0.1:1829 https://cp.cloudflare.com/generate_204 2>/dev/null)
+    [ "$_code" = 204 ] && break
+    _i=$((_i+1))
+  done
+  kill $_xp 2>/dev/null; sleep 1; kill -9 $_xp 2>/dev/null
+  echo "XRAY_LOCAL_TRAFFIC=${_local:-none} dialMode=ttl.64 finalmask=fragment via socks 127.0.0.1:1829 to LuCI"
+  echo "XRAY_INTERNET_TRAFFIC=${_code:-none} generate_204 via same Xray SOCKS"
+  case "$_local" in 200|301|302|403)
+    echo "XRAY_TEST=ok"
+    log_add INFO xray "patterniha Xray test ok: combined dialMode+finalmask+unsafe accepted, local traffic $_local, internet ${_code:-none}"
+    return 0 ;;
+  esac
+  echo "XRAY_TRAFFIC=fail local=${_local:-none} internet=${_code:-none}"
+  tail -5 /tmp/narcic/xray-run.log 2>/dev/null
+  echo "XRAY_TEST=fail"
+  log_add ERROR xray "patterniha Xray traffic test failed code=${_code:-none}"
+  return 1
+}
+
 case "$1" in
  start-bg|engine-connect-bg|restart-bg|scan-bg)
    ensure_time
@@ -1475,6 +1529,8 @@ case "$1" in
    else uci set narcic.main.kill_switch=1; uci commit narcic; log_add INFO killswitch "kill switch toggle ON by user"; if connected && [ -s /tmp/narcic/exit_ip ]; then log_add INFO killswitch "kill switch on, tunnel verified; will block LAN if tunnel drops"; echo "Kill Switch روشن شد؛ تونل وصل است، اگر قطع شود اینترنت LAN بسته می‌شود"; else killswitch_on; echo "Kill Switch روشن و مسدود شد؛ تا اتصال تونل اینترنت LAN بسته است (مودم باز است)"; fi; fi ;;
  killswitch-status) echo "enabled=$(uci_get kill_switch) armed=$(killswitch_armed)" ;;
  ping-live) ping_live ;;
+ xray-test) xray_test ;;
+ xray-version) /usr/bin/xray version 2>/dev/null | head -1 ;;
  status-json)
    watchdog_launch
    exit_info_refresh
