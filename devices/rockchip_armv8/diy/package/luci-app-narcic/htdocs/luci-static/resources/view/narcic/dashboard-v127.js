@@ -485,7 +485,7 @@ function initPanel(root) {
 		'<small>افزودن دستی تونل Aether روی شبکه WARP — مثل NarcicGateway</small></div></div>' +
 		'<div class="card-b">' +
 		'<label>نام پروفایل<input id="ae-name" class="input" value="' + get('aether_name', 'Aether') + '"></label>' +
-		'<label>پروتکل<select id="ae-protocol" class="input">' + opts([['auto','Auto (MASQUE بعد gool)'],['masque','MASQUE'],['wg','WireGuard'],['gool','gool'],['wiw','WARP-in-WARP'],['mim','MASQUE-in-MASQUE'],['wg-over-masque','WireGuard over MASQUE']], proto) + '</select></label>' +
+		'<label>پروتکل<select id="ae-protocol" class="input">' + opts([['auto','Auto (MASQUE مثل نارسیس؛ gool خروج خارجی)'],['masque','MASQUE'],['wg','WireGuard'],['gool','gool (خروج خارجی)'],['wiw','WARP-in-WARP'],['mim','MASQUE-in-MASQUE'],['wg-over-masque','WireGuard over MASQUE']], proto) + '</select></label>' +
 		'<div id="ae-masque-box">' +
 		'<label>انتقال (Transport)<select id="ae-transport" class="input">' + opts([['h3','HTTP/3'],['h2','HTTP/2']], get('aether_transport', 'h3')) + '</select></label>' +
 		'<label>MASQUE SNI<input id="ae-sni" class="input" value="' + get('aether_sni', 'chatgpt.com') + '"></label>' +

@@ -299,7 +299,7 @@ start_aether(){
   log_add INFO chain "carrier order psiphon=$psi_mode region=$psi_region tor=$tor_mode region=$tor_region (tick off=auto Aether; chain=carrier inside Aether, reverse=Aether through carrier, only=carrier alone)"
   log_add INFO aether "profile proto=$proto transport=$transport scan=$scan obf=$noize opener=$opener fp=$fingerprint nat64=$ae_nat64 ip=$ae_ip" 
   exit_loc=$(uci_get aether_exit_loc); [ -n "$exit_loc" ] || exit_loc=auto
-  log_add INFO aether "core=patterniha/Aether 2.5.4 shuffle=off(--disable-extension-permutation unless *-shuffle chosen) chosen exit location=$exit_loc (auto=non-IR; NAT64 only gool WireGuard-over-MASQUE inner hop GB/NL/FI/US, exit-loc separate filter)" 
+  log_add INFO aether "core=patterniha/Aether 2.5.4 shuffle=off(--disable-extension-permutation unless *-shuffle chosen) chosen exit location=$exit_loc (auto=like NarcicGateway: no --exit-loc for plain MASQUE, IR exit accepted and labelled; chosen country=--exit-loc CC bounded; gool=foreign exit; NAT64 only gool WireGuard-over-MASQUE inner hop GB/NL/FI/US)" 
   # Identity: core registers/enrolls on first run into config in keys dir (AetherCommands --register strategy)
   cd "$BASE/aether-keys" || return 1
   if ! ls "$BASE/aether-keys"/*.json >/dev/null 2>&1; then
@@ -389,13 +389,19 @@ start_aether(){
         ex=$(printf '%s' "$trace" | sed -n 's/^ip=//p' | head -1)
         exloc=$(printf '%s' "$trace" | sed -n 's/^loc=//p' | head -1)
         [ -n "$ex" ] && [ "$exloc" != IR ] && break
+        # NarcicGateway default: exitLoc blank, no --exit-loc passed,
+        # IR exit accepted (Reza: NarcicGateway worked with MASQUE).
+        if [ -n "$ex" ] && [ "$exloc" = IR ] && [ "$exit_loc" = auto ] && { [ "$lbl" = masque ] || [ "$lbl" = masque-plain ]; }; then
+          log_add WARN aether "mode=$lbl exit loc=IR accepted like NarcicGateway (no --exit-loc); tunnel works, foreign exit needs gool"
+          break
+        fi
         [ "$exloc" = IR ] && log_add WARN aether "mode=$lbl exit loc=IR seen, waiting bounded retry (${ir_rejects}/3)"
         ex=""; exloc=""
       fi
       sleep 2; i=$((i+2))
     done
     if [ -z "$ex" ]; then
-      log_add WARN aether "mode=$lbl no verified non-IR exit in ${wait_s}s (ir_rejects=${ir_rejects:-0}); stopping core (no loop left running)"
+      log_add WARN aether "mode=$lbl no verified exit in ${wait_s}s (ir_rejects=${ir_rejects:-0}); stopping core (no loop left running)"
       killall aether psiphon-tunnel-core lyrebird 2>/dev/null; return 1
     fi
     wan=$(wan_ip)
@@ -407,7 +413,7 @@ start_aether(){
     if [ "$psi_mode" != only ] && [ "$tor_mode" != only ] && [ "$exit_loc" != auto ] && [ "$lbl" != masque-plain ] && [ "$exloc" != "$exit_loc" ]; then
       log_add WARN aether "mode=$lbl exit $exloc is not chosen $exit_loc; stopping core"; killall aether psiphon-tunnel-core lyrebird 2>/dev/null; return 1
     fi
-    if [ "$psi_mode" != only ] && [ "$tor_mode" != only ] && [ "$exloc" = IR ] && [ "$lbl" != masque-plain ]; then
+    if [ "$psi_mode" != only ] && [ "$tor_mode" != only ] && [ "$exloc" = IR ] && [ "$lbl" != masque-plain ] && ! { [ "$lbl" = masque ] && [ "$exit_loc" = auto ]; }; then
       log_add WARN aether "mode=$lbl exit is Iran (loc=IR); stopping core, choose gool for foreign exit"; killall aether psiphon-tunnel-core lyrebird 2>/dev/null; return 2
     fi
     echo "$ex" >/tmp/narcic/exit_ip; echo "${exloc:-}" >/tmp/narcic/exit_loc
@@ -423,17 +429,25 @@ start_aether(){
   # Valid AetherCommands: --protocol coreName (wg-over-masque->gool),
   # gool=WARP-in-WARP adds gool-classic + --wiw-scan, mim adds --mim-scan.
   exflag=""; [ "$exit_loc" = auto ] && exflag="!IR" || exflag="$exit_loc"
+  # Exact NarcicGateway difference (Valid AetherCommands.kt):
+  # profile.exitLoc default is blank and --exit-loc is only added
+  # when a country is chosen; plain MASQUE therefore accepts an
+  # IR exit and traffic works. Our old auto=!IR was invented and
+  # caused the endless gateway hunt. SNI/scan/noize/peer/identity
+  # already match Narcic (SNI chatgpt.com in 4.3.9, scan balanced,
+  # noize auto=omitted, --peer only if set, --register identity).
+  log_add INFO aether "exit rule: chosen=$exit_loc proto=$proto (auto+MASQUE=no --exit-loc like NarcicGateway, IR accepted+labelled; country=--exit-loc $exflag bounded; gool=foreign exit)"
   log_add INFO aether "protocol selected=$proto transport=$transport exit_loc=$exit_loc (strict, no cross-protocol fallback)"
   case "$proto" in
     auto)
-      log_add INFO aether "protocol Auto: try MASQUE bounded first, then gool (logged fallback, Auto only)"
-      try_aether masque 45 --protocol masque --exit-loc "$exflag" && ok=1
+      log_add INFO aether "protocol Auto: MASQUE like NarcicGateway first (auto exit=no --exit-loc, IR accepted), gool only if MASQUE fails (logged fallback, Auto only)"
+      if [ "$exit_loc" = auto ]; then try_aether masque 45 --protocol masque && ok=1; else try_aether masque 45 --protocol masque --exit-loc "$exflag" && ok=1; fi
       if [ $ok != 1 ]; then
-        log_add WARN aether "Auto fallback: MASQUE did not give non-IR exit; switching to gool explicitly"
-        conn_status "connecting:MASQUE خروج ایران داد؛ خودکار رفت روی gool"
+        log_add WARN aether "Auto fallback: MASQUE failed; switching to gool (foreign exit) explicitly"
+        conn_status "connecting:MASQUE نشد؛ خودکار رفت روی gool (خروج خارجی)"
         try_aether gool 90 --protocol gool --exit-loc "$exflag" && ok=1
       fi ;;
-    masque) try_aether masque 60 --protocol masque --exit-loc "$exflag" && ok=1 ;;
+    masque) if [ "$exit_loc" = auto ]; then try_aether masque 60 --protocol masque && ok=1; else try_aether masque 60 --protocol masque --exit-loc "$exflag" && ok=1; fi ;;
     wg) try_aether wg 60 --protocol wg --exit-loc "$exflag" && ok=1 ;;
     wiw) try_aether gool-classic 90 --protocol gool gool-classic --wiw-scan --exit-loc "$exflag" && ok=1 ;;
     gool) try_aether gool 90 --protocol gool --exit-loc "$exflag" && ok=1 ;;
@@ -447,7 +461,7 @@ start_aether(){
            else try_aether wg-over-masque 90 --protocol gool --nat64 GB,NL,FI,US --exit-loc "$exflag" && ok=1; fi ;;
       esac ;;
   esac
-  [ $ok = 1 ] || { log_add ERROR aether "selected protocol $proto failed (transport=$transport exit_loc=$exit_loc); NOT falling back to another protocol - change protocol/exit or see log"; [ "$proto" = masque ] && conn_status "error:MASQUE خروج ایران می‌دهد؛ برای یوتیوب gool یا Auto را انتخاب کن"; killall aether psiphon-tunnel-core lyrebird 2>/dev/null; }
+  [ $ok = 1 ] || { log_add ERROR aether "selected protocol $proto failed (transport=$transport exit_loc=$exit_loc); NOT falling back to another protocol - change protocol/exit or see log"; [ "$proto" = masque ] && conn_status "error:MASQUE وصل نشد؛ لاگ را ببین یا gool (خروج خارجی) را انتخاب کن"; killall aether psiphon-tunnel-core lyrebird 2>/dev/null; }
   if [ $ok = 1 ]; then
     ex=$(cat /tmp/narcic/exit_ip); exloc=$(cat /tmp/narcic/exit_loc 2>/dev/null)
     progress 85 "در حال اتصال؛ مسیریابی LAN و DNS"
