@@ -114,7 +114,7 @@ jobs:
           grep -q 'connect_state' overlay/usr/sbin/narcic-ctl
           grep -q "try_aether masque 45 --protocol masque" overlay/usr/sbin/narcic-ctl
           grep -q 'start-bg' overlay/www/luci-static/resources/view/narcic/dashboard-v130.js
-          grep -q 'nc -w 6 127.0.0.1 5354' overlay/usr/sbin/narcic-ctl
+          grep -q 'nc -w 12 127.0.0.1 5354' overlay/usr/sbin/narcic-ctl
           grep -q 'dns-in-tcp' overlay/etc/narcic/singbox.json
           grep -q 'ae-psiphon-tick' overlay/www/luci-static/resources/view/narcic/dashboard-v130.js
           grep -q 'ae-tor-tick' overlay/www/luci-static/resources/view/narcic/dashboard-v130.js
