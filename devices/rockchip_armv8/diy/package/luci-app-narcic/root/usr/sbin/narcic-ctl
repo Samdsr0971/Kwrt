@@ -1814,7 +1814,7 @@ case "$1" in
    case "$_eng" in aether|xray) ;; *) echo "$(msg 'This engine comes in a later stage' 'این موتور در مرحله بعد می‌آید')"; exit 1;; esac
    uci set "narcic.main.dashboard_engine=$_eng"; uci commit narcic
    case "$1" in restart-bg) act=restart; pidf=/tmp/narcic/connect.pid;; scan-bg) act=scan; pidf=/tmp/narcic/scan.pid;; *) if [ "$_eng" = xray ]; then act=xray-connect; else act=start; fi; pidf=/tmp/narcic/connect.pid;; esac
-   if [ "$1" = scan-bg ]; then scan_status 'scanning:در حال اسکن Endpointها…'; scan_mark; log_add INFO scan "scan button clicked (background)"; else conn_status "connecting:در حال اتصال به $_eng…"; log_add INFO backend "dashboard connect clicked engine=$_eng (background)"; fi
+   if [ "$1" = scan-bg ]; then scan_status 'scanning:در حال اسکن Endpointها…'; scan_mark; log_add INFO scan "scan button clicked (background)"; else conn_status "connecting:در حال اتصال به $_eng…"; log_add INFO backend "connect button clicked engine=$_eng (background)"; fi
    launch_bg "$act" "$pidf" || true
    if [ "$1" = scan-bg ]; then echo 'در حال اسکن…'; else echo 'در حال اتصال…'; fi ;;
  start|engine-connect) _eng="$2"; [ -n "$_eng" ] || _eng=$(dashboard_engine); case "$_eng" in aether) connect_flow;; xray) xray_connect;; *) echo "$(msg 'This engine comes in a later stage' 'این موتور در مرحله بعد می‌آید')"; exit 1;; esac ;;
