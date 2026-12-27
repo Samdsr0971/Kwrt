@@ -657,3 +657,12 @@ html[data-rail="pinned"] .nrc2[dir="ltr"] .sidebar{left:var(--rail-w-pinned,0px)
 .nrc2 .muse-chip{border-color:var(--accent);color:var(--accent);font-weight:700}
 .nrc2 .muse-conn-badge{display:inline-flex;align-items:center;gap:6px;margin-inline-start:10px;padding:3px 10px;border:1px solid var(--accent);border-radius:99px;color:var(--accent);font-size:12px;font-weight:700;vertical-align:middle}
 .nrc2 .muse-conn-badge[hidden],.nrc2 .muse-chip[hidden]{display:none}
+
+/* v1.0.78 no-flicker: reserved heights so Bridge texts never jump layout */
+.bridge-live{contain:layout style}
+.bridge-live-since{min-height:1.4em}
+.bridge-live-last{min-height:1.6em}
+.bridge-live-now{min-height:3.2em}
+.bridge-live-bar i{transition:width .6s ease}
+.bridge-live-bar em{transition:inset-inline-start .6s ease}
+#nrc-bridge-status{min-height:1.6em}

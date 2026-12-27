@@ -512,12 +512,12 @@ function nrcApplyI18n(root) {
 	}
 }
 
-var NRC_JS_VERSION = '1.0.77';
+var NRC_JS_VERSION = '1.0.78';
 function initPanel(root) {
 	var $ = function(s) { return root.querySelector(s); };
 	var $$ = function(s) { return Array.prototype.slice.call(root.querySelectorAll(s)); };
 	logPanel('INFO', 'panel-load', 'پنل Narcic باز شد');
-	/* v1.0.77 engine-page select/connect applies immediately: dashboard
+	/* v1.0.78 engine-page select/connect applies immediately: dashboard
 	   selector under the shield moves at once, connect runs in the
 	   background like the shield (synchronous xray-connect timed out
 	   in rpcd and never connected), live status until real ok/error. */
@@ -852,7 +852,7 @@ function initPanel(root) {
 	})();
 
 
-	/* v1.0.77 Xray page + subscription like NarcicGateway ManualConfigSheet +
+	/* v1.0.78 Xray page + subscription like NarcicGateway ManualConfigSheet +
 	   AetherSheet exit-node section: protocol/remark/address/port/
 	   userId, transport (network/host/path/serviceName/headerType/
 	   mode/seed/authority/xhttpExtra/kcp), security (none/tls/reality,
@@ -1282,11 +1282,11 @@ function initPanel(root) {
 		ctl(['bridge-activity']).then(function(o) {
 			var on = String(o).trim().split('|')[0] === '1';
 			['#chip-muse', '#muse-conn-badge'].forEach(function(sel) {
-				var el = $(sel); if (el) el.hidden = !on;
+				var el = $(sel); if (el && el.hidden === on) el.hidden = !on;
 			});
 		}).catch(function() {
 			['#chip-muse', '#muse-conn-badge'].forEach(function(sel) {
-				var el = $(sel); if (el) el.hidden = true;
+				var el = $(sel); if (el && !el.hidden) el.hidden = true;
 			});
 		});
 	}
@@ -1680,23 +1680,29 @@ function initPanel(root) {
 		+'<div id="nrc-bridge-qr"></div></div>';
 		page.appendChild(card);
 		var bridgeKeyStored=false;
-		function st(){ctl(['bridge-status']).then(function(o){$('#nrc-bridge-status').textContent='وضعیت پل: '+o;bridgeKeyStored=/کلید پل: روی روتر ذخیره است/.test(o);if(!keyIn.value)showLen();}).catch(function(){});}
+		/* v1.0.78 no-flicker: write DOM only when value actually changed.
+		   Every textContent write triggered the i18n MutationObserver to
+		   re-walk the whole page 120ms later = texts jumping frame by frame. */
+		function setT(el,v){if(el&&el.textContent!==v)el.textContent=v;}
+		function st(){ctl(['bridge-status']).then(function(o){setT($('#nrc-bridge-status'),'وضعیت پل: '+String(o).trim());var k=/کلید پل: روی روتر ذخیره است/.test(o);if(k!==bridgeKeyStored){bridgeKeyStored=k;if(!keyIn.value)showLen();}}).catch(function(){});}
+		var lastPct=-1,lastOn=null;
 		function act(){ctl(['bridge-activity']).then(function(o){
 			var p=String(o).trim().split('|');
+			var on=p[0]==='1';
 			var dot=$('#bl-dot'),bar=$('#bl-bar'),knob=$('#bl-knob');
-			if(dot)dot.className='bridge-live-dot'+(p[0]==='1'?' on':'');
-			if($('#bl-title'))$('#bl-title').textContent=p[0]==='1'?'Muse از پل وصل است':'Muse از پل وصل نیست';
-			if($('#bl-now'))$('#bl-now').textContent='الان: '+(p[1]||'—');
-			if($('#bl-now-en'))$('#bl-now-en').textContent='Now: '+(p[2]||'—');
-			if($('#bl-since'))$('#bl-since').textContent=p[3]||'';
-			if($('#bl-last'))$('#bl-last').textContent=p[4]?'آخرین کار: '+p[4]:'';
-			if($('#bl-last-en'))$('#bl-last-en').textContent=p[5]?'Last: '+p[5]:'';
+			if(on!==lastOn){lastOn=on;if(dot)dot.className='bridge-live-dot'+(on?' on':'');}
+			setT($('#bl-title'),on?'Muse از پل وصل است':'Muse از پل وصل نیست');
+			setT($('#bl-now'),'الان: '+(p[1]||'—'));
+			setT($('#bl-now-en'),'Now: '+(p[2]||'—'));
+			setT($('#bl-since'),p[3]||'');
+			setT($('#bl-last'),p[4]?'آخرین کار: '+p[4]:'');
+			setT($('#bl-last-en'),p[5]?'Last: '+p[5]:'');
 			var pct=parseInt(p[6],10); if(!(pct>=0)) pct=p[1]&&p[1].indexOf('کاری')<0?72:18;
-			if(bar)bar.style.width=pct+'%';if(knob)knob.style.insetInlineStart='calc('+pct+'% - 9px)';
+			if(pct!==lastPct){lastPct=pct;if(bar)bar.style.width=pct+'%';if(knob)knob.style.insetInlineStart='calc('+pct+'% - 9px)';}
 		}).catch(function(){});}
 		act();setInterval(act,3000);
 		var keyIn=$('#nrc-bridge-key'),keyLen=$('#nrc-bridge-keylen');
-		function showLen(){var n=keyIn.value.replace(/\s+/g,'').length;keyLen.textContent=n?('طول کلید تازه: '+n+' (کلید کامل حدود ۶۰ حرف است)'+(n<55?' — ناقص است، کامل کپی کن':'')):(bridgeKeyStored?'کلید پل روی روتر ذخیره است؛ این کادر خالی بماند همان کلید می‌ماند':'کلیدی روی روتر ذخیره نشده است');}
+		function showLen(){var n=keyIn.value.replace(/\s+/g,'').length;setT(keyLen,n?('طول کلید تازه: '+n+' (کلید کامل حدود ۶۰ حرف است)'+(n<55?' — ناقص است، کامل کپی کن':'')):(bridgeKeyStored?'کلید پل روی روتر ذخیره است؛ این کادر خالی بماند همان کلید می‌ماند':'کلیدی روی روتر ذخیره نشده است'))}
 		keyIn.addEventListener('input',showLen);keyIn.addEventListener('paste',function(){setTimeout(showLen,50);});
 		st();setInterval(st,10000);
 		$('#nrc-bridge-eye').onclick=function(){keyIn.type=keyIn.type==='password'?'text':'password';this.textContent=keyIn.type==='password'?'نمایش':'پنهان';};
@@ -2424,7 +2430,7 @@ return view.extend({
 			'data-theme': 'dark' });
 		root.innerHTML = MARKUP;
 		var link = E('link', { 'rel': 'stylesheet', 'type': 'text/css',
-			'href': L.resource('narcic/narcic-v177.css') + '?v=1.0.77' });
+			'href': L.resource('narcic/narcic-v178.css') + '?v=1.0.78' });
 		var wrap = E('div', {}, [link, root]);
 		setTimeout(function() { initPanel(root); nrcApplyI18n(root); }, 0);
 		return wrap;
