@@ -1871,14 +1871,7 @@ XEOF
   return 1
 }
 
-case "$1" in
- start-bg|engine-connect-bg|restart-bg|scan-bg)
-   ensure_time
-   _eng="$2"; [ -n "$_eng" ] || _eng=$(dashboard_engine)
-   case "$_eng" in aether|xray) ;; *) echo "$(msg 'This engine comes in a later stage' 'این موتور در مرحله بعد می‌آید')"; exit 1;; esac
-   uci set "narcic.main.dashboard_engine=$_eng"; uci commit narcic
-   
-# v1.0.69 Bridge live activity (prototype 1): real backend record of the
+# v1.0.70 Bridge live activity (prototype 1): real backend record of the
 # current/last narcic-ctl action, shown on the Bridge page. No secrets.
 act_label(){ case "$1" in
  start|connect|dashboard-connect) echo 'در حال قطع و وصل موتور|Restarting engine';;
@@ -1899,6 +1892,13 @@ case "$1" in
  *) _al=$(act_label "$1"); printf '%s|%s\n' "$(date +%s)" "$_al" >/tmp/narcic/claude-now 2>/dev/null
     trap 'printf "%s|%s|%s\n" "$(date +%s)" "$_al" "$?" >/tmp/narcic/claude-last 2>/dev/null; rm -f /tmp/narcic/claude-now' EXIT ;;
 esac
+case "$1" in
+ start-bg|engine-connect-bg|restart-bg|scan-bg)
+   ensure_time
+   _eng="$2"; [ -n "$_eng" ] || _eng=$(dashboard_engine)
+   case "$_eng" in aether|xray) ;; *) echo "$(msg 'This engine comes in a later stage' 'این موتور در مرحله بعد می‌آید')"; exit 1;; esac
+   uci set "narcic.main.dashboard_engine=$_eng"; uci commit narcic
+   
 case "$1" in restart-bg) act=shield-connect-$_eng; pidf=/tmp/narcic/connect.pid;; scan-bg) act=scan; pidf=/tmp/narcic/scan.pid;; *) act=shield-connect-$_eng; pidf=/tmp/narcic/connect.pid;; esac
    if [ "$1" = scan-bg ]; then scan_status 'scanning:در حال اسکن Endpointها…'; scan_mark; log_add INFO scan "scan button clicked (background)"; else conn_status "connecting:در حال اتصال به $_eng…"; log_add INFO backend "connect button clicked engine=$_eng (background)"; fi
    launch_bg "$act" "$pidf" || true
