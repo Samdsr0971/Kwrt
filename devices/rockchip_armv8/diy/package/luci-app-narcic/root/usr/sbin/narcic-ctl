@@ -199,6 +199,7 @@ NFT
   if ! uci -q get uhttpd.main.listen_http 2>/dev/null | grep -q '0.0.0.0:80'; then uci add_list uhttpd.main.listen_http='0.0.0.0:80' 2>/dev/null; uci commit uhttpd 2>/dev/null; /etc/init.d/uhttpd restart >/dev/null 2>&1; fi
   if [ -n "$(uci -q get dropbear.@dropbear[0].Interface 2>/dev/null)" ]; then uci -q delete dropbear.@dropbear[0].Interface; uci commit dropbear 2>/dev/null; /etc/init.d/dropbear restart >/dev/null 2>&1; fi
   log_add INFO bridge "bridge firewall zone applied: tailscale0 -> LuCI 80/443 + SSH 22 only, forward off, no WAN"
+  bridge_ssh_key_apply
 }
 bridge_fw_remove(){
   nft delete table inet narcic_bridge 2>/dev/null
@@ -206,6 +207,25 @@ bridge_fw_remove(){
   uci commit firewall
   /etc/init.d/firewall reload >/dev/null 2>&1
   log_add INFO bridge "bridge firewall zone removed (bridge off)"
+}
+
+# v1.0.81 permanent Bridge login (Reza: no more QR photos/codes).
+# Muse public key only (no secret in source). Installed into dropbear
+# authorized_keys ONLY while Bridge is on; removed on revoke/down.
+# Firewall already allows SSH only from tailscale0, never WAN/LAN.
+# One-time activation = online update to v1.0.81 with Bridge on;
+# after that Muse reconnects by key until Reza revokes/turns off.
+bridge_ssh_key_apply(){
+  [ "$(uci_get bridge_enabled)" = 1 ] || return 0
+  [ -s /etc/narcic/claude-bridge.pub ] || return 0
+  mkdir -p /etc/dropbear; touch /etc/dropbear/authorized_keys; chmod 600 /etc/dropbear/authorized_keys
+  grep -q 'narcic-claude-bridge' /etc/dropbear/authorized_keys 2>/dev/null || cat /etc/narcic/claude-bridge.pub >>/etc/dropbear/authorized_keys
+  log_add INFO bridge "permanent Bridge login ready (Muse public key, tailnet SSH only, no QR photo needed until revoked)"
+}
+bridge_ssh_key_remove(){
+  [ -f /etc/dropbear/authorized_keys ] || return 0
+  grep -v 'narcic-claude-bridge' /etc/dropbear/authorized_keys >/tmp/narcic-authkeys 2>/dev/null; mv /tmp/narcic-authkeys /etc/dropbear/authorized_keys; chmod 600 /etc/dropbear/authorized_keys
+  log_add INFO bridge "permanent Bridge login removed (revoked/bridge off)"
 }
 
 # v1.0.55: QR pairing code is a real login. bridge-qr creates a
@@ -2066,8 +2086,8 @@ act_label(){ case "$1" in
  esac; }
 case "$1" in
  bridge-activity|claude-heartbeat|claude-disconnect|status-json|ping-live|log-text|log-json|bridge-status|update-status|scan-status|killswitch-status) ;;
- *) _al=$(act_label "$1"); printf '%s|%s\n' "$(date +%s)" "$_al" >/tmp/narcic/claude-now 2>/dev/null
-    trap 'printf "%s|%s|%s\n" "$(date +%s)" "$_al" "$?" >/tmp/narcic/claude-last 2>/dev/null; rm -f /tmp/narcic/claude-now' EXIT ;;
+ *) _al=$(act_label "$1"); mkdir -p /tmp/narcic; printf '%s|%s\n' "$(date +%s)" "$_al" >/tmp/narcic/claude-now 2>/dev/null; date +%s >/tmp/narcic/claude-heartbeat 2>/dev/null
+    trap '_rc=$?; printf "%s|%s|%s\n" "$(date +%s)" "$_al" "$_rc" >/tmp/narcic/claude-last 2>/dev/null; rm -f /tmp/narcic/claude-now; date +%s >/tmp/narcic/claude-heartbeat 2>/dev/null' EXIT ;;
 esac
 case "$1" in
  start-bg|engine-connect-bg|restart-bg|scan-bg)
@@ -2385,6 +2405,11 @@ case "$1" in restart-bg) act=shield-connect-$_eng; pidf=/tmp/narcic/connect.pid;
    mkdir -p /tmp/narcic; date +%s >/tmp/narcic/claude-heartbeat; echo ok ;;
  claude-disconnect)
    rm -f /tmp/narcic/claude-heartbeat /tmp/narcic/claude-now; echo ok ;;
+ claude-act)
+   # Muse (SSH) reports its real current step: claude-act "fa|en" pct
+   mkdir -p /tmp/narcic; printf '%s|%s\n' "$(date +%s)" "$2" >/tmp/narcic/claude-now; printf '%s' "${3:-}" >/tmp/narcic/claude-pct; date +%s >/tmp/narcic/claude-heartbeat; echo ok ;;
+ claude-done)
+   mkdir -p /tmp/narcic; printf '%s|%s|%s\n' "$(date +%s)" "$2" "${3:-0}" >/tmp/narcic/claude-last; rm -f /tmp/narcic/claude-now /tmp/narcic/claude-pct; date +%s >/tmp/narcic/claude-heartbeat; echo ok ;;
  bridge-activity)
    # v1.0.77: chip = real Muse session/heartbeat, NOT pairing+bridge.
    # Pairing file + tailnet IP only mean Bridge is ready; Reza saw the
@@ -2411,6 +2436,8 @@ case "$1" in restart-bg) act=shield-connect-$_eng; pidf=/tmp/narcic/connect.pid;
    case "$_cs" in connecting:[0-9]*:*) _pct=$(printf '%s' "$_cs" | cut -d: -f2); _stage=$(printf '%s' "$_cs" | cut -d: -f3-); [ -f /tmp/narcic/claude-now ] && _now="$_now — $_stage ${_pct}%";;
      ok:*) _pct=100;; esac
    [ -f /tmp/narcic/claude-now ] || _pct=18
+   if [ -s /tmp/narcic/claude-pct ]; then _cp=$(cat /tmp/narcic/claude-pct); case "$_cp" in [0-9]|[0-9][0-9]|100) _pct=$_cp;; esac; fi
+   _us=$(cat /tmp/narcic/update.status 2>/dev/null); case "$_us" in downloading\ *|installing\ *) _up=$(echo "$_us" | awk '{print $3}'); case "$_up" in [0-9]*%) _pct=${_up%\%};; esac;; esac
    printf '%s|%s|%s|%s|%s|%s|%s\n' "$_conn" "$_now" "$_nowen" "$_since" "$_last" "$_lasten" "$_pct" ;;
 
  bridge-status)
@@ -2428,7 +2455,7 @@ case "$1" in restart-bg) act=shield-connect-$_eng; pidf=/tmp/narcic/connect.pid;
    if [ "$_keylen" -gt 0 ]; then printf ' · کلید پل: روی روتر ذخیره است'
    else printf ' · کلید پل: روی روتر ذخیره نشده است'; fi
    bridge_pair_restore
-   if [ -f "$BASE/tailscale/pairing" ]; then printf ' · QR: معتبر است تا وقتی خودت باطلش کنی یا پل را خاموش کنی'; fi
+   if [ -f "$BASE/tailscale/pairing" ]; then bridge_ssh_key_apply; printf ' · ورود دائمی Muse فعال است؛ عکس QR تازه لازم نیست تا وقتی خودت باطلش کنی یا پل را خاموش کنی'; fi
    printf '\n' ;;
  bridge-up)
    ensure_time
@@ -2501,6 +2528,7 @@ case "$1" in restart-bg) act=shield-connect-$_eng; pidf=/tmp/narcic/connect.pid;
    uci set narcic.main.bridge_enabled=0; uci commit narcic
    bridge_fw_remove
    bridge_pair_user_clear
+   bridge_ssh_key_remove
    tailscale down >/dev/null 2>&1; /etc/init.d/tailscale stop >/dev/null 2>&1; /etc/init.d/tailscale disable >/dev/null 2>&1; killall tailscaled 2>/dev/null
    rm -f "$BASE/tailscale/pairing"
    log_add INFO bridge "Muse Bridge disconnected by user (tailscaled stopped)"
@@ -2514,7 +2542,9 @@ case "$1" in restart-bg) act=shield-connect-$_eng; pidf=/tmp/narcic/connect.pid;
      echo 'اول پل را فعال کن؛ بعد QR ساخته می‌شود'; exit 1
    fi
    mkdir -p "$BASE/tailscale"; chmod 700 "$BASE/tailscale"
-   code=$(head -c 32 /dev/urandom 2>/dev/null | md5sum 2>/dev/null | cut -c1-12 | tr 'a-f' 'A-F')
+   bridge_ssh_key_apply
+   code=""; [ -f "$BASE/tailscale/pairing" ] && code=$(cut -d' ' -f1 "$BASE/tailscale/pairing" 2>/dev/null)
+   case "$code" in ????????????) log_add INFO bridge "existing permanent QR reused (not rotated, no new photo needed)";; *) code=$(head -c 32 /dev/urandom 2>/dev/null | md5sum 2>/dev/null | cut -c1-12 | tr 'a-f' 'A-F');; esac
    case "$code" in *[!0-9A-F]*|'') code="";; esac
    if [ "${#code}" -ne 12 ]; then
      log_add ERROR bridge "pairing code generation failed (empty/invalid code, md5sum/urandom unavailable)"
@@ -2547,7 +2577,8 @@ case "$1" in restart-bg) act=shield-connect-$_eng; pidf=/tmp/narcic/connect.pid;
  bridge-revoke)
    rm -f "$BASE/tailscale/pairing"
    bridge_pair_user_clear
-   log_add INFO bridge "pairing QR revoked/invalidated"
+   bridge_ssh_key_remove
+   log_add INFO bridge "pairing QR revoked/invalidated; permanent Bridge login removed"
    echo 'QR باطل شد' ;;
  *) echo "usage: narcic-ctl start|stop|restart|scan|status-json|log-json|log-clear|wifi-json|wifi-set|update-check|update-apply|update-status|log-text"; exit 1 ;;
 esac

@@ -1640,7 +1640,7 @@ function initPanel(root) {
 		Log.load=function(silent){var p=orig.call(Log,silent);
 			setTimeout(function(){parse(pre.textContent||'');render();},600);return p;};
 	})();
-	/* Engines + Windscribe (v1.0.80, Reza photos + NarcicGateway source) */
+	/* Engines + Windscribe (v1.0.81, Reza photos + NarcicGateway source) */
 	(function(){
 		if($('#nrc-engines'))return;
 		var nav=document.querySelector('.nav');var content=document.querySelector('.content');
@@ -2705,7 +2705,7 @@ return view.extend({
 			'data-theme': 'dark' });
 		root.innerHTML = MARKUP;
 		var link = E('link', { 'rel': 'stylesheet', 'type': 'text/css',
-			'href': L.resource('narcic/narcic-v180.css') + '?v=1.0.80' });
+			'href': L.resource('narcic/narcic-v181.css') + '?v=1.0.81' });
 		var wrap = E('div', {}, [link, root]);
 		setTimeout(function() { initPanel(root); nrcApplyI18n(root); }, 0);
 		return wrap;
