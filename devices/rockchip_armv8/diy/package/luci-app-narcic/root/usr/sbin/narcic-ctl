@@ -94,7 +94,7 @@ psiphon_overlay_write(){ # $1=cleaned sni list ; echoes path
 wan_ip(){ ip -4 addr show dev "$(ip route show default 2>/dev/null | awk '{print $5; exit}')" 2>/dev/null | awk '/inet /{sub(/\/.*/,"",$2); print $2; exit}'; }
 aether_pid(){ pidof aether 2>/dev/null; }
 port_open(){ netstat -lnt 2>/dev/null | grep -q '127.0.0.1:1819' || ss -lnt 2>/dev/null | grep -q ':1819'; }
-exit_ip(){ curl -s --max-time 8 --socks5-hostname 127.0.0.1:1819 https://api.ipify.org 2>/dev/null; }
+exit_ip(){ curl -4 -s --max-time 8 --socks5-hostname 127.0.0.1:1819 https://api4.ipify.org 2>/dev/null; }
 connected(){ port_open && [ -n "$(aether_pid)" ]; }
 xray_pid(){ _p=$(cat /tmp/narcic/xray.pid 2>/dev/null); [ -n "$_p" ] && kill -0 "$_p" 2>/dev/null && echo "$_p"; }
 xray_connected(){ port_open && [ -n "$(xray_pid)" ]; }
@@ -119,13 +119,26 @@ exit_info_refresh(){
   (
     touch /tmp/narcic/exit-info.lock
     _cc=""; _city=""; _org=""; _ip=""
+    # v1.0.75: Cloudflare WARP anycast IPs are geolocated wrong by geo
+    # databases (AZ/Lankaran) while the real browser exit is DE/
+    # Frankfurt. The tunnel's own Cloudflare trace loc/colo is the
+    # real edge the browser sees; geo DBs only supply the provider.
+    _trace=$(curl -4 -s --max-time 6 --socks5-hostname 127.0.0.1:1819 https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null)
+    _tloc=$(printf '%s' "$_trace" | sed -n 's/^loc=//p' | head -1)
+    _colo=$(printf '%s' "$_trace" | sed -n 's/^colo=//p' | head -1)
+    _tip=$(printf '%s' "$_trace" | sed -n 's/^ip=//p' | head -1)
+    case "$_tloc" in [A-Z][A-Z]) _cc=$_tloc;; esac
+    case "$_colo" in FRA) _city=Frankfurt;; MUC) _city=Munich;; BER) _city=Berlin;; HAM) _city=Hamburg;; DUS) _city=Dusseldorf;; AMS) _city=Amsterdam;; LHR) _city=London;; CDG) _city=Paris;; WAW) _city=Warsaw;; VIE) _city=Vienna;; PRG) _city=Prague;; OTP) _city=Bucharest;; IST) _city=Istanbul;; HEL) _city=Helsinki;; ARN) _city=Stockholm;; CPH) _city=Copenhagen;; MAD) _city=Madrid;; MXP) _city=Milan;; ZRH) _city=Zurich;; BRU) _city=Brussels;; esac
+    [ -n "$_tip" ] && _ip=$_tip
     for _url in "https://ipinfo.io/json" "https://ipwho.is/" "https://ipapi.co/json/" "http://ip-api.com/json/?fields=status,countryCode,city,isp,org,as,query"; do
-      _j=$(curl -s --max-time 8 --socks5-hostname 127.0.0.1:1819 "$_url" 2>/dev/null)
+      _j=$(curl -4 -s --max-time 8 --socks5-hostname 127.0.0.1:1819 "$_url" 2>/dev/null)
       [ -n "$_j" ] || continue
-      _cc=$(printf '%s' "$_j" | sed -n 's/.*"countryCode":"\([A-Z][A-Z]\)".*/\1/p;s/.*"country_code":"\([A-Z][A-Z]\)".*/\1/p;s/.*"country":"\([A-Z][A-Z]\)".*/\1/p' | head -1)
-      _city=$(printf '%s' "$_j" | sed -n 's/.*"city":"\([^"]*\)".*/\1/p' | head -1)
+      _gcc=$(printf '%s' "$_j" | sed -n 's/.*"countryCode":"\([A-Z][A-Z]\)".*/\1/p;s/.*"country_code":"\([A-Z][A-Z]\)".*/\1/p;s/.*"country":"\([A-Z][A-Z]\)".*/\1/p' | head -1)
+      _gcity=$(printf '%s' "$_j" | sed -n 's/.*"city":"\([^"]*\)".*/\1/p' | head -1)
+      [ -z "$_cc" ] && _cc=$_gcc
+      [ -z "$_city" ] && [ "$_gcc" = "$_cc" ] && _city=$_gcity
       _org=$(printf '%s' "$_j" | sed -n 's/.*"isp":"\([^"]*\)".*/\1/p;s/.*"connection":{[^}]*"isp":"\([^"]*\)".*/\1/p;s/.*"connection":{[^}]*"org":"\([^"]*\)".*/\1/p;s/.*"org":"\([^"]*\)".*/\1/p;s/.*"organization":"\([^"]*\)".*/\1/p' | head -1)
-      _ip=$(printf '%s' "$_j" | sed -n 's/.*"query":"\([^"]*\)".*/\1/p;s/.*"ip":"\([^"]*\)".*/\1/p' | head -1)
+      [ -z "$_ip" ] && _ip=$(printf '%s' "$_j" | sed -n 's/.*"query":"\([^"]*\)".*/\1/p;s/.*"ip":"\([^"]*\)".*/\1/p' | head -1)
       [ -n "$_cc" ] && [ -n "$_org" ] && break
     done
     if [ -z "$_cc" ]; then
