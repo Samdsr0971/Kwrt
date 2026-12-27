@@ -2504,7 +2504,18 @@ case "$1" in restart-bg) act=shield-connect-$_eng; pidf=/tmp/narcic/connect.pid;
    [ -f /tmp/narcic/claude-now ] || _pct=''
    if [ -s /tmp/narcic/claude-pct ]; then _cp=$(cat /tmp/narcic/claude-pct); case "$_cp" in [0-9]|[0-9][0-9]|100) _pct=$_cp;; esac; fi
    _us=$(cat /tmp/narcic/update.status 2>/dev/null); case "$_us" in downloading\ *|installing\ *) _up=$(echo "$_us" | awk '{print $3}'); case "$_up" in [0-9]*%) _pct=${_up%\%};; esac;; esac
-   printf '%s|%s|%s|%s|%s|%s|%s\n' "$_conn" "$_now" "$_nowen" "$_since" "$_last" "$_lasten" "$_pct" ;;
+   # Bridge session traffic: tailscale0 counters only (separate from LAN).
+   # RX = download into router, TX = upload from router. Baseline is set
+   # when a live session is first seen and cleared when it ends.
+   _rx=$(awk '$1=="tailscale0:"{print $2}' /proc/net/dev 2>/dev/null); _tx=$(awk '$1=="tailscale0:"{print $10}' /proc/net/dev 2>/dev/null)
+   case "$_rx" in ''|*[!0-9]*) _rx=0;; esac; case "$_tx" in ''|*[!0-9]*) _tx=0;; esac
+   if [ "$_conn" = 1 ]; then
+     if [ ! -f /tmp/narcic/bridge-session-base ]; then printf '%s %s %s\n' "$_rx" "$_tx" "$(date +%s)" >/tmp/narcic/bridge-session-base; fi
+   else rm -f /tmp/narcic/bridge-session-base; fi
+   _brx=$_rx; _btx=$_tx
+   if [ -f /tmp/narcic/bridge-session-base ]; then read _brx _btx _bts </tmp/narcic/bridge-session-base; fi
+   _bdl=$((_rx-_brx)); _bul=$((_tx-_btx)); [ $_bdl -lt 0 ] && _bdl=0; [ $_bul -lt 0 ] && _bul=0
+   printf '%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' "$_conn" "$_now" "$_nowen" "$_since" "$_last" "$_lasten" "$_pct" "$_bdl" "$_bul" "$((_bdl+_bul))" ;;
 
  bridge-status)
    # v1.0.72 honest real state: connected is decided by the real

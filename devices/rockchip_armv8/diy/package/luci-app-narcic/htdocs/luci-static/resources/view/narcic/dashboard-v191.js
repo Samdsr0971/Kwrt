@@ -1944,7 +1944,8 @@ function initPanel(root) {
 		+'<div class="bridge-live-bar"><i id="bl-bar"></i><em id="bl-knob"></em></div>'
 		+'<div class="bridge-live-now"><b id="bl-now">الان: در حال بررسی…</b><small id="bl-now-en">Now: checking…</small></div>'
 		+'<div class="bridge-live-since" id="bl-since"></div>'
-		+'<div class="bridge-live-last"><span id="bl-last-en"></span><b id="bl-last"></b></div>';
+		+'<div class="bridge-live-last"><span id="bl-last-en"></span><b id="bl-last"></b></div>'
+		+'<div class="bridge-live-traffic" id="bl-traffic" dir="rtl" style="margin-top:8px;font-size:14px"></div>';
 		page.appendChild(live);
 		var card=document.createElement('div');card.className='card';card.id='nrc-bridge';
 		card.innerHTML='<div class="card-h"><div><h3>پل Muse (Muse Bridge)</h3><small>Tailscale — Muse خودش به روتر وصل می‌شود و بررسی می‌کند</small></div></div>'
@@ -1977,7 +1978,9 @@ function initPanel(root) {
 			setT($('#bl-since'),p[3]||'');
 			setT($('#bl-last'),p[4]?'آخرین کار: '+p[4]:'');
 			setT($('#bl-last-en'),p[5]?'Last: '+p[5]:'');
-			var pct=parseInt(p[6],10); if(!(pct>=0)) pct=p[1]&&p[1].indexOf('کاری')<0?72:18;
+			var pct=parseInt(p[6],10); if(!(pct>=0)) pct=0;
+			var fmtB=function(n){n=parseInt(n,10)||0; if(n>=1048576)return (n/1048576).toFixed(2)+' MB'; if(n>=1024)return (n/1024).toFixed(1)+' KB'; return n+' B';};
+			setT($('#bl-traffic'),'مصرف اینترنت جلسه Bridge (جدا از LAN): دانلود '+fmtB(p[7])+' · آپلود '+fmtB(p[8])+' · جمع '+fmtB(p[9]));
 			if(pct!==lastPct){lastPct=pct;if(bar)bar.style.width=pct+'%';if(knob)knob.style.insetInlineStart='calc('+pct+'% - 9px)';}
 		}).catch(function(){});}
 		act();setInterval(act,3000);
