@@ -368,9 +368,10 @@ xray_connect(){
   _i=0; while [ $_i -lt 10 ]; do port_open && break; sleep 1; _i=$((_i+1)); done
   if ! port_open; then echo "Xray did not listen on 1819: $(tail -n 3 /tmp/narcic/xray-error.log /tmp/narcic/xray-run.log 2>/dev/null | tr '\n' ' ')"; log_add ERROR xray "did not listen on 1819"; return 1; fi
   _ex=$(exit_ip); _yt=$(curl -s -o /dev/null --max-time 10 --socks5-hostname 127.0.0.1:1819 -w '%{http_code}' https://www.youtube.com/generate_204 2>/dev/null)
-  if [ -z "$_ex" ]; then
-    echo "Xray started but no exit IP through tunnel (check config/server); YouTube=$_yt"
-    log_add ERROR xray "started but exit check failed youtube=${_yt:-none}"
+  case "$_yt" in 200|204|301|302) ;; *) _yt_ok=0;; esac
+  if [ -z "$_ex" ] || [ "${_yt_ok:-1}" = 0 ]; then
+    echo "Xray started but real traffic check failed (exit=${_ex:-none} YouTube=${_yt:-none}); not connected"
+    log_add ERROR xray "started but exit/YouTube check failed youtube=${_yt:-none}; no connected claim"
     return 1
   fi
   printf '%s' "$_ex" >/tmp/narcic/exit_ip; rm -f /tmp/narcic/exit_loc /tmp/narcic/exit_city /tmp/narcic/exit_org /tmp/narcic/exit-info.ts; date +%s >/tmp/narcic/since; uci set narcic.main.dashboard_engine=xray; uci set narcic.main.enabled=1; uci commit narcic
@@ -1287,7 +1288,70 @@ stop_all(){
   # message). Kill Switch still guards unexpected drops/failures and
   # its setting is preserved. Internal stop (restart/scan/update)
   # keeps the old armed behaviour until tunnel re-verifies.
-  if [ "$1" != keep-watchdog ]; then rm -f /tmp/narcic/watchdog.want; _wp=$(cat /tmp/narcic/watchdog.pid 2>/dev/null); [ -n "$_wp" ] && kill "$_wp" 2>/dev/null; rm -f /tmp/narcic/watchdog.pid; kill_connect_bg; fi; conn_status 'idle:'; routing_down; if [ "$1" = manual ]; then killswitch_off; log_add INFO killswitch "manual disconnect: direct LAN/dongle internet restored (kill switch setting kept for unexpected drops)"; elif [ "$(uci_get kill_switch)" = 1 ]; then killswitch_on; log_add WARN killswitch "kill switch armed/blocked after internal stop until tunnel re-verifies"; else killswitch_off; fi; killall aether psiphon-tunnel-core lyrebird 2>/dev/null; rm -f /tmp/narcic/exit_ip /tmp/narcic/exit_loc /tmp/narcic/since /tmp/narcic/ping_ms /tmp/narcic/wg-active; uci set narcic.main.enabled=0; uci commit narcic; log_add INFO narcic "stopped"; if [ "$1" = manual ]; then echo "$(msg 'Disconnected - direct internet restored' 'قطع شد؛ اینترنت مستقیم برگشت')"; else echo "$(msg 'Disconnected' 'قطع شد')"; fi; }
+  if [ "$1" != keep-watchdog ]; then rm -f /tmp/narcic/watchdog.want; _wp=$(cat /tmp/narcic/watchdog.pid 2>/dev/null); [ -n "$_wp" ] && kill "$_wp" 2>/dev/null; rm -f /tmp/narcic/watchdog.pid; kill_connect_bg; fi; conn_status 'idle:'; routing_down; if [ "$1" = manual ]; then killswitch_off; log_add INFO killswitch "manual disconnect: direct LAN/dongle internet restored (kill switch setting kept for unexpected drops)"; elif [ "$(uci_get kill_switch)" = 1 ]; then killswitch_on; log_add WARN killswitch "kill switch armed/blocked after internal stop until tunnel re-verifies"; else killswitch_off; fi; _xp=$(cat /tmp/narcic/xray.pid 2>/dev/null); [ -n "$_xp" ] && kill "$_xp" 2>/dev/null; killall aether psiphon-tunnel-core lyrebird 2>/dev/null; rm -f /tmp/narcic/xray.pid /tmp/narcic/exit_ip /tmp/narcic/exit_loc /tmp/narcic/since /tmp/narcic/ping_ms /tmp/narcic/wg-active; uci set narcic.main.enabled=0; uci commit narcic; log_add INFO narcic "stopped"; if [ "$1" = manual ]; then echo "$(msg 'Disconnected - direct internet restored' 'قطع شد؛ اینترنت مستقیم برگشت')"; else echo "$(msg 'Disconnected' 'قطع شد')"; fi; }
+
+
+# --- Shield full restart (Reza 2026-12-27) ---
+# Same action Muse did over the bridge to fix YouTube: clean stop of
+# BOTH engines, routing table + DNS cache cleared, then connect the
+# selected engine with the same saved settings. Connected is claimed
+# only after real exit IP + YouTube answer through the tunnel.
+dns_cache_flush(){
+  killall -HUP dnsmasq 2>/dev/null
+  rm -f /tmp/narcic/exit-info.ts /tmp/narcic/exit_city /tmp/narcic/exit_org
+  log_add INFO shield "DNS cache flushed (dnsmasq HUP), stale exit info cleared"
+}
+engine_clean_stop(){ # $1=reason
+  routing_down
+  _xp=$(cat /tmp/narcic/xray.pid 2>/dev/null); [ -n "$_xp" ] && kill "$_xp" 2>/dev/null
+  killall aether psiphon-tunnel-core lyrebird 2>/dev/null
+  sleep 1
+  [ -n "$_xp" ] && kill -9 "$_xp" 2>/dev/null
+  killall -9 aether psiphon-tunnel-core lyrebird 2>/dev/null
+  rm -f /tmp/narcic/xray.pid /tmp/narcic/exit_ip /tmp/narcic/exit_loc /tmp/narcic/since /tmp/narcic/ping_ms /tmp/narcic/wg-active
+  dns_cache_flush
+  log_add INFO shield "clean stop done (${1:-shield}): engines stopped, routing/DNS cleared"
+}
+shield_verify(){ # real traffic gate before Connected
+  _vex=$(exit_ip)
+  _vyt=$(curl -s -o /dev/null --max-time 10 --socks5-hostname 127.0.0.1:1819 -w '%{http_code}' https://www.youtube.com/generate_204 2>/dev/null)
+  case "$_vyt" in 200|204|301|302) ;; *) log_add ERROR shield "verify failed: YouTube=${_vyt:-none} exit=${_vex:-none}; no connected claim"; return 1;; esac
+  [ -n "$_vex" ] || { log_add ERROR shield "verify failed: no exit IP; no connected claim"; return 1; }
+  printf '%s' "$_vex" >/tmp/narcic/exit_ip
+  log_add INFO shield "verify OK: real exit + YouTube=$_vyt through tunnel"
+  return 0
+}
+shield_connect(){ # $1=aether|xray
+  _eng="$1"; case "$_eng" in xray) ;; *) _eng=aether;; esac
+  uci set "narcic.main.dashboard_engine=$_eng"; uci commit narcic
+  progress 3 "در حال اتصال؛ ری‌استارت کامل موتور $_eng (توقف تمیز + پاک‌سازی routing/DNS)"
+  log_add INFO shield "shield connect: full restart of $_eng with saved settings"
+  engine_clean_stop shield-connect
+  if [ "$_eng" = xray ]; then xray_connect; _rc=$?; else connect_flow; _rc=$?; fi
+  if [ $_rc -ne 0 ] || ! shield_verify; then
+    engine_clean_stop shield-connect-failed
+    uci set narcic.main.enabled=0; uci commit narcic
+    if [ "$(uci_get kill_switch)" = 1 ]; then killswitch_on; else killswitch_off; fi
+    conn_status "error:اتصال $_eng تأیید نشد؛ ترافیک واقعی/یوتیوب جواب نداد، لاگ را ببینید"
+    log_add ERROR shield "shield connect $_eng FAILED rc=$_rc; engines stopped, no connected claim"
+    return 1
+  fi
+  uci set narcic.main.enabled=1; uci commit narcic
+  conn_status "ok:100:$_eng connected (shield full restart verified)"
+  log_add INFO shield "shield connect $_eng OK: Connected after real traffic + YouTube verify"
+  echo "$_eng connected - shield full restart verified, YouTube OK"
+  return 0
+}
+manual_disconnect(){
+  rm -f /tmp/narcic/watchdog.want; _wp=$(cat /tmp/narcic/watchdog.pid 2>/dev/null); [ -n "$_wp" ] && kill "$_wp" 2>/dev/null; rm -f /tmp/narcic/watchdog.pid
+  kill_connect_bg
+  engine_clean_stop manual-disconnect
+  killswitch_off
+  uci set narcic.main.enabled=0; uci commit narcic
+  conn_status 'idle:'
+  log_add INFO shield "manual disconnect: both engines clean-stopped, direct LAN/dongle internet restored (kill switch setting kept)"
+  echo "$(msg 'Disconnected - direct internet restored' 'قطع شد؛ اینترنت مستقیم برگشت')"
+}
 
 connect_flow(){
   if [ "$(uci_get aether_psiphon_tick)" = 1 ] && [ "$(uci_get aether_psiphon_mode)" = only ]; then
@@ -1813,14 +1877,16 @@ case "$1" in
    _eng="$2"; [ -n "$_eng" ] || _eng=$(dashboard_engine)
    case "$_eng" in aether|xray) ;; *) echo "$(msg 'This engine comes in a later stage' 'این موتور در مرحله بعد می‌آید')"; exit 1;; esac
    uci set "narcic.main.dashboard_engine=$_eng"; uci commit narcic
-   case "$1" in restart-bg) act=restart; pidf=/tmp/narcic/connect.pid;; scan-bg) act=scan; pidf=/tmp/narcic/scan.pid;; *) if [ "$_eng" = xray ]; then act=xray-connect; else act=start; fi; pidf=/tmp/narcic/connect.pid;; esac
+   case "$1" in restart-bg) act=shield-connect-$_eng; pidf=/tmp/narcic/connect.pid;; scan-bg) act=scan; pidf=/tmp/narcic/scan.pid;; *) act=shield-connect-$_eng; pidf=/tmp/narcic/connect.pid;; esac
    if [ "$1" = scan-bg ]; then scan_status 'scanning:در حال اسکن Endpointها…'; scan_mark; log_add INFO scan "scan button clicked (background)"; else conn_status "connecting:در حال اتصال به $_eng…"; log_add INFO backend "connect button clicked engine=$_eng (background)"; fi
    launch_bg "$act" "$pidf" || true
    if [ "$1" = scan-bg ]; then echo 'در حال اسکن…'; else echo 'در حال اتصال…'; fi ;;
- start|engine-connect) _eng="$2"; [ -n "$_eng" ] || _eng=$(dashboard_engine); case "$_eng" in aether) connect_flow;; xray) xray_connect;; *) echo "$(msg 'This engine comes in a later stage' 'این موتور در مرحله بعد می‌آید')"; exit 1;; esac ;;
- stop) if xray_connected; then xray_disconnect; else stop_all manual; fi ;;
+ shield-connect-aether) shield_connect aether ;;
+ shield-connect-xray) shield_connect xray ;;
+ start|engine-connect) _eng="$2"; [ -n "$_eng" ] || _eng=$(dashboard_engine); case "$_eng" in aether|xray) shield_connect "$_eng";; *) echo "$(msg 'This engine comes in a later stage' 'این موتور در مرحله بعد می‌آید')"; exit 1;; esac ;;
+ stop) manual_disconnect ;;
  watchdog-run) watchdog_run ;;
- restart) stop_all >/dev/null; start_aether ;;
+ restart) shield_connect "$(dashboard_engine)" ;;
  scan) scan_aether ;;
  scan-status) st=$(cat /tmp/narcic/scan-status 2>/dev/null); [ -n "$st" ] || st='idle:'; printf '%s\n' "$st"; cat "$BASE/scan-endpoints.txt" 2>/dev/null; printf '===SCANLOG===\n'; scan_log_lines; exit 0 ;;
  identity-status) identity_lines ;;
@@ -1833,8 +1899,8 @@ case "$1" in
  ping-live) ping_live ;;
  xray-test) xray_test ;;
  xray-save) xray_save ;;
- xray-connect) xray_connect ;;
- xray-disconnect) xray_disconnect ;;
+ xray-connect) shield_connect xray ;;
+ xray-disconnect) manual_disconnect ;;
  xray-status) xray_status ;;
  xray-log) xray_log ;;
  xray-version) /usr/bin/xray version 2>/dev/null | head -1 ;;
