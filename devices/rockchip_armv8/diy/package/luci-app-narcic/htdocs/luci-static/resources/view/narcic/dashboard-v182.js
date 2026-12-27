@@ -1640,7 +1640,7 @@ function initPanel(root) {
 		Log.load=function(silent){var p=orig.call(Log,silent);
 			setTimeout(function(){parse(pre.textContent||'');render();},600);return p;};
 	})();
-	/* Engines + Windscribe (v1.0.81, Reza photos + NarcicGateway source) */
+	/* Engines + Windscribe (v1.0.82, Reza photos + NarcicGateway source) */
 	(function(){
 		if($('#nrc-engines'))return;
 		var nav=document.querySelector('.nav');var content=document.querySelector('.content');
@@ -1777,9 +1777,8 @@ function initPanel(root) {
 		+'<div id="ws-carrier-box" style="display:none"><div class="note">Carrier</div>'
 		+'<button class="btn sm ws-carrier" data-c="aether" type="button">Aether</button>'
 		+'<button class="btn sm ws-carrier" data-c="firefox" type="button">Firefox VPN</button>'
-		+'<button class="btn sm ws-carrier" data-c="tor" type="button">Tor (existing)</button>'
-		+'<div class="note">Carrier profile</div><input class="input" id="ws-profile" placeholder="tr">'
-		+'<p class="note">In chain mode Windscribe WireGuard runs inside the carrier; Tor and Psiphon are not used in Aether/Firefox chain. Tor here is Reza\'s separate existing-Tor route.</p></div>'
+				+'<div class="note">Carrier profile: saved Aether settings on this router</div><input type="hidden" id="ws-profile" value="saved-aether">'
+		+'<p class="note">Chain: Aether connects first, then Windscribe WireGuard runs inside Aether; final exit is Windscribe. Tor is not used.</p></div>'
 		+'<hr><b>Import .conf file or WireGuard link</b>'
 		+'<p class="note">If Windscribe auth servers are unreachable, import a .conf downloaded from the web dashboard directly.</p>'
 		+'<input type="file" id="ws-file" accept=".conf,.txt" style="display:none">'
@@ -1811,7 +1810,7 @@ function initPanel(root) {
 		function wsLoad(){
 			ctl(['ws-status']).then(function(o){
 				var st={};try{st=JSON.parse(o);}catch(e){}
-				wsState.carrier=st.carrier||'aether';wsState.selected=st.selected||'';
+				wsState.carrier=(st.carrier==='firefox'?'firefox':'aether');wsState.selected=st.selected||'';
 				$('#ws-chain').checked=!!st.chain;$('#ws-tweaks').checked=!!st.tweaks;
 				$('#ws-port').value=st.wg_port||443;$('#ws-relay').value=st.api_relay||'';
 				$('#ws-profile').value=st.carrier_profile||'';
@@ -2705,7 +2704,7 @@ return view.extend({
 			'data-theme': 'dark' });
 		root.innerHTML = MARKUP;
 		var link = E('link', { 'rel': 'stylesheet', 'type': 'text/css',
-			'href': L.resource('narcic/narcic-v181.css') + '?v=1.0.81' });
+			'href': L.resource('narcic/narcic-v182.css') + '?v=1.0.82' });
 		var wrap = E('div', {}, [link, root]);
 		setTimeout(function() { initPanel(root); nrcApplyI18n(root); }, 0);
 		return wrap;

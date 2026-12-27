@@ -1,5 +1,5 @@
 #!/bin/sh
-# Narcic Windscribe backend v1.0.80 - ported from NarcicGateway 4.3.9
+# Narcic Windscribe backend v1.0.82 - ported from NarcicGateway 4.3.9
 # d43e559 WindscribeApiClient/WindscribeSessionManager/
 # WindscribeConfigBuilder/CarrierChain (static port, shell+jq+curl).
 # Password is never stored: only session hash + WG keys on router 600.
@@ -17,7 +17,7 @@ sha256h(){ printf '%s' "$1" | sha256sum | cut -d' ' -f1; }
 urlenc(){ printf '%s' "$1" | jq -sRr @uri; }
 # api METHOD PATH BEARER PARAMS(form, already encoded, may be empty) SIGNED
 # Tries: custom relay, api.windscribe.com, api.totallyacdn.com,
-# Tor carrier SOCKS (Reza option), active tunnel SOCKS 1819.
+# Aether carrier SOCKS 1819 when chain is on; Tor is not a Windscribe carrier.
 api(){
   _m=$1; _p=$2; _b=$3; _params=$4; _signed=${5:-1}
   _t=$(date +%s)
@@ -49,11 +49,7 @@ api(){
   _try2 "https://$_host/$_p" && { cat "$_out"; return 0; }
   _host2=api.totallyacdn.com; [ "$6" = assets ] && _host2=assets.totallyacdn.com
   _try2 "https://$_host2/$_p" && { cat "$_out"; return 0; }
-  # Reza option: use existing Tor as route for Windscribe API
-  if [ "$(uci_get ws_chain)" = 1 ] && [ "$(uci_get ws_carrier)" = tor ]; then
-    ensure_tor_carrier >/dev/null 2>&1
-    _try2 "https://api.windscribe.com/$_p" --socks5-hostname 127.0.0.1:1821 && { cat "$_out"; return 0; }
-  fi
+  # Chain Aether: API may use the already-connected Aether SOCKS below.
   if netstat -lnt 2>/dev/null | grep -q '127.0.0.1:1819'; then
     _try2 "https://api.windscribe.com/$_p" --socks5-hostname 127.0.0.1:1819 && { cat "$_out"; return 0; }
   fi
@@ -177,22 +173,9 @@ derive_addr(){
   _ip=$(( (_netn & ~_mask) | (_hashn & _mask) ))
   echo "$(( (_ip>>24)&255 )).$(( (_ip>>16)&255 )).$(( (_ip>>8)&255 )).$(( _ip&255 ))/32"
 }
-ensure_tor_carrier(){
-  if netstat -lnt 2>/dev/null | grep -q '127.0.0.1:1821'; then return 0; fi
-  [ -x /usr/bin/aether ] || return 1
-  logw INFO 'starting existing Tor carrier on 1821 for Windscribe (Reza option, separate from Aether/Firefox chain)'
-  /usr/bin/aether --bind 127.0.0.1:1821 --tor-only >>/tmp/narcic/ws-tor.log 2>&1 &
-  echo $! > /tmp/narcic/ws-tor.pid
-  _i=0; while [ $_i -lt 60 ]; do
-    netstat -lnt 2>/dev/null | grep -q '127.0.0.1:1821' && \
-      curl -s --max-time 8 --socks5-hostname 127.0.0.1:1821 https://api4.ipify.org >/dev/null 2>&1 && return 0
-    sleep 2; _i=$((_i+1))
-  done
-  return 1
-}
 ensure_aether_carrier(){
-  if netstat -lnt 2>/dev/null | grep -q '127.0.0.1:1821'; then return 0; fi
-  logw INFO 'starting Aether carrier for Windscribe chain'
+  if netstat -lnt 2>/dev/null | grep -q '127.0.0.1:1819'; then return 0; fi
+  logw INFO 'starting Aether carrier first for Windscribe chain'
   # Use saved Aether settings via ctl connect to 1819, then carrier=1819
   /usr/sbin/narcic-ctl shield-connect-aether >/tmp/narcic/ws-carrier.out 2>&1
 }
@@ -221,7 +204,7 @@ case "$1" in
     _params="$_params&secure_token=$(urlenc "$_token")&secure_token_sig=$(sha256h "$_token$SIG")&captcha_solution=$(urlenc "$_cap")"
   fi
   _pass=""
-  _r=$(api POST Session "" "$_params" 1) || { echo 'Could not reach Windscribe (all routes blocked) - check internet or use Tor/Aether route, .conf import still works / به Windscribe وصل نشد'; exit 1; }
+  _r=$(api POST Session "" "$_params" 1) || { echo 'Could not reach Windscribe (all routes blocked) - check internet or connect Aether chain first, .conf import still works / به Windscribe وصل نشد'; exit 1; }
   printf '%s' "$_r" > /tmp/narcic/ws-session.json
   _code=$(jq -r '.errorCode//0' /tmp/narcic/ws-session.json)
   if [ "$_code" != 0 ] && [ "$_code" != null ]; then echo "$(err_msg "$_code")"; logw WARN "login refused code=$_code"; exit 1; fi
@@ -297,7 +280,7 @@ case "$1" in
   logw INFO "server selected id=$2"; echo ok ;;
  settings)
   # $2 chain $3 carrier $4 tweaks $5 port $6 profile ; relay in file
-  case "$3" in aether|firefox|tor) ;; *) echo 'bad carrier'; exit 1;; esac
+  case "$3" in aether|firefox) ;; tor) set -- "$1" "$2" aether "$4" "$5" "$6";; *) echo 'bad carrier'; exit 1;; esac
   case "$5" in ''|*[!0-9]*) echo 'bad port'; exit 1;; esac
   uci set "narcic.main.ws_chain=$2"; uci set "narcic.main.ws_carrier=$3"
   uci set "narcic.main.ws_tweaks=$4"; uci set "narcic.main.ws_wg_port=$5"
@@ -387,7 +370,7 @@ case "$1" in
   _dialer=""
   if [ "$_chain" = 1 ]; then
     case "$_carrier" in
-      tor) _dialer=1821 ;;
+      tor) _dialer=1819 ;; # legacy saved value migrates to Aether, Tor not used
       aether) _dialer=1819 ;;
       firefox) echo 'Firefox/Narcissus carrier not on router yet - honest error / حامل Firefox هنوز روی روتر نیست' >&2; exit 1 ;;
     esac

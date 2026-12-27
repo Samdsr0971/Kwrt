@@ -1403,45 +1403,34 @@ settings_compare(){ # compare pre/post, list changed KEY NAMES only
 ws_connect(){
   [ -x /usr/bin/xray ] || { echo "Xray core missing"; return 1; }
   _chain=$(uci_get ws_chain); _carrier=$(uci_get ws_carrier)
-  # carrier first (source CarrierChain): Aether/Firefox; Reza extra: Tor existing
+  # Source CarrierChain: Aether/Firefox only. Legacy Tor value migrates to Aether; Tor is not used.
+  [ "$_carrier" = tor ] && { _carrier=aether; uci set narcic.main.ws_carrier=aether; uci commit narcic; log_add INFO windscribe "legacy Tor carrier setting migrated to Aether chain; Tor not used"; }
   if [ "$_chain" = 1 ]; then
     case "$_carrier" in
-      tor) progress 15 "در حال اتصال؛ حامل Tor موجود اول وصل می‌شود"
-           /usr/sbin/narcic-ws tor-carrier >/dev/null 2>&1 || true
-           # ensure via ws helper internal: start tor carrier
-           if ! netstat -lnt 2>/dev/null | grep -q '127.0.0.1:1821'; then
-             /usr/bin/aether --bind 127.0.0.1:1821 --tor-only >>/tmp/narcic/ws-tor.log 2>&1 &
-             echo $! >/tmp/narcic/ws-tor.pid
-             _i=0; while [ $_i -lt 90 ]; do curl -s --max-time 8 --socks5-hostname 127.0.0.1:1821 https://api4.ipify.org >/dev/null 2>&1 && break; sleep 2; _i=$((_i+1)); done
-           fi
-           curl -s --max-time 10 --socks5-hostname 127.0.0.1:1821 https://api4.ipify.org >/dev/null 2>&1 || { echo "Tor carrier did not connect / حامل Tor وصل نشد"; log_add ERROR windscribe "Tor carrier failed"; return 1; }
-           log_add INFO windscribe "Tor carrier up (existing Tor, Reza option); WireGuard inside it" ;;
       aether) progress 15 "در حال اتصال؛ حامل Aether اول وصل می‌شود"
-           # Aether carrier on 1819, then WS Xray must not reuse 1819:
-           # carrier SOCKS is 1819, WS inbound moves to 1819 after? No:
-           # use Aether on 1821 via saved endpoint is complex; instead
-           # connect Aether normally (1819) and run WS inbound on 1819
-           # is impossible. Honest path: Aether carrier via connect_flow
-           # then WS dialerProxy to 1819 with WS inbound 1822 + routing 1822.
-           connect_flow || { echo "Aether carrier failed / حامل Aether وصل نشد"; return 1; }
+           _save_psi_tick=$(uci_get aether_psiphon_tick); _save_tor_tick=$(uci_get aether_tor_tick)
+           uci set narcic.main.aether_psiphon_tick=0; uci set narcic.main.aether_tor_tick=0; uci commit narcic
+           connect_flow; _crc=$?
+           uci set "narcic.main.aether_psiphon_tick=${_save_psi_tick:-0}"; uci set "narcic.main.aether_tor_tick=${_save_tor_tick:-0}"; uci commit narcic
+           [ $_crc = 0 ] || { echo "Aether carrier failed / حامل Aether وصل نشد"; return 1; }
+           log_add INFO windscribe "Aether carrier first up on 1819; Windscribe WireGuard inside Aether, final exit Windscribe"
            WS_SPORT=1822 ;;
       firefox) echo "Firefox/Narcissus carrier not on router yet / حامل Firefox هنوز روی روتر نیست"; return 1 ;;
+      *) echo "bad Windscribe carrier"; return 1 ;;
     esac
   fi
   _sport=${WS_SPORT:-1819}
-  if [ "$_chain" = 1 ] && [ "$_carrier" = tor ]; then _sport=1819; fi
   progress 45 "در حال اتصال؛ ساخت کانفیگ Windscribe WireGuard"
   if ! /usr/sbin/narcic-ws gen-config "$(uci_get ws_server_id)" "$_sport" > /tmp/narcic/ws-xray.json 2>/tmp/narcic/ws-gen.err; then
-    echo "Windscribe config failed: $(cat /tmp/narcic/ws-gen.err)"; log_add ERROR windscribe "config generation failed"; return 1
+    echo "Windscribe config failed: $(cat /tmp/narcic/ws-gen.err)"; log_add ERROR windscribe "config generation failed"
+    [ "$_chain" = 1 ] && { routing_down; killall aether 2>/dev/null; }
+    return 1
   fi
-  if [ "$_chain" = 1 ] && [ "$_carrier" = aether ]; then
-    # dialerProxy carrier port is 1819 (Aether), inbound 1822 already set
-    :
-  elif [ "$_sport" = 1819 ]; then
+  if [ "$_sport" = 1819 ]; then
     routing_down; killall aether psiphon-tunnel-core lyrebird 2>/dev/null; sleep 1
   fi
   _old=$(cat /tmp/narcic/xray.pid 2>/dev/null); [ -n "$_old" ] && kill "$_old" 2>/dev/null; sleep 1
-  /usr/bin/xray run -test -c /tmp/narcic/ws-xray.json >/tmp/narcic/ws-check.log 2>&1 || { echo "Windscribe config rejected by core: $(tail -n 2 /tmp/narcic/ws-check.log|tr '\n' ' ')"; return 1; }
+  /usr/bin/xray run -test -c /tmp/narcic/ws-xray.json >/tmp/narcic/ws-check.log 2>&1 || { echo "Windscribe config rejected by core: $(tail -n 2 /tmp/narcic/ws-check.log|tr '\n' ' ')"; [ "$_chain" = 1 ] && { routing_down; killall aether 2>/dev/null; }; return 1; }
   : >/tmp/narcic/ws-error.log
   /usr/bin/xray run -c /tmp/narcic/ws-xray.json >>/tmp/narcic/ws-run.log 2>&1 &
   echo $! >/tmp/narcic/xray.pid; echo windscribe >/tmp/narcic/ws-active
@@ -1450,9 +1439,12 @@ ws_connect(){
   _yt=$(curl -s -o /dev/null --max-time 15 --socks5-hostname 127.0.0.1:$_sport -w '%{http_code}' https://www.youtube.com/generate_204 2>/dev/null)
   case "$_yt" in 200|204|301|302) ;; *) _yt_ok=0;; esac
   if [ -z "$_ex" ] || [ "${_yt_ok:-1}" = 0 ]; then
-    echo "Windscribe started but real traffic failed (exit=${_ex:-none} YouTube=${_yt:-none}) chain=$_chain carrier=$_carrier - not connected"
-    log_add ERROR windscribe "real traffic check failed youtube=${_yt:-none} chain=$_chain carrier=$_carrier; no connected claim"
-    rm -f /tmp/narcic/ws-active; return 1
+    echo "Windscribe started but real traffic failed (exit=${_ex:-none} YouTube=${_yt:-none}) chain=$_chain carrier=$_carrier - not connected; if Aether SOCKS UDP is blocked, WireGuard handshake cannot pass"
+    log_add ERROR windscribe "real traffic check failed youtube=${_yt:-none} chain=$_chain carrier=$_carrier; no connected claim, cleaning Windscribe+Aether carrier"
+    kill "$(cat /tmp/narcic/xray.pid 2>/dev/null)" 2>/dev/null; rm -f /tmp/narcic/ws-active
+    routing_down; [ "$_chain" = 1 ] && killall aether 2>/dev/null
+    conn_status "error:Windscribe زنجیره‌ای وصل نشد؛ ترافیک واقعی رد نشد"
+    return 1
   fi
   printf '%s' "$_ex" >/tmp/narcic/exit_ip; rm -f /tmp/narcic/exit_loc /tmp/narcic/exit_city /tmp/narcic/exit_org /tmp/narcic/exit-info.ts
   date +%s >/tmp/narcic/since
