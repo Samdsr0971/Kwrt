@@ -2131,7 +2131,13 @@ act_label(){ case "$1" in
  killswitch-status) echo 'در حال بررسی Kill Switch|Checking Kill Switch';;
  identity-status|register-keys) echo 'در حال بررسی کلیدها|Checking keys';;
  log-add) echo 'در حال ثبت لاگ|Writing log';;
- *) echo 'در حال انجام کار روی روتر|Working on the router';;
+ ws-connect|ws-select) echo 'در حال وصل کردن Windscribe|Connecting Windscribe';;
+ ws-servers|ws-refresh|ws-status) echo 'در حال بررسی لوکیشن‌های Windscribe|Checking Windscribe locations';;
+ ws-ping) echo 'در حال تست پینگ سرور Windscribe|Pinging Windscribe server';;
+ update-download) echo 'در حال دانلود آپدیت|Downloading update';;
+ status|status-json|bridge-status) echo 'در حال بررسی وضعیت روتر|Checking router status';;
+ claude-act) echo 'در حال ثبت مرحله کاری Muse|Recording Muse work step';;
+ *) echo "در حال انجام کار روی روتر ($1)|Working on the router ($1)";
  esac; }
 case "$1" in
  bridge-activity|claude-heartbeat|claude-disconnect|status-json|ping-live|log-text|log-json|bridge-status|update-status|scan-status|killswitch-status) ;;
@@ -2477,7 +2483,7 @@ case "$1" in restart-bg) act=shield-connect-$_eng; pidf=/tmp/narcic/connect.pid;
    # v1.0.95: live SSH session = Muse is working on the router
    # right now, even between narcic-ctl commands. Never show Idle
    # while a real session is active.
-   if [ "$_conn" = 1 ]; then _now='Muse در حال کار روی روتر است'; _nowen='Muse is working on the router'; fi
+   if [ "$_conn" = 1 ] && [ ! -f /tmp/narcic/claude-now ]; then _now='Muse وصل است؛ بین دو مرحله کاری (در حال بررسی/آماده‌سازی مرحله بعد)'; _nowen='Muse connected; between work steps (checking/preparing next step)'; fi
    if [ -f /tmp/narcic/claude-now ]; then
      _ts=$(cut -d'|' -f1 /tmp/narcic/claude-now); _now=$(cut -d'|' -f2 /tmp/narcic/claude-now); _nowen=$(cut -d'|' -f3 /tmp/narcic/claude-now)
      _hm=$(TZ='<+0330>-3:30' date -d "@$_ts" '+%H:%M' 2>/dev/null || date '+%H:%M')
@@ -2486,7 +2492,8 @@ case "$1" in restart-bg) act=shield-connect-$_eng; pidf=/tmp/narcic/connect.pid;
    _last=''; _lasten=''
    if [ -f /tmp/narcic/claude-last ]; then
      _lfa=$(cut -d'|' -f2 /tmp/narcic/claude-last); _len=$(cut -d'|' -f3 /tmp/narcic/claude-last); _rc=$(cut -d'|' -f4 /tmp/narcic/claude-last)
-     if [ "$_rc" = 0 ]; then _last="$_lfa — موفق"; _lasten="$_len Success"; else _last="$_lfa — ناموفق"; _lasten="$_len Failed"; fi
+     _lts=$(cut -d'|' -f1 /tmp/narcic/claude-last); _lhm=$(TZ='<+0330>-3:30' date -d "@$_lts" '+%H:%M' 2>/dev/null || echo '')
+     if [ "$_rc" = 0 ]; then _last="$_lfa — موفق · ساعت $_lhm"; _lasten="$_len Success · $_lhm"; else _last="$_lfa — ناموفق · ساعت $_lhm"; _lasten="$_len Failed · $_lhm"; fi
    fi
    # stale claude-now (>180s, no live session) is not current work
    if [ -f /tmp/narcic/claude-now ]; then _nts=$(cut -d'|' -f1 /tmp/narcic/claude-now); case "$_nts" in ''|*[!0-9]*) _nts=0;; esac
