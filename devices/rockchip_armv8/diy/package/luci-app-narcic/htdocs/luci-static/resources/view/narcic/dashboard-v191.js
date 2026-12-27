@@ -1192,7 +1192,7 @@ function initPanel(root) {
 			if (valid) {
 				var nm = code;
 				try { nm = new Intl.DisplayNames([lang, 'en'], { type: 'region' }).of(code) || code; } catch (e) {}
-				if (flag) { var emoji = String.fromCodePoint(0x1F1E6 + code.charCodeAt(0) - 65, 0x1F1E6 + code.charCodeAt(1) - 65); flag.innerHTML = '<img alt="' + code + '" width="56" height="42" style="border-radius:4px;vertical-align:middle" src="https://flagcdn.com/w80/' + code.toLowerCase() + '.png" onerror="this.outerHTML=\'' + emoji + '\'">'; }
+				if (flag) { var emoji = String.fromCodePoint(0x1F1E6 + code.charCodeAt(0) - 65, 0x1F1E6 + code.charCodeAt(1) - 65); flag.innerHTML = '<img alt="' + code + '" width="96" height="72" style="border-radius:6px;vertical-align:middle;max-width:96px;height:auto" src="https://flagcdn.com/w160/' + code.toLowerCase() + '.png" onerror="this.outerHTML=\'' + emoji + '\'">'; }
 				var extra = [st.exit_city, String(st.exit_org || '').replace(/^AS[0-9]+\s+/, '')]
 					.map(function(x) { return String(x || '').trim(); })
 					.filter(function(x) { return x && x !== '—'; });
