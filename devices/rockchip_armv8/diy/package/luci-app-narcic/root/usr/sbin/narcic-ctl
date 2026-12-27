@@ -1878,7 +1878,7 @@ case "$1" in
    case "$_eng" in aether|xray) ;; *) echo "$(msg 'This engine comes in a later stage' 'این موتور در مرحله بعد می‌آید')"; exit 1;; esac
    uci set "narcic.main.dashboard_engine=$_eng"; uci commit narcic
    
-# v1.0.68 Bridge live activity (prototype 1): real backend record of the
+# v1.0.69 Bridge live activity (prototype 1): real backend record of the
 # current/last narcic-ctl action, shown on the Bridge page. No secrets.
 act_label(){ case "$1" in
  start|connect|dashboard-connect) echo 'در حال قطع و وصل موتور|Restarting engine';;
