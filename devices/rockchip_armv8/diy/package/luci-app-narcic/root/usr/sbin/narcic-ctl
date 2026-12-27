@@ -119,7 +119,7 @@ exit_info_refresh(){
   (
     touch /tmp/narcic/exit-info.lock
     _cc=""; _city=""; _org=""; _ip=""
-    for _url in "http://ip-api.com/json/?fields=status,countryCode,city,isp,org,as,query" "https://ipwho.is/" "https://ipapi.co/json/" "https://ipinfo.io/json"; do
+    for _url in "https://ipinfo.io/json" "https://ipwho.is/" "https://ipapi.co/json/" "http://ip-api.com/json/?fields=status,countryCode,city,isp,org,as,query"; do
       _j=$(curl -s --max-time 8 --socks5-hostname 127.0.0.1:1819 "$_url" 2>/dev/null)
       [ -n "$_j" ] || continue
       _cc=$(printf '%s' "$_j" | sed -n 's/.*"countryCode":"\([A-Z][A-Z]\)".*/\1/p;s/.*"country_code":"\([A-Z][A-Z]\)".*/\1/p;s/.*"country":"\([A-Z][A-Z]\)".*/\1/p' | head -1)
@@ -1328,6 +1328,8 @@ shield_connect(){ # $1=aether|xray
   log_add INFO shield "shield connect: full restart of $_eng with saved settings"
   engine_clean_stop shield-connect
   if [ "$_eng" = xray ]; then xray_connect; _rc=$?; else connect_flow; _rc=$?; fi
+  progress 92 "در حال اتصال؛ بررسی ترافیک واقعی"
+  rm -f /tmp/narcic/exit_loc /tmp/narcic/exit_city /tmp/narcic/exit_org /tmp/narcic/exit-info.ts
   if [ $_rc -ne 0 ] || ! shield_verify; then
     engine_clean_stop shield-connect-failed
     uci set narcic.main.enabled=0; uci commit narcic
@@ -1337,6 +1339,7 @@ shield_connect(){ # $1=aether|xray
     return 1
   fi
   uci set narcic.main.enabled=1; uci commit narcic
+  rm -f /tmp/narcic/exit-info.ts; exit_info_refresh
   conn_status "ok:100:$_eng connected (shield full restart verified)"
   log_add INFO shield "shield connect $_eng OK: Connected after real traffic + YouTube verify"
   echo "$_eng connected - shield full restart verified, YouTube OK"
@@ -1933,7 +1936,7 @@ case "$1" in restart-bg) act=shield-connect-$_eng; pidf=/tmp/narcic/connect.pid;
  status-json)
    watchdog_launch
    exit_info_refresh
-   ex=$(cat /tmp/narcic/exit_ip 2>/dev/null); exloc=$(cat /tmp/narcic/exit_loc 2>/dev/null); excity=$(cat /tmp/narcic/exit_city 2>/dev/null | tr -d '"\\'); exorg=$(cat /tmp/narcic/exit_org 2>/dev/null | tr -d '"\\'); wan=$(wan_ip); en=0; eng=$(dashboard_engine); prof=$eng; xa=0; xx=0; connected && xa=1; xray_connected && xx=1; if [ "$xx" = 1 ]; then eng=xray; prof=xray; elif [ "$xa" = 1 ]; then eng=aether; prof=aether; fi; connected_any && [ -n "$ex" ] && en=1; if [ -s /tmp/narcic/wg-active ]; then eng=wireguard; prof=$(cat /tmp/narcic/wg-active); [ -n "$ex" ] && en=1; fi
+   ex=$(cat /tmp/narcic/exit_ip 2>/dev/null); exloc=$(cat /tmp/narcic/exit_loc 2>/dev/null); excity=$(cat /tmp/narcic/exit_city 2>/dev/null | tr -d '"\\'); exorg=$(cat /tmp/narcic/exit_org 2>/dev/null | tr -d '"\\'); wan=$(wan_ip); en=0; eng=$(dashboard_engine); prof=$eng; xa=0; xx=0; connected && xa=1; xray_connected && xx=1; if [ "$xx" = 1 ]; then eng=xray; prof=xray; elif [ "$xa" = 1 ]; then eng=aether; prof=aether; fi; connected_any && [ -n "$ex" ] && en=1; case "$(cat /tmp/narcic/connect-status 2>/dev/null)" in connecting:*) en=0;; esac; if [ -s /tmp/narcic/wg-active ]; then eng=wireguard; prof=$(cat /tmp/narcic/wg-active); [ -n "$ex" ] && en=1; fi
    since=$(cat /tmp/narcic/since 2>/dev/null || echo 0); now=$(date +%s); up=0; [ "$since" -gt 0 ] && up=$((now-since))
    temp=$(cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null); [ -n "$temp" ] && temp=$((temp/1000)) || temp=0
    # br-lan counters: field2 = received FROM LAN clients (their upload),

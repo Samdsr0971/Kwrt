@@ -512,12 +512,12 @@ function nrcApplyI18n(root) {
 	}
 }
 
-var NRC_JS_VERSION = '1.0.73';
+var NRC_JS_VERSION = '1.0.74';
 function initPanel(root) {
 	var $ = function(s) { return root.querySelector(s); };
 	var $$ = function(s) { return Array.prototype.slice.call(root.querySelectorAll(s)); };
 	logPanel('INFO', 'panel-load', 'پنل Narcic باز شد');
-	/* v1.0.73 engine-page select/connect applies immediately: dashboard
+	/* v1.0.74 engine-page select/connect applies immediately: dashboard
 	   selector under the shield moves at once, connect runs in the
 	   background like the shield (synchronous xray-connect timed out
 	   in rpcd and never connected), live status until real ok/error. */
@@ -852,7 +852,7 @@ function initPanel(root) {
 	})();
 
 
-	/* v1.0.73 Xray page + subscription like NarcicGateway ManualConfigSheet +
+	/* v1.0.74 Xray page + subscription like NarcicGateway ManualConfigSheet +
 	   AetherSheet exit-node section: protocol/remark/address/port/
 	   userId, transport (network/host/path/serviceName/headerType/
 	   mode/seed/authority/xhttpExtra/kcp), security (none/tls/reality,
@@ -1138,12 +1138,12 @@ function initPanel(root) {
 			}
 		}
 		if (st.dashboard_engine && typeof dashEngine !== 'undefined' && st.dashboard_engine !== dashEngine) { dashEngine = st.dashboard_engine; paintDashEngine(); }
-		connected = !!st.enabled && !st.crashed &&
+		connected = !!st.enabled && !st.crashed && st.connect_state !== 'connecting' &&
 			(!st.engines || !st.engine || !!st.engines[st.engine]);
 		if (typeof st.uptime_s === 'number') { uptime0 = st.uptime_s; t0 = Date.now(); }
 		var label = $('#conn-label'), state = $('#conn-state'), ring = $('#btn-connect');
 		var connecting = st.connect_state === 'connecting'; connectingNow = connecting;
-		if (label) label.textContent = connected ? T.connected : (connecting ? 'در حال اتصال' : T.disconnected);
+		if (label) label.textContent = connecting ? 'در حال اتصال' : (connected ? T.connected : T.disconnected);
 		if (state) { state.classList.toggle('off', !connected); state.classList.toggle('ok', connected); }
 		if (ring) {
 			ring.classList.toggle('on', connected); ring.classList.toggle('off', !connected);
@@ -1153,7 +1153,7 @@ function initPanel(root) {
 		if ($('#conn-hint')) $('#conn-hint').textContent = (st.enabled && st.crashed)
 			? ('موتور کرش کرده: ' + (st.error || 'جزئیات در صفحه لاگ'))
 			 : (connecting ? ((st.connect_msg || 'در حال اتصال…') + ' ' + (st.connect_pct || 0) + '%') : (connected ? T.hintOn : T.hintOff)) + (st.board_time ? ' · ساعت برد ' + st.board_time : '');
-		if ($('#chip-conn')) $('#chip-conn').textContent = connected ? T.chipOn : T.chipOff;
+		if ($('#chip-conn')) $('#chip-conn').textContent = connecting ? 'Connecting' : (connected ? T.chipOn : T.chipOff);
 		if ($('#conn-dot')) $('#conn-dot').className = 'dot ' + (connected ? 'ok' : 'off');
 		if (st._backend_error) {
 			if ($('#conn-hint')) $('#conn-hint').textContent = st._backend_error;
@@ -2424,7 +2424,7 @@ return view.extend({
 			'data-theme': 'dark' });
 		root.innerHTML = MARKUP;
 		var link = E('link', { 'rel': 'stylesheet', 'type': 'text/css',
-			'href': L.resource('narcic/narcic-v173.css') + '?v=1.0.73' });
+			'href': L.resource('narcic/narcic-v174.css') + '?v=1.0.74' });
 		var wrap = E('div', {}, [link, root]);
 		setTimeout(function() { initPanel(root); nrcApplyI18n(root); }, 0);
 		return wrap;
