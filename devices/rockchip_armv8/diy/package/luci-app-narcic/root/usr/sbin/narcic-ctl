@@ -95,7 +95,7 @@ wan_ip(){ ip -4 addr show dev "$(ip route show default 2>/dev/null | awk '{print
 aether_pid(){ pidof aether 2>/dev/null; }
 port_open(){ netstat -lnt 2>/dev/null | grep -q '127.0.0.1:1819' || ss -lnt 2>/dev/null | grep -q ':1819'; }
 active_socks_port(){ _p=$(cat /tmp/narcic/active-socks-port 2>/dev/null); case "$_p" in 1819|1822) echo "$_p";; *) echo 1819;; esac; }
-exit_ip(){ curl -4 -s --max-time 8 --socks5-hostname 127.0.0.1:$(active_socks_port) https://api4.ipify.org 2>/dev/null; }
+exit_ip(){ _eip=$(curl -4 -s --max-time 8 --socks5-hostname 127.0.0.1:$(active_socks_port) https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null | sed -n 's/^ip=//p'); [ -n "$_eip" ] || _eip=$(curl -4 -s --max-time 8 --socks5-hostname 127.0.0.1:$(active_socks_port) https://api4.ipify.org 2>/dev/null); printf '%s' "$_eip"; }
 connected(){ port_open && [ -n "$(aether_pid)" ]; }
 xray_pid(){ _p=$(cat /tmp/narcic/xray.pid 2>/dev/null); [ -n "$_p" ] && kill -0 "$_p" 2>/dev/null && echo "$_p"; }
 xray_connected(){ port_open && [ -n "$(xray_pid)" ]; }
@@ -670,6 +670,7 @@ case "$1" in
   dns_candidate(){
     _extra='.'
     case "$1" in
+      ws-dns) _srv='{"type":"udp","tag":"chain","server":"10.255.255.1","server_port":53,"detour":"aether"}';;
       udp-route) _srv='{"type":"tcp","tag":"chain","server":"8.8.8.8","server_port":53,"detour":"aether"}'
         _extra='.route.rules=[{"inbound":["dns-in"],"outbound":"aether"}]+(.route.rules|map(if .action=="hijack-dns" and (.inbound//null)!=null then .inbound=["dns-in-tcp"] else . end)) | (.inbounds[]|select(.tag=="dns-in")|.override_address)="8.8.8.8"';;
       doh-google-hosts) _srv='{"type":"https","tag":"chain","server":"dns.google","server_port":443,"path":"/dns-query","detour":"aether","domain_resolver":"bootstrap","tls":{"enabled":true,"server_name":"dns.google"}}'
@@ -685,7 +686,7 @@ case "$1" in
     # socks-in 18080 for chain acceptance.
     jq --argjson srv "$_srv" --argjson route_port "$_route_port" ".dns.servers=[\$srv] | .dns.final=\"chain\" | .route.default_domain_resolver=\"chain\" | .log={\"level\":\"debug\",\"output\":\"/tmp/narcic/singbox.log\",\"timestamp\":true} | (.outbounds[]|select(.tag==\"aether\")|.connect_timeout)=\"10s\" | (.outbounds[]|select(.tag==\"aether\")|.server_port)=\$route_port | .inbounds += [{\"type\":\"socks\",\"tag\":\"accept-in\",\"listen\":\"127.0.0.1\",\"listen_port\":18080}] | $_extra" /tmp/narcic/singbox-base.json >/tmp/narcic/singbox.json 2>/dev/null
   }
-  if [ $_use_cands = 1 ]; then _cands="udp-route doh-google-hosts doh-cf-hosts tcp-google udp-google"; else _cands="base"; fi
+  if [ $_use_cands = 1 ]; then if [ "$ROUTE_NAME" = Windscribe ]; then _cands="ws-dns udp-route doh-google-hosts doh-cf-hosts tcp-google udp-google"; else _cands="udp-route doh-google-hosts doh-cf-hosts tcp-google udp-google"; fi; else _cands="base"; fi
   _dns_chosen=""
   if [ $_use_cands = 1 ]; then carrier_probe; fi
   for _cand in $_cands; do
@@ -796,7 +797,14 @@ NFT
   # also waited the Aether core + sing-box background jobs of this
   # shell and hung at 88% forever on Reza's R2S (gool NL exit OK).
   rm -f /tmp/narcic/dns1 /tmp/narcic/dns2 /tmp/narcic/dns3
-  if [ "$_dns_chosen" = udp-route ]; then
+  if [ "$ROUTE_NAME" = Windscribe ]; then
+    # Windscribe WG inside Aether: parallel DNS probes overload the
+    # nested tunnel and time out although single queries answer.
+    # Sequential with more bounded retries, same real-answer gate.
+    dns_probe youtube.com 4; echo $? >/tmp/narcic/dns1
+    dns_probe www.youtube.com 4; echo $? >/tmp/narcic/dns2
+    dns_probe redirector.googlevideo.com 4; echo $? >/tmp/narcic/dns3
+  elif [ "$_dns_chosen" = udp-route ]; then
     ( dns_probe_udp youtube.com 2; echo $? >/tmp/narcic/dns1 ) & _dp1=$!
     ( dns_probe_udp www.youtube.com 2; echo $? >/tmp/narcic/dns2 ) & _dp2=$!
     ( dns_probe_udp redirector.googlevideo.com 2; echo $? >/tmp/narcic/dns3 ) & _dp3=$!
@@ -805,7 +813,7 @@ NFT
     ( dns_probe www.youtube.com 2; echo $? >/tmp/narcic/dns2 ) & _dp2=$!
     ( dns_probe redirector.googlevideo.com 2; echo $? >/tmp/narcic/dns3 ) & _dp3=$!
   fi
-  wait "$_dp1" 2>/dev/null; wait "$_dp2" 2>/dev/null; wait "$_dp3" 2>/dev/null
+  [ "$ROUTE_NAME" = Windscribe ] || { wait "$_dp1" 2>/dev/null; wait "$_dp2" 2>/dev/null; wait "$_dp3" 2>/dev/null; }
   [ "$(cat /tmp/narcic/dns1 2>/dev/null)" = 0 ] && [ "$(cat /tmp/narcic/dns2 2>/dev/null)" = 0 ] && [ "$(cat /tmp/narcic/dns3 2>/dev/null)" = 0 ] || dns_ok=0
   if [ $dns_ok != 1 ]; then
     dns_diag
@@ -1385,8 +1393,13 @@ engine_clean_stop(){ # $1=reason
   log_add INFO shield "clean stop done (${1:-shield}): engines stopped, routing/DNS cleared"
 }
 shield_verify(){ # real traffic gate before Connected
-  _vex=$(exit_ip)
-  _vyt=$(curl -s -o /dev/null --max-time 10 --socks5-hostname 127.0.0.1:$(active_socks_port) -w '%{http_code}' https://www.youtube.com/generate_204 2>/dev/null)
+  _vex=""; _vyt=""; _vi=0
+  while [ $_vi -lt 6 ]; do
+    [ -n "$_vex" ] || _vex=$(exit_ip)
+    case "$_vyt" in 200|204|301|302) ;; *) _vyt=$(curl -s -o /dev/null --max-time 10 --socks5-hostname 127.0.0.1:$(active_socks_port) -w '%{http_code}' https://www.youtube.com/generate_204 2>/dev/null);; esac
+    [ -n "$_vex" ] && case "$_vyt" in 200|204|301|302) break;; esac
+    _vi=$((_vi+1)); sleep 5
+  done
   case "$_vyt" in 200|204|301|302) ;; *) log_add ERROR shield "verify failed: YouTube=${_vyt:-none} exit=${_vex:-none}; no connected claim"; return 1;; esac
   [ -n "$_vex" ] || { log_add ERROR shield "verify failed: no exit IP; no connected claim"; return 1; }
   printf '%s' "$_vex" >/tmp/narcic/exit_ip
@@ -1459,9 +1472,20 @@ ws_connect(){
   /usr/bin/xray run -c /tmp/narcic/ws-xray.json >>/tmp/narcic/ws-run.log 2>&1 &
   echo $! >/tmp/narcic/xray.pid; echo windscribe >/tmp/narcic/ws-active; echo "$_sport" >/tmp/narcic/active-socks-port
   _i=0; while [ $_i -lt 15 ]; do netstat -lnt 2>/dev/null | grep -q "127.0.0.1:$_sport" && break; sleep 1; _i=$((_i+1)); done
-  _ex=$(curl -4 -s --max-time 15 --socks5-hostname 127.0.0.1:$_sport https://api4.ipify.org 2>/dev/null)
-  _yt=$(curl -s -o /dev/null --max-time 15 --socks5-hostname 127.0.0.1:$_sport -w '%{http_code}' https://www.youtube.com/generate_204 2>/dev/null)
-  case "$_yt" in 200|204|301|302) ;; *) _yt_ok=0;; esac
+  # WG handshake through Aether SOCKS UDP can take >15s; retry real
+  # traffic, and do not depend on one exit-IP service (ipify may not
+  # answer while YouTube already passes through Windscribe).
+  _ex=""; _yt=""; _yt_ok=0; _wi=0; _ex_seen=""; _yt_seen=0
+  while [ $_wi -lt 8 ]; do
+    _ex=$(curl -4 -s --max-time 10 --socks5-hostname 127.0.0.1:$_sport https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null | sed -n 's/^ip=//p')
+    [ -n "$_ex" ] || _ex=$(curl -4 -s --max-time 10 --socks5-hostname 127.0.0.1:$_sport https://api4.ipify.org 2>/dev/null)
+    _yt=$(curl -s -o /dev/null --max-time 10 --socks5-hostname 127.0.0.1:$_sport -w '%{http_code}' https://www.youtube.com/generate_204 2>/dev/null)
+    case "$_yt" in 200|204|301|302) _yt_ok=1; _yt_seen=1;; *) _yt_ok=0;; esac
+    [ -n "$_ex" ] && _ex_seen="$_ex"
+    if [ -n "$_ex_seen" ] && [ "$_yt_seen" = 1 ]; then _ex="$_ex_seen"; _yt_ok=1; break; fi
+    progress $((50+_wi*3)) "در حال اتصال؛ انتظار handshake و ترافیک واقعی Windscribe"; log_add INFO windscribe "waiting Windscribe handshake/traffic try=$((_wi+1)) exit=$([ -n "$_ex" ] && echo yes || echo no) youtube=${_yt:-none}"
+    _wi=$((_wi+1)); sleep 5
+  done
   if [ -z "$_ex" ] || [ "${_yt_ok:-1}" = 0 ]; then
     echo "Windscribe started but real traffic failed (exit=${_ex:-none} YouTube=${_yt:-none}) chain=$_chain carrier=$_carrier - not connected; if Aether SOCKS UDP is blocked, WireGuard handshake cannot pass"
     log_add ERROR windscribe "real traffic check failed youtube=${_yt:-none} chain=$_chain carrier=$_carrier; no connected claim, cleaning Windscribe+Aether carrier"
@@ -2150,7 +2174,7 @@ case "$1" in restart-bg) act=shield-connect-$_eng; pidf=/tmp/narcic/connect.pid;
  status-json)
    watchdog_launch
    exit_info_refresh
-   ex=$(cat /tmp/narcic/exit_ip 2>/dev/null); exloc=$(cat /tmp/narcic/exit_loc 2>/dev/null); excity=$(cat /tmp/narcic/exit_city 2>/dev/null | tr -d '"\\'); exorg=$(cat /tmp/narcic/exit_org 2>/dev/null | tr -d '"\\'); wan=$(wan_ip); en=0; eng=$(dashboard_engine); prof=$eng; xa=0; xx=0; connected && xa=1; xray_connected && xx=1; if [ "$xx" = 1 ]; then eng=xray; prof=xray; elif [ "$xa" = 1 ]; then eng=aether; prof=aether; fi; connected_any && [ -n "$ex" ] && en=1; case "$(cat /tmp/narcic/connect-status 2>/dev/null)" in connecting:*) en=0;; esac; if [ -s /tmp/narcic/wg-active ]; then eng=wireguard; prof=$(cat /tmp/narcic/wg-active); [ -n "$ex" ] && en=1; fi
+   ex=$(cat /tmp/narcic/exit_ip 2>/dev/null); exloc=$(cat /tmp/narcic/exit_loc 2>/dev/null); excity=$(cat /tmp/narcic/exit_city 2>/dev/null | tr -d '"\\'); exorg=$(cat /tmp/narcic/exit_org 2>/dev/null | tr -d '"\\'); wan=$(wan_ip); en=0; eng=$(dashboard_engine); prof=$eng; xa=0; xx=0; connected && xa=1; xray_connected && xx=1; if [ -f /tmp/narcic/ws-active ]; then eng=windscribe; prof=windscribe; elif [ "$xx" = 1 ]; then eng=xray; prof=xray; elif [ "$xa" = 1 ]; then eng=aether; prof=aether; fi; connected_any && [ -n "$ex" ] && en=1; case "$(cat /tmp/narcic/connect-status 2>/dev/null)" in connecting:*) en=0;; esac; if [ -s /tmp/narcic/wg-active ]; then eng=wireguard; prof=$(cat /tmp/narcic/wg-active); [ -n "$ex" ] && en=1; fi
    since=$(cat /tmp/narcic/since 2>/dev/null || echo 0); now=$(date +%s); up=0; [ "$since" -gt 0 ] && up=$((now-since))
    temp=$(cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null); [ -n "$temp" ] && temp=$((temp/1000)) || temp=0
    # br-lan counters: field2 = received FROM LAN clients (their upload),
