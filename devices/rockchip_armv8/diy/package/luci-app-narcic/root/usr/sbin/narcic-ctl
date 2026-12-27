@@ -672,7 +672,11 @@ case "$1" in
     case "$1" in
       ws-dns) _srv='{"type":"udp","tag":"chain","server":"10.255.255.1","server_port":53,"detour":"aether"}';;
       udp-route) _srv='{"type":"tcp","tag":"chain","server":"8.8.8.8","server_port":53,"detour":"aether"}'
-        _extra='.route.rules=[{"inbound":["dns-in"],"outbound":"aether"}]+(.route.rules|map(if .action=="hijack-dns" and (.inbound//null)!=null then .inbound=["dns-in-tcp"] else . end)) | (.inbounds[]|select(.tag=="dns-in")|.override_address)="8.8.8.8"';;
+        # v1.0.93: LAN DNS must stay hijack-dns so sing-box
+        # strategy ipv4_only applies. The old direct override
+        # returned AAAA to LAN while IPv6 forwarding is rejected,
+        # so YouTube loaded briefly then stalled/flapped.
+        _extra='.';;
       doh-google-hosts) _srv='{"type":"https","tag":"chain","server":"dns.google","server_port":443,"path":"/dns-query","detour":"aether","domain_resolver":"bootstrap","tls":{"enabled":true,"server_name":"dns.google"}}'
         _extra='.dns.servers+=[{"type":"hosts","tag":"bootstrap","predefined":{"dns.google":["8.8.8.8","8.8.4.4"]}}]';;
       doh-cf-hosts) _srv='{"type":"https","tag":"chain","server":"cloudflare-dns.com","server_port":443,"path":"/dns-query","detour":"aether","domain_resolver":"bootstrap","tls":{"enabled":true,"server_name":"cloudflare-dns.com"}}'
@@ -2456,6 +2460,9 @@ case "$1" in restart-bg) act=shield-connect-$_eng; pidf=/tmp/narcic/connect.pid;
    # chip stay on after Muse disconnected. Connected only if an rpcd
    # session for user "muse" exists, or a heartbeat <180s old.
    _conn=0
+   # v1.0.93 honest monitor: a real tailscaled SSH child session
+   # (Muse actually connected now), not pairing/heartbeat alone.
+   if ps w 2>/dev/null | grep -q '[t]ailscaled be-child ssh --'; then _conn=1; fi
    if command -v ubus >/dev/null && ubus call session list 2>/dev/null | grep -q '"username": "muse"'; then _conn=1; fi
    if [ "$_conn" = 0 ] && [ -f /tmp/narcic/claude-heartbeat ]; then
      _hb=$(cat /tmp/narcic/claude-heartbeat 2>/dev/null); case "$_hb" in ''|*[!0-9]*) _hb=0;; esac
@@ -2472,10 +2479,13 @@ case "$1" in restart-bg) act=shield-connect-$_eng; pidf=/tmp/narcic/connect.pid;
      _lfa=$(cut -d'|' -f2 /tmp/narcic/claude-last); _len=$(cut -d'|' -f3 /tmp/narcic/claude-last); _rc=$(cut -d'|' -f4 /tmp/narcic/claude-last)
      if [ "$_rc" = 0 ]; then _last="$_lfa — موفق"; _lasten="$_len Success"; else _last="$_lfa — ناموفق"; _lasten="$_len Failed"; fi
    fi
-   _cs=$(cat /tmp/narcic/connect-status 2>/dev/null); _pct=18
+   # stale claude-now (>180s, no live session) is not current work
+   if [ -f /tmp/narcic/claude-now ]; then _nts=$(cut -d'|' -f1 /tmp/narcic/claude-now); case "$_nts" in ''|*[!0-9]*) _nts=0;; esac
+     if [ "$_conn" = 0 ] && [ $(( $(date +%s)-_nts )) -gt 180 ]; then _now='کاری در حال انجام نیست'; _nowen='Idle'; _since=''; fi; fi
+   _cs=$(cat /tmp/narcic/connect-status 2>/dev/null); _pct=''
    case "$_cs" in connecting:[0-9]*:*) _pct=$(printf '%s' "$_cs" | cut -d: -f2); _stage=$(printf '%s' "$_cs" | cut -d: -f3-); [ -f /tmp/narcic/claude-now ] && _now="$_now — $_stage ${_pct}%";;
      ok:*) _pct=100;; esac
-   [ -f /tmp/narcic/claude-now ] || _pct=18
+   [ -f /tmp/narcic/claude-now ] || _pct=''
    if [ -s /tmp/narcic/claude-pct ]; then _cp=$(cat /tmp/narcic/claude-pct); case "$_cp" in [0-9]|[0-9][0-9]|100) _pct=$_cp;; esac; fi
    _us=$(cat /tmp/narcic/update.status 2>/dev/null); case "$_us" in downloading\ *|installing\ *) _up=$(echo "$_us" | awk '{print $3}'); case "$_up" in [0-9]*%) _pct=${_up%\%};; esac;; esac
    printf '%s|%s|%s|%s|%s|%s|%s\n' "$_conn" "$_now" "$_nowen" "$_since" "$_last" "$_lasten" "$_pct" ;;
