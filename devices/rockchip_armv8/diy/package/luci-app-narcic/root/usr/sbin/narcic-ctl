@@ -348,6 +348,77 @@ xray_log(){
   echo "=== Narcic xray lines ==="; grep -i "xray" "$LOGF" 2>/dev/null | tail -n 30
 }
 
+
+# --- Xray subscription (v1.0.61, NarcicGateway SubscriptionParser) ---
+# Fetch URL -> extractLinks: direct supported lines first, else whole
+# body base64, else per-line base64. Links stored ONLY on router in
+# /etc/narcic/profiles/ (preserved by online update), chmod 600.
+# Subscription URL/config links are never logged.
+# XRAY_SUB_EXTRACT_BEGIN
+xray_sub_b64d(){
+  _s=$(printf '%s' "$1" | tr -d ' \t\r\n' | tr '_-' '/+')
+  _m=$((${#_s} % 4)); [ "$_m" = 2 ] && _s="${_s}=="; [ "$_m" = 3 ] && _s="${_s}="
+  printf '%s' "$_s" | base64 -d 2>/dev/null
+}
+xray_sub_extract(){ # in out
+  _re='^(vless|vmess|trojan|ss|shadowsocks|socks|socks5|http)://'
+  tr -d '\r' <"$1" | sed 's/^[ \t]*//;s/[ \t]*$//' | grep -E "$_re" >"$2" 2>/dev/null
+  [ -s "$2" ] && return 0
+  xray_sub_b64d "$(cat "$1")" | tr -d '\r' | sed 's/^[ \t]*//;s/[ \t]*$//' | grep -E "$_re" >"$2" 2>/dev/null
+  [ -s "$2" ] && return 0
+  : >"$2"
+  while IFS= read -r _line; do
+    _line=$(printf '%s' "$_line" | sed 's/^[ \t]*//;s/[ \t\r]*$//')
+    [ -n "$_line" ] || continue
+    if printf '%s' "$_line" | grep -qE "$_re"; then printf '%s\n' "$_line" >>"$2"
+    else xray_sub_b64d "$_line" | tr -d '\r' | sed 's/^[ \t]*//;s/[ \t]*$//' | grep -E "$_re" >>"$2" 2>/dev/null; fi
+  done <"$1"
+  [ -s "$2" ]
+}
+# XRAY_SUB_EXTRACT_END
+xray_sub_save(){
+  _f=/tmp/narcic-xray-sub.txt; [ -f "$_f" ] || { echo "Subscription file missing"; return 1; }
+  _u=$(sed -n '1p' "$_f" | tr -d '\r' | sed 's/^[ \t]*//;s/[ \t]*$//')
+  case "$_u" in http://*|https://*) ;; *) echo "Subscription link must start with http:// or https://"; return 1;; esac
+  uci set "narcic.main.xray_sub_url=$_u"; uci commit narcic
+  log_add INFO xray "Xray subscription link saved on router"
+  echo "Subscription link saved"
+}
+xray_sub_fetch(){
+  _u=$(uci_get xray_sub_url)
+  [ -n "$_u" ] || { echo "Subscription link is empty - paste it first"; return 1; }
+  mkdir -p /tmp/narcic /etc/narcic/profiles
+  _raw=/tmp/narcic/xray-sub-raw.txt; _out=/tmp/narcic/xray-sub-links.txt; rm -f "$_raw" "$_out"
+  if ! curl -fsSL --max-time 30 -A 'NarcicGateway/4.3.9' "$_u" -o "$_raw" 2>/tmp/narcic/xray-sub-curl.log; then
+    # NarcicGateway fetch tries the tunnel SOCKS too (filtered subs).
+    if port_open; then curl -fsSL --max-time 30 -A 'NarcicGateway/4.3.9' --socks5-hostname 127.0.0.1:1819 "$_u" -o "$_raw" 2>>/tmp/narcic/xray-sub-curl.log; fi
+  fi
+  if [ ! -s "$_raw" ]; then
+    echo "Subscription download failed (check link/internet): $(tail -n 1 /tmp/narcic/xray-sub-curl.log 2>/dev/null | sed -E 's#https?://[^ ]+#[url]#g')"
+    log_add ERROR xray "subscription download failed"
+    return 1
+  fi
+  if ! xray_sub_extract "$_raw" "$_out"; then
+    echo "Subscription downloaded but no supported config links found (vless/vmess/trojan/ss/socks/http, plain or base64)"
+    log_add ERROR xray "subscription had no supported config links"
+    rm -f "$_raw"; return 1
+  fi
+  rm -f "$_raw"
+  cp "$_out" /etc/narcic/profiles/xray-sub.txt; chmod 600 /etc/narcic/profiles/xray-sub.txt
+  _n=$(grep -c . /etc/narcic/profiles/xray-sub.txt)
+  uci set "narcic.main.xray_sub_count=$_n"; uci set "narcic.main.xray_sub_updated=$(date +%s)"; uci commit narcic
+  log_add INFO xray "Xray subscription updated: $_n configs"
+  echo "Subscription updated: $_n configs"
+}
+xray_sub_list(){
+  if [ -s /etc/narcic/profiles/xray-sub.txt ]; then cat /etc/narcic/profiles/xray-sub.txt
+  else echo "SUB_EMPTY"; fi
+}
+xray_sub_status(){
+  _n=0; [ -s /etc/narcic/profiles/xray-sub.txt ] && _n=$(grep -c . /etc/narcic/profiles/xray-sub.txt)
+  echo "subscription url=$([ -n "$(uci_get xray_sub_url)" ] && echo set || echo empty) configs=$_n updated=$(uci_get xray_sub_updated)"
+}
+
 routing_up(){
   ROUTE_CFG=${ROUTE_CFG:-/etc/narcic/singbox.json}; ROUTE_SOCKS=${ROUTE_SOCKS:-1819}; ROUTE_NAME=${ROUTE_NAME:-Aether}
   # Transparent LAN -> sing-box REDIRECT (TCP) + DNS redirect (UDP/53)
@@ -1721,6 +1792,10 @@ case "$1" in
  xray-status) xray_status ;;
  xray-log) xray_log ;;
  xray-version) /usr/bin/xray version 2>/dev/null | head -1 ;;
+ xray-sub-save) xray_sub_save ;;
+ xray-sub-fetch) xray_sub_fetch ;;
+ xray-sub-list) xray_sub_list ;;
+ xray-sub-status) xray_sub_status ;;
  status-json)
    watchdog_launch
    exit_info_refresh
