@@ -267,19 +267,19 @@ xray_gen_config(){
       outbounds:[(
         {tag:"proxy",protocol:$proto,
          settings:(
-           if $proto=="vless" then {vnext:[{address:env.XR_ADDRESS,port:n(env.XR_PORT;443),users:[{id:env.XR_USERID,encryption:(env.XR_ENCRYPTION//"none")} + (if env.XR_FLOW!="" then {flow:env.XR_FLOW} else {} end)]}]}
-           elif $proto=="vmess" then {vnext:[{address:env.XR_ADDRESS,port:n(env.XR_PORT;443),users:[{id:env.XR_USERID,alterId:n(env.XR_ALTERID;0),security:(env.XR_VMESS_SECURITY//"auto")}]}]}
-           elif $proto=="trojan" then {servers:[{address:env.XR_ADDRESS,port:n(env.XR_PORT;443),password:env.XR_USERID}]}
-           elif $proto=="shadowsocks" then {servers:[{address:env.XR_ADDRESS,port:n(env.XR_PORT;443),method:env.XR_SS_METHOD,password:env.XR_USERID}]}
-           elif $proto=="socks" then {servers:[{address:env.XR_ADDRESS,port:n(env.XR_PORT;1080),users:(if env.XR_USERNAME!="" then [{user:env.XR_USERNAME,pass:env.XR_USERID}] else [] end)}]}
-           elif $proto=="http" then {servers:[{address:env.XR_ADDRESS,port:n(env.XR_PORT;80),users:(if env.XR_USERNAME!="" then [{user:env.XR_USERNAME,pass:env.XR_USERID}] else [] end)}]}
+           if $proto=="vless" then ({address:env.XR_ADDRESS,port:n(env.XR_PORT;443),id:env.XR_USERID,encryption:(env.XR_ENCRYPTION//"none")} + (if env.XR_FLOW!="" then {flow:env.XR_FLOW} else {} end) + (if env.XR_MUX=="1" then {multiplex:{maxInnerConns:n(env.XR_MUX_CONC;8),xudpMaxInnerConns:n(env.XR_MUX_XUDP;16)}} else {} end))
+           elif $proto=="vmess" then ({address:env.XR_ADDRESS,port:n(env.XR_PORT;443),id:env.XR_USERID,alterId:n(env.XR_ALTERID;0),security:(env.XR_VMESS_SECURITY//"auto")} + (if env.XR_MUX=="1" then {multiplex:{maxInnerConns:n(env.XR_MUX_CONC;8),xudpMaxInnerConns:n(env.XR_MUX_XUDP;16)}} else {} end))
+           elif $proto=="trojan" then {address:env.XR_ADDRESS,port:n(env.XR_PORT;443),password:env.XR_USERID}
+           elif $proto=="shadowsocks" then {address:env.XR_ADDRESS,port:n(env.XR_PORT;443),method:env.XR_SS_METHOD,password:env.XR_USERID}
+           elif $proto=="socks" then ({address:env.XR_ADDRESS,port:n(env.XR_PORT;1080)} + (if env.XR_USERNAME!="" then {user:env.XR_USERNAME,pass:env.XR_USERID} else {} end))
+           elif $proto=="http" then ({address:env.XR_ADDRESS,port:n(env.XR_PORT;80)} + (if env.XR_USERNAME!="" then {user:env.XR_USERNAME,pass:env.XR_USERID} else {} end))
            else error("unsupported protocol") end),
          streamSettings:({
            network:$net,
            security:(if $sec=="" then "none" else $sec end),
            tlsSettings:(if $sec=="tls" then ({serverName:env.XR_SNI,fingerprint:env.XR_FINGERPRINT,alpn:(if env.XR_ALPN!="" then (env.XR_ALPN|split(",")) else null end),allowInsecure:(env.XR_INSECURE=="1"),echConfigList:env.XR_ECH,cipherSuites:env.XR_CIPHERS}|clean) else null end),
            realitySettings:(if $sec=="reality" then ({serverName:env.XR_SNI,fingerprint:env.XR_FINGERPRINT,publicKey:env.XR_PUBLICKEY,shortId:env.XR_SHORTID,spiderX:env.XR_SPIDERX}|clean) else null end),
-           wsSettings:(if $net=="ws" then ({path:env.XR_PATH,headers:(if env.XR_HOST!="" then {Host:env.XR_HOST} else null end)}|clean) else null end),
+           wsSettings:(if $net=="ws" then ({path:env.XR_PATH,host:env.XR_HOST}|clean) else null end),
            grpcSettings:(if $net=="grpc" then ({serviceName:env.XR_SERVICE,multiMode:(env.XR_MODE=="multi"),authority:env.XR_AUTHORITY}|clean) else null end),
            xhttpSettings:(if $net=="xhttp" then ({path:env.XR_PATH,host:env.XR_HOST,mode:env.XR_MODE,extra:(try (env.XR_XHTTP_EXTRA|fromjson) catch null)}|clean) else null end),
            httpupgradeSettings:(if $net=="httpupgrade" then ({path:env.XR_PATH,host:env.XR_HOST}|clean) else null end),
@@ -288,7 +288,6 @@ xray_gen_config(){
            sockopt:(if env.XR_DIALMODE!="" then {dialMode:env.XR_DIALMODE} else null end),
            finalmask:(try (env.XR_FINALMASK|fromjson) catch null)
          }|clean),
-         mux:(if env.XR_MUX=="1" then {enabled:true,concurrency:n(env.XR_MUX_CONC;8),xudpConcurrency:n(env.XR_MUX_XUDP;16),xudpProxyUDP443:"reject"} else null end)
         }|clean
       ),{tag:"direct",protocol:"freedom"}],
       routing:{domainStrategy:(env.XR_DOMAIN_STRATEGY//"AsIs")}
@@ -321,7 +320,7 @@ xray_connect(){
   [ -n "$(uci_get xray_userid)" ] || [ "$(uci_get xray_protocol)" = socks ] || [ "$(uci_get xray_protocol)" = http ] || { echo "Xray userId/password is empty"; return 1; }
   if ! xray_gen_config; then echo "Xray config generation failed: $(tail -n 2 /tmp/narcic/xray-gen.log)"; log_add ERROR xray "config generation failed"; return 1; fi
   if ! /usr/bin/xray run -test -c /tmp/narcic/xray.json >/tmp/narcic/xray-check.log 2>&1; then
-    echo "Xray config rejected by core: $(tail -n 3 /tmp/narcic/xray-check.log | tr '\n' ' ')"
+    echo "Xray config rejected by core: $(grep -v '(Warning)' /tmp/narcic/xray-check.log | tail -n 3 | tr '\n' ' ')"
     log_add ERROR xray "config rejected by patterniha core"
     return 1
   fi
