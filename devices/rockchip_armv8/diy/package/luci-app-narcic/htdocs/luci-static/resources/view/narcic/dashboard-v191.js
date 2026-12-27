@@ -1845,7 +1845,7 @@ function initPanel(root) {
 				.forEach(function(s){
 					var d=document.createElement('div');d.className='eng-row';
 					if(String(s.id)===String(wsState.selected))d.style.background='rgba(56,189,248,.15)';
-					d.innerHTML='<div style="flex:1"><b></b><div class="note">Windscribe · WireGuard · '+s.load+'%</div></div>'
+					d.innerHTML=(s.cc&&s.cc.length===2?'<img alt="'+s.cc+'" width="48" height="36" loading="lazy" style="border-radius:4px;vertical-align:middle;margin-inline-end:10px;flex:none" src="https://flagcdn.com/w80/'+s.cc.toLowerCase()+'.png" onerror="this.style.display=\'none\'">':'')+'<div style="flex:1"><b></b><div class="note">Windscribe · WireGuard · '+s.load+'%</div></div>'
 					+'<span class="note ws-ping"></span><button class="btn sm" type="button">⚡</button>';
 					d.querySelector('b').textContent=(s.cc?s.cc+' ':'')+s.city+' · '+s.nick;
 					d.addEventListener('click',function(ev){
