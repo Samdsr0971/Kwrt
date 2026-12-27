@@ -307,9 +307,13 @@ xray_disconnect(){
   sleep 1; [ -n "$_pid" ] && kill -9 "$_pid" 2>/dev/null; rm -f /tmp/narcic/xray.pid
   routing_down; rm -f /tmp/narcic/exit_ip /tmp/narcic/exit_loc /tmp/narcic/since
   conn_status 'idle:'
-  [ "$(uci_get kill_switch)" = 1 ] && killswitch_on || killswitch_off
-  log_add INFO xray "Xray disconnected by user"
-  echo "Xray disconnected"
+  # Manual disconnect (Reza 2026-12-27): direct LAN/dongle internet
+  # must return. Kill Switch guards unexpected tunnel drops while
+  # enabled; it must not block after the user disconnects on purpose.
+  # The kill_switch setting itself is preserved unchanged.
+  killswitch_off
+  log_add INFO xray "Xray disconnected by user; direct internet restored (kill switch setting kept for unexpected drops)"
+  echo "Xray disconnected - direct internet restored"
 }
 xray_connect(){
   [ -x /usr/bin/xray ] || { echo "Xray core missing"; log_add ERROR xray "connect failed: core missing"; return 1; }
@@ -1243,7 +1247,13 @@ kill_connect_bg(){
   rm -f /tmp/narcic/connect.pid /tmp/narcic/scan.pid
 }
 stop_all(){
-  if [ "$1" != keep-watchdog ]; then rm -f /tmp/narcic/watchdog.want; _wp=$(cat /tmp/narcic/watchdog.pid 2>/dev/null); [ -n "$_wp" ] && kill "$_wp" 2>/dev/null; rm -f /tmp/narcic/watchdog.pid; kill_connect_bg; fi; conn_status 'idle:'; routing_down; [ "$(uci_get kill_switch)" = 1 ] && { killswitch_on; log_add WARN killswitch "kill switch armed/blocked after disconnect (toggle off to release)"; } || killswitch_off; killall aether psiphon-tunnel-core lyrebird 2>/dev/null; rm -f /tmp/narcic/exit_ip /tmp/narcic/exit_loc /tmp/narcic/since /tmp/narcic/ping_ms /tmp/narcic/wg-active; uci set narcic.main.enabled=0; uci commit narcic; log_add INFO narcic "stopped"; echo "$(msg 'Disconnected' 'قطع شد')"; }
+  # $1=manual: user pressed disconnect -> direct internet returns even
+  # if Kill Switch is on (Reza 2026-12-27: disconnect left no internet
+  # because stop armed the kill switch with only a plain "disconnected"
+  # message). Kill Switch still guards unexpected drops/failures and
+  # its setting is preserved. Internal stop (restart/scan/update)
+  # keeps the old armed behaviour until tunnel re-verifies.
+  if [ "$1" != keep-watchdog ]; then rm -f /tmp/narcic/watchdog.want; _wp=$(cat /tmp/narcic/watchdog.pid 2>/dev/null); [ -n "$_wp" ] && kill "$_wp" 2>/dev/null; rm -f /tmp/narcic/watchdog.pid; kill_connect_bg; fi; conn_status 'idle:'; routing_down; if [ "$1" = manual ]; then killswitch_off; log_add INFO killswitch "manual disconnect: direct LAN/dongle internet restored (kill switch setting kept for unexpected drops)"; elif [ "$(uci_get kill_switch)" = 1 ]; then killswitch_on; log_add WARN killswitch "kill switch armed/blocked after internal stop until tunnel re-verifies"; else killswitch_off; fi; killall aether psiphon-tunnel-core lyrebird 2>/dev/null; rm -f /tmp/narcic/exit_ip /tmp/narcic/exit_loc /tmp/narcic/since /tmp/narcic/ping_ms /tmp/narcic/wg-active; uci set narcic.main.enabled=0; uci commit narcic; log_add INFO narcic "stopped"; if [ "$1" = manual ]; then echo "$(msg 'Disconnected - direct internet restored' 'قطع شد؛ اینترنت مستقیم برگشت')"; else echo "$(msg 'Disconnected' 'قطع شد')"; fi; }
 
 connect_flow(){
   if [ "$(uci_get aether_psiphon_tick)" = 1 ] && [ "$(uci_get aether_psiphon_mode)" = only ]; then
@@ -1772,7 +1782,7 @@ case "$1" in
    launch_bg "$act" "$pidf" || true
    if [ "$1" = scan-bg ]; then echo 'در حال اسکن…'; else echo 'در حال اتصال…'; fi ;;
  start|engine-connect) if [ -z "$2" ] || [ "$2" = aether ]; then connect_flow; else echo "$(msg 'This engine comes in a later stage; Stage 1 is Aether only' 'این موتور در مرحله بعد می‌آید؛ مرحله ۱ فقط Aether است')"; log_add WARN engine "engine $2 requested before its stage"; exit 1; fi ;;
- stop) stop_all ;;
+ stop) stop_all manual ;;
  watchdog-run) watchdog_run ;;
  restart) stop_all >/dev/null; start_aether ;;
  scan) scan_aether ;;
