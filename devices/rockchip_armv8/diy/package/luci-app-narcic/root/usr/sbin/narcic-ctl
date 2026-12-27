@@ -1250,27 +1250,14 @@ watchdog_probe(){
   [ "$_c" = 204 ]
 }
 watchdog_run(){
-  _fails=0; _slow=0; _lastrot=0
+  _fails=0
   log_add INFO watchdog "watchdog started (real-traffic probe every 25s, rotate gateway after 2 fails)"
   while [ -f /tmp/narcic/watchdog.want ] && [ "$(uci_get enabled)" = 1 ]; do
     sleep 25
     [ -f /tmp/narcic/watchdog.want ] || break
     _cp=$(cat /tmp/narcic/connect.pid 2>/dev/null)
     if [ -n "$_cp" ] && kill -0 "$_cp" 2>/dev/null; then continue; fi
-    if watchdog_probe; then _fails=0
-      # v1.0.71 quality: exit with ping >1100ms x3 = bad exit (Reza IN
-      # 1140-2812ms lag); reconnect same engine/settings for a better
-      # exit, at most once per 10 min, never loop.
-      _pm=$(ping_live 2>/dev/null | sed -n 's/.*"ms":\([0-9]*\).*/\1/p')
-      if [ -n "$_pm" ] && [ "$_pm" -gt 1100 ] 2>/dev/null; then _slow=$((_slow+1)); else _slow=0; fi
-      _now=$(date +%s)
-      if [ "$_slow" -ge 3 ] && [ $((_now-_lastrot)) -gt 600 ]; then
-        _lastrot=$_now; _slow=0
-        log_add WARN watchdog "exit ping ${_pm}ms too high x3; reconnecting same engine/settings for a better exit"
-        conn_status "connecting:پینگ خروج بالا بود؛ خودکار به خروج بهتر…"
-        shield_connect "$(dashboard_engine)" >>/tmp/narcic/connect.out 2>&1 || log_add WARN watchdog "quality reconnect failed; keeping current exit"
-      fi
-      continue; fi
+    if watchdog_probe; then _fails=0; continue; fi
     _fails=$((_fails+1))
     log_add WARN watchdog "tunnel real-traffic probe failed ($_fails/2); gateway may be dead"
     if [ "$_fails" -ge 2 ]; then
@@ -1884,7 +1871,7 @@ XEOF
   return 1
 }
 
-# v1.0.71 Bridge live activity (prototype 1): real backend record of the
+# v1.0.70 Bridge live activity (prototype 1): real backend record of the
 # current/last narcic-ctl action, shown on the Bridge page. No secrets.
 act_label(){ case "$1" in
  start|connect|dashboard-connect) echo 'در حال قطع و وصل موتور|Restarting engine';;
@@ -2214,18 +2201,22 @@ case "$1" in restart-bg) act=shield-connect-$_eng; pidf=/tmp/narcic/connect.pid;
    printf '%s|%s|%s|%s|%s|%s\n' "$_conn" "$_now" "$_nowen" "$_since" "$_last" "$_lasten" ;;
 
  bridge-status)
+   # v1.0.72 honest real state: connected is decided by the real
+   # tailnet IP, not by `tailscale status` exit code (that made the
+   # page say Disconnected while Muse was connected via Bridge).
    if ! command -v tailscale >/dev/null; then echo 'پل نصب نیست (tailscale در ایمیج نیست)'; exit 0; fi
-   if tailscale status >/tmp/narcic/ts-status.txt 2>&1; then
-     ip=$(tailscale ip -4 2>/dev/null | head -1)
-     if [ -n "$ip" ]; then
-       # Self-heal after boot/update: zone/nft may be missing if
-       # tailscale0 appeared after firewall reload.
-       if ! nft list table inet narcic_bridge >/dev/null 2>&1; then bridge_fw_apply; log_add INFO bridge "bridge firewall re-applied from status check (was missing after boot/update)"; fi
-       echo "متصل — IP خصوصی پل: $ip (hostname: narcic-r2s)"
-     else echo 'در حال اتصال به Tailscale…'; fi
-   else echo 'خاموش — Auth Key بچسبان و فعال‌کردن پل را بزن'; fi
+   ip=$(tailscale ip -4 2>/dev/null | head -1)
+   _keylen=0; [ -s "$BASE/tailscale/authkey" ] && _keylen=$(tr -d ' \t\r\n' < "$BASE/tailscale/authkey" | wc -c)
+   if [ -n "$ip" ]; then
+     if ! nft list table inet narcic_bridge >/dev/null 2>&1; then bridge_fw_apply; log_add INFO bridge "bridge firewall re-applied from status check (was missing after boot/update)"; fi
+     printf 'متصل — Muse کانکت شده (hostname: narcic-r2s)'
+   elif [ "$_keylen" -gt 0 ]; then printf 'در حال اتصال به Tailscale…'
+   else printf 'خاموش — Auth Key بچسبان و فعال‌کردن پل را بزن'; fi
+   if [ "$_keylen" -gt 0 ]; then printf ' · کلید پل: روی روتر ذخیره است (طول %s)' "$_keylen"
+   else printf ' · کلید پل: روی روتر ذخیره نشده است'; fi
    bridge_pair_restore
-   if [ -f "$BASE/tailscale/pairing" ]; then echo 'QR: معتبر است تا وقتی خودت باطلش کنی یا پل را خاموش کنی'; fi ;;
+   if [ -f "$BASE/tailscale/pairing" ]; then printf ' · QR: معتبر است تا وقتی خودت باطلش کنی یا پل را خاموش کنی'; fi
+   printf '\n' ;;
  bridge-up)
    ensure_time
    # Normalise paste: remove ALL whitespace/newlines (line-wrap safe).

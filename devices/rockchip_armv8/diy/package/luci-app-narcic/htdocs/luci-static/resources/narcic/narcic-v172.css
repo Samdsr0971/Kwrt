@@ -615,7 +615,7 @@ html[data-rail="pinned"] .nrc2[dir="ltr"] .sidebar{left:var(--rail-w-pinned,0px)
 
 .engine-select{display:flex;gap:6px;margin-top:8px}.eng-sel{flex:1;padding:7px 10px;border-radius:999px;border:1px solid var(--border,#ccc);background:transparent;color:inherit;cursor:pointer;font:inherit}.eng-sel.on{background:#16a34a;color:#fff;border-color:#16a34a;font-weight:700}
 
-/* v1.0.71 wide PC monitor fix: earlier .content{max-width:100%} overrode the
+/* v1.0.72 wide PC monitor fix: earlier .content{max-width:100%} overrode the
    1180px cap, so on ultrawide monitors every card stretched edge to edge.
    Cap content, centre it, keep cards/chart/engines at sane sizes. Mobile
    container rules below 820px are untouched. */
@@ -636,7 +636,7 @@ html[data-rail="pinned"] .nrc2[dir="ltr"] .sidebar{left:var(--rail-w-pinned,0px)
   .nrc2 .stat{max-height:none}
 }
 
-/* v1.0.71 Bridge live indicator — prototype 1 dark live bar (Reza chose 1) */
+/* v1.0.72 Bridge live indicator — prototype 1 dark live bar (Reza chose 1) */
 .nrc2 .bridge-live{background:#0a2233;border:1.5px solid #12b981;border-radius:16px;overflow:hidden;margin-bottom:18px;color:#e8f6f0}
 .nrc2 .bridge-live-head{background:#0b3d2e;padding:14px 20px;display:flex;align-items:center;gap:12px}
 .nrc2 .bridge-live-head b{font-size:19px;display:block}
@@ -653,7 +653,7 @@ html[data-rail="pinned"] .nrc2[dir="ltr"] .sidebar{left:var(--rail-w-pinned,0px)
 .nrc2 .bridge-live-last{display:flex;justify-content:space-between;gap:14px;flex-wrap:wrap;padding:12px 26px 16px;color:#9fd8c3}
 .nrc2 .bridge-live-last b{color:#e8f6f0}
 
-/* v1.0.71 anti-flicker: smooth in-place updates, no layout jump */
-.nrc2 .stat .val,.nrc2 .ping-head .val{font-variant-numeric:tabular-nums;transition:color .3s ease}
-.nrc2 .ping-chart-line,.nrc2 .ping-chart-area{transition:d .6s ease}
-.nrc2 .card{contain:layout style}
+/* v1.0.72 Muse connected chip beside Status / connection status */
+.nrc2 .muse-chip{border-color:var(--accent);color:var(--accent);font-weight:700}
+.nrc2 .muse-conn-badge{display:inline-flex;align-items:center;gap:6px;margin-inline-start:10px;padding:3px 10px;border:1px solid var(--accent);border-radius:99px;color:var(--accent);font-size:12px;font-weight:700;vertical-align:middle}
+.nrc2 .muse-conn-badge[hidden],.nrc2 .muse-chip[hidden]{display:none}
