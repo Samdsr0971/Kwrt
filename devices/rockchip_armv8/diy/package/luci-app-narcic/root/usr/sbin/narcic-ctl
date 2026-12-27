@@ -1250,14 +1250,27 @@ watchdog_probe(){
   [ "$_c" = 204 ]
 }
 watchdog_run(){
-  _fails=0
+  _fails=0; _slow=0; _lastrot=0
   log_add INFO watchdog "watchdog started (real-traffic probe every 25s, rotate gateway after 2 fails)"
   while [ -f /tmp/narcic/watchdog.want ] && [ "$(uci_get enabled)" = 1 ]; do
     sleep 25
     [ -f /tmp/narcic/watchdog.want ] || break
     _cp=$(cat /tmp/narcic/connect.pid 2>/dev/null)
     if [ -n "$_cp" ] && kill -0 "$_cp" 2>/dev/null; then continue; fi
-    if watchdog_probe; then _fails=0; continue; fi
+    if watchdog_probe; then _fails=0
+      # v1.0.71 quality: exit with ping >1100ms x3 = bad exit (Reza IN
+      # 1140-2812ms lag); reconnect same engine/settings for a better
+      # exit, at most once per 10 min, never loop.
+      _pm=$(ping_live 2>/dev/null | sed -n 's/.*"ms":\([0-9]*\).*/\1/p')
+      if [ -n "$_pm" ] && [ "$_pm" -gt 1100 ] 2>/dev/null; then _slow=$((_slow+1)); else _slow=0; fi
+      _now=$(date +%s)
+      if [ "$_slow" -ge 3 ] && [ $((_now-_lastrot)) -gt 600 ]; then
+        _lastrot=$_now; _slow=0
+        log_add WARN watchdog "exit ping ${_pm}ms too high x3; reconnecting same engine/settings for a better exit"
+        conn_status "connecting:پینگ خروج بالا بود؛ خودکار به خروج بهتر…"
+        shield_connect "$(dashboard_engine)" >>/tmp/narcic/connect.out 2>&1 || log_add WARN watchdog "quality reconnect failed; keeping current exit"
+      fi
+      continue; fi
     _fails=$((_fails+1))
     log_add WARN watchdog "tunnel real-traffic probe failed ($_fails/2); gateway may be dead"
     if [ "$_fails" -ge 2 ]; then
@@ -1871,7 +1884,7 @@ XEOF
   return 1
 }
 
-# v1.0.70 Bridge live activity (prototype 1): real backend record of the
+# v1.0.71 Bridge live activity (prototype 1): real backend record of the
 # current/last narcic-ctl action, shown on the Bridge page. No secrets.
 act_label(){ case "$1" in
  start|connect|dashboard-connect) echo 'در حال قطع و وصل موتور|Restarting engine';;
