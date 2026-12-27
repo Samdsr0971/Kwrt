@@ -2474,6 +2474,10 @@ case "$1" in restart-bg) act=shield-connect-$_eng; pidf=/tmp/narcic/connect.pid;
      [ $(( $(date +%s) - _hb )) -lt 180 ] && _conn=1
    fi
    _now='کاری در حال انجام نیست'; _nowen='Idle'; _since=''
+   # v1.0.95: live SSH session = Muse is working on the router
+   # right now, even between narcic-ctl commands. Never show Idle
+   # while a real session is active.
+   if [ "$_conn" = 1 ]; then _now='Muse در حال کار روی روتر است'; _nowen='Muse is working on the router'; fi
    if [ -f /tmp/narcic/claude-now ]; then
      _ts=$(cut -d'|' -f1 /tmp/narcic/claude-now); _now=$(cut -d'|' -f2 /tmp/narcic/claude-now); _nowen=$(cut -d'|' -f3 /tmp/narcic/claude-now)
      _hm=$(TZ='<+0330>-3:30' date -d "@$_ts" '+%H:%M' 2>/dev/null || date '+%H:%M')
