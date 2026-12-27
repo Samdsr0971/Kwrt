@@ -1923,7 +1923,7 @@ act_label(){ case "$1" in
  *) echo 'در حال انجام کار روی روتر|Working on the router';;
  esac; }
 case "$1" in
- bridge-activity|status-json|ping-live|log-text|log-json|bridge-status|update-status|scan-status|killswitch-status) ;;
+ bridge-activity|claude-heartbeat|claude-disconnect|status-json|ping-live|log-text|log-json|bridge-status|update-status|scan-status|killswitch-status) ;;
  *) _al=$(act_label "$1"); printf '%s|%s\n' "$(date +%s)" "$_al" >/tmp/narcic/claude-now 2>/dev/null
     trap 'printf "%s|%s|%s\n" "$(date +%s)" "$_al" "$?" >/tmp/narcic/claude-last 2>/dev/null; rm -f /tmp/narcic/claude-now' EXIT ;;
 esac
@@ -2219,9 +2219,21 @@ case "$1" in restart-bg) act=shield-connect-$_eng; pidf=/tmp/narcic/connect.pid;
  update-apply) update_apply ;;
  update-status) st=$(cat /tmp/narcic/update.status 2>/dev/null || echo "idle 0"); set -- $st; echo "$1 elapsed=$(( $(date +%s) - ${2:-0} ))s version=$(cat $BASE/version 2>/dev/null)" ;;
 
+ claude-heartbeat)
+   mkdir -p /tmp/narcic; date +%s >/tmp/narcic/claude-heartbeat; echo ok ;;
+ claude-disconnect)
+   rm -f /tmp/narcic/claude-heartbeat /tmp/narcic/claude-now; echo ok ;;
  bridge-activity)
-   _conn=0; [ -f "$BASE/tailscale/pairing" ] && _conn=1
-   command -v tailscale >/dev/null && [ -n "$(tailscale ip -4 2>/dev/null | head -1)" ] || _conn=0
+   # v1.0.77: chip = real Muse session/heartbeat, NOT pairing+bridge.
+   # Pairing file + tailnet IP only mean Bridge is ready; Reza saw the
+   # chip stay on after Muse disconnected. Connected only if an rpcd
+   # session for user "muse" exists, or a heartbeat <180s old.
+   _conn=0
+   if command -v ubus >/dev/null && ubus call session list 2>/dev/null | grep -q '"username": "muse"'; then _conn=1; fi
+   if [ "$_conn" = 0 ] && [ -f /tmp/narcic/claude-heartbeat ]; then
+     _hb=$(cat /tmp/narcic/claude-heartbeat 2>/dev/null); case "$_hb" in ''|*[!0-9]*) _hb=0;; esac
+     [ $(( $(date +%s) - _hb )) -lt 180 ] && _conn=1
+   fi
    _now='کاری در حال انجام نیست'; _nowen='Idle'; _since=''
    if [ -f /tmp/narcic/claude-now ]; then
      _ts=$(cut -d'|' -f1 /tmp/narcic/claude-now); _now=$(cut -d'|' -f2 /tmp/narcic/claude-now); _nowen=$(cut -d'|' -f3 /tmp/narcic/claude-now)
@@ -2248,7 +2260,7 @@ case "$1" in restart-bg) act=shield-connect-$_eng; pidf=/tmp/narcic/connect.pid;
    _keylen=0; [ -s "$BASE/tailscale/authkey" ] && _keylen=$(tr -d ' \t\r\n' < "$BASE/tailscale/authkey" | wc -c)
    if [ -n "$ip" ]; then
      if ! nft list table inet narcic_bridge >/dev/null 2>&1; then bridge_fw_apply; log_add INFO bridge "bridge firewall re-applied from status check (was missing after boot/update)"; fi
-     printf 'متصل — Muse کانکت شده (hostname: narcic-r2s)'
+     printf 'پل متصل است (hostname: narcic-r2s)'
    elif [ "$_keylen" -gt 0 ]; then printf 'در حال اتصال به Tailscale…'
    else printf 'خاموش — Auth Key بچسبان و فعال‌کردن پل را بزن'; fi
    if [ "$_keylen" -gt 0 ]; then printf ' · کلید پل: روی روتر ذخیره است'
