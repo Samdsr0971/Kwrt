@@ -512,11 +512,38 @@ function nrcApplyI18n(root) {
 	}
 }
 
-var NRC_JS_VERSION = '1.0.72';
+var NRC_JS_VERSION = '1.0.73';
 function initPanel(root) {
 	var $ = function(s) { return root.querySelector(s); };
 	var $$ = function(s) { return Array.prototype.slice.call(root.querySelectorAll(s)); };
 	logPanel('INFO', 'panel-load', 'پنل Narcic باز شد');
+	/* v1.0.73 engine-page select/connect applies immediately: dashboard
+	   selector under the shield moves at once, connect runs in the
+	   background like the shield (synchronous xray-connect timed out
+	   in rpcd and never connected), live status until real ok/error. */
+	function selectEngineUI(engine) {
+		dashEngine = engine; paintDashEngine();
+		return ctl(['set-main', 'dashboard_engine', engine]).catch(function() {});
+	}
+	function connectEngineLive(engine, statusEl) {
+		selectEngineUI(engine);
+		var name = engine === 'xray' ? 'Xray' : 'Aether';
+		if (statusEl) statusEl.textContent = 'وضعیت: در حال اتصال ' + name + '… 0%';
+		return NarcicAPI.call('engineConnect', { engine: engine }).then(function() {
+			var t0 = Date.now();
+			function poll() {
+				return NarcicAPI.getStatus().then(function(st) {
+					applyStatus(st);
+					if (statusEl) statusEl.textContent = 'وضعیت: ' + (st.connect_msg || '') + ' ' + (st.connect_pct || 0) + '%';
+					if (st.enabled && st.connect_state === 'ok') { Toast.show(root, name + ' وصل شد'); return st; }
+					if (st.connect_state === 'error') throw new Error(st.connect_msg || (name + ' وصل نشد؛ لاگ را ببینید'));
+					if (Date.now() - t0 > 300000) return st;
+					return new Promise(function(r) { setTimeout(r, 2000); }).then(poll);
+				});
+			}
+			return poll();
+		});
+	}
 
 	/* v1.0.30 Aether page like NarcicGateway 4.3.9 (Valid source):
 	   Servers -> Add Aether manually opens AetherSheet: remark, protocol
@@ -688,11 +715,12 @@ function initPanel(root) {
 			});
 		}
 		$('#ae-save').addEventListener('click', function() {
+			selectEngineUI('aether');
 			saveProfile().catch(function() { Toast.show(root, T.failed, true); });
 		});
 		$('#ae-connect').addEventListener('click', function() {
-			saveProfile().then(function() { return NarcicAPI.call('engineConnect', { engine: 'aether' }); })
-				.then(function(out) { Toast.show(root, String(out || 'Aether متصل شد')); })
+			selectEngineUI('aether');
+			saveProfile().then(function() { return connectEngineLive('aether', $('#ae-scan-status')); })
 				.catch(function(e) { Toast.show(root, e.message || T.failed, true); });
 		});
 		var scanLogPaused = false, scanLogCleared = 0, scanLogLines = [];
@@ -824,7 +852,7 @@ function initPanel(root) {
 	})();
 
 
-	/* v1.0.72 Xray page + subscription like NarcicGateway ManualConfigSheet +
+	/* v1.0.73 Xray page + subscription like NarcicGateway ManualConfigSheet +
 	   AetherSheet exit-node section: protocol/remark/address/port/
 	   userId, transport (network/host/path/serviceName/headerType/
 	   mode/seed/authority/xhttpExtra/kcp), security (none/tls/reality,
@@ -962,9 +990,9 @@ function initPanel(root) {
 			}catch(e){ Toast.show(root,e.message||T.failed,true); return false; }
 		}
 		$('#xr-import').addEventListener('click',function(){ importLink(val('xr-link')); });
-		$('#xr-save').addEventListener('click',function(){ saveXray().then(function(out){ Toast.show(root,String(out||'Xray ذخیره شد')); refreshXray(); }).catch(function(e){ Toast.show(root,e.message||T.failed,true); }); });
-		$('#xr-connect').addEventListener('click',function(){ $('#xr-status').textContent='وضعیت: در حال اتصال Xray…'; saveXray().then(function(){ return ctl(['xray-connect']); }).then(function(out){ Toast.show(root,String(out||'Xray متصل شد')); refreshXray(); }).catch(function(e){ Toast.show(root,e.message||T.failed,true); refreshXray(); }); });
-		$('#xr-disconnect').addEventListener('click',function(){ ctl(['xray-disconnect']).then(function(out){ Toast.show(root,String(out||'Xray قطع شد')); refreshXray(); }).catch(function(e){ Toast.show(root,e.message||T.failed,true); }); });
+		$('#xr-save').addEventListener('click',function(){ selectEngineUI('xray'); saveXray().then(function(out){ Toast.show(root,String(out||'Xray ذخیره شد')); refreshXray(); }).catch(function(e){ Toast.show(root,e.message||T.failed,true); }); });
+		$('#xr-connect').addEventListener('click',function(){ selectEngineUI('xray'); $('#xr-status').textContent='وضعیت: در حال اتصال Xray… 0%'; saveXray().then(function(){ return connectEngineLive('xray',$('#xr-status')); }).then(function(){ refreshXray(); }).catch(function(e){ Toast.show(root,e.message||T.failed,true); refreshXray(); }); });
+		$('#xr-disconnect').addEventListener('click',function(){ ctl(['xray-disconnect']).then(function(out){ Toast.show(root,String(out||'Xray قطع شد')); refreshXray(); refreshStatus(); }).catch(function(e){ Toast.show(root,e.message||T.failed,true); }); });
 		$('#xr-test').addEventListener('click',function(){ $('#xr-log').textContent='Testing Xray core...'; ctl(['xray-test']).then(function(out){ $('#xr-log').textContent=String(out||''); }).catch(function(e){ $('#xr-log').textContent=e.message||T.failed; }); });
 
 		function subName(link){
@@ -985,8 +1013,8 @@ function initPanel(root) {
 					var nm=document.createElement('span'); nm.textContent=(i+1)+'. '+subName(link);
 					var b1=document.createElement('button'); b1.className='btn'; b1.textContent='انتخاب';
 					var b2=document.createElement('button'); b2.className='btn'; b2.textContent='انتخاب و اتصال';
-					b1.addEventListener('click',function(){ setv('xr-link',link); if(importLink(link)) saveXray().then(function(){ Toast.show(root,'کانفیگ ساب انتخاب و ذخیره شد'); }); });
-					b2.addEventListener('click',function(){ setv('xr-link',link); if(!importLink(link)) return; $('#xr-status').textContent='وضعیت: در حال اتصال Xray…'; saveXray().then(function(){ return ctl(['xray-connect']); }).then(function(o){ Toast.show(root,String(o||'Xray متصل شد')); refreshXray(); }).catch(function(e){ Toast.show(root,e.message||T.failed,true); refreshXray(); }); });
+					b1.addEventListener('click',function(){ selectEngineUI('xray'); setv('xr-link',link); if(importLink(link)) saveXray().then(function(){ Toast.show(root,'کانفیگ ساب انتخاب و ذخیره شد'); }); });
+					b2.addEventListener('click',function(){ selectEngineUI('xray'); setv('xr-link',link); if(!importLink(link)) return; $('#xr-status').textContent='وضعیت: در حال اتصال Xray… 0%'; saveXray().then(function(){ return connectEngineLive('xray',$('#xr-status')); }).then(function(){ refreshXray(); }).catch(function(e){ Toast.show(root,e.message||T.failed,true); refreshXray(); }); });
 					row.appendChild(nm); row.appendChild(b1); row.appendChild(b2); box.appendChild(row);
 				});
 			}).catch(function(){});
@@ -2396,7 +2424,7 @@ return view.extend({
 			'data-theme': 'dark' });
 		root.innerHTML = MARKUP;
 		var link = E('link', { 'rel': 'stylesheet', 'type': 'text/css',
-			'href': L.resource('narcic/narcic-v172.css') + '?v=1.0.72' });
+			'href': L.resource('narcic/narcic-v173.css') + '?v=1.0.73' });
 		var wrap = E('div', {}, [link, root]);
 		setTimeout(function() { initPanel(root); nrcApplyI18n(root); }, 0);
 		return wrap;
