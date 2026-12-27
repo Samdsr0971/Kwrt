@@ -762,7 +762,11 @@ table inet narcic {
  chain forward {
   type filter hook forward priority -10; policy accept;
   iifname "br-lan" tcp flags syn tcp option maxseg size set 1240
-  iifname "br-lan" udp dport 443 counter reject with icmp type port-unreachable
+  # v1.0.95: no UDP leak - LAN UDP (WebRTC/STUN/QUIC) used to
+  # forward direct with Iran exit while TCP/YouTube used tunnel.
+  # Block LAN UDP to public except DNS/DHCP/NTP; private/modem ok.
+  ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } return
+  iifname "br-lan" meta nfproto ipv4 udp dport != { 53, 67, 68, 123 } counter reject with icmp type port-unreachable
   meta nfproto ipv6 iifname "br-lan" oifname != "br-lan" counter reject with icmpv6 type admin-prohibited
  }
  chain postrouting {
