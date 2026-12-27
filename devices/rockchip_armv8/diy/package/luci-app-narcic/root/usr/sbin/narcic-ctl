@@ -1320,7 +1320,8 @@ watchdog_launch(){
   launch_bg watchdog-run /tmp/narcic/watchdog.pid >/dev/null 2>&1 || true
 }
 watchdog_probe(){
-  _c=$(curl -s -o /dev/null --max-time 8 --socks5-hostname 127.0.0.1:1819 -w '%{http_code}' https://www.youtube.com/generate_204 2>/dev/null)
+  _wp=$(cat /tmp/narcic/active-socks-port 2>/dev/null); case "$_wp" in ''|*[!0-9]*) _wp=1819;; esac
+  _c=$(curl -s -o /dev/null --max-time 8 --socks5-hostname 127.0.0.1:$_wp -w '%{http_code}' https://www.youtube.com/generate_204 2>/dev/null)
   [ "$_c" = 204 ]
 }
 watchdog_run(){
