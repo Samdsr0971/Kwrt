@@ -1640,6 +1640,281 @@ function initPanel(root) {
 		Log.load=function(silent){var p=orig.call(Log,silent);
 			setTimeout(function(){parse(pre.textContent||'');render();},600);return p;};
 	})();
+	/* Engines + Windscribe (v1.0.80, Reza photos + NarcicGateway source) */
+	(function(){
+		if($('#nrc-engines'))return;
+		var nav=document.querySelector('.nav');var content=document.querySelector('.content');
+		if(!nav||!content)return;
+		function mkNav(id,label,afterId){
+			var b=document.createElement('button');b.className='nav-btn';b.setAttribute('data-nav',id);
+			b.innerHTML='<svg class="ic"><use href="#i-activity"/></svg>'+label;
+			var a=document.querySelector('[data-nav="'+afterId+'"]');
+			if(a&&a.nextSibling)nav.insertBefore(b,a.nextSibling);else nav.appendChild(b);
+			b.addEventListener('click',function(){
+				document.querySelectorAll('.nav-btn').forEach(function(x){x.classList.toggle('on',x===b);});
+				document.querySelectorAll('.page').forEach(function(p){p.classList.toggle('on',p.getAttribute('data-page')===id);});
+				var pt=$('#page-title');if(pt)pt.textContent=label;
+				var s2=$('#sidebar');if(s2)s2.classList.remove('open');
+				if(id==='windscribe')wsLoad(); if(id==='engines')engLoad();
+			});
+			return b;
+		}
+		mkNav('engines','Engines','xray');
+		mkNav('windscribe','Windscribe','engines');
+		var ENG=[
+		 ['xray','Xray','VLESS, VMess, Trojan, Reality · your configs and subscriptions',1],
+		 ['firefox','Firefox VPN','MASQUE with your Firefox account',0],
+		 ['psiphon','Psiphon','No config needed, resilient in heavy filtering',1],
+		 ['geph','Geph','Free anonymous account inside the app, no email required',0],
+		 ['tor','Tor + WebTunnel','Tor + WebTunnel · Ready to connect directly from Servers',1],
+		 ['windscribe','Windscribe','Your free Windscribe account · WireGuard · .conf',1],
+		 ['urnetwork','URnetwork','30 GB daily free, distributed peer network',0],
+		 ['tunnelbear','TunnelBear','OpenVPN TCP 7011 split anti-censorship tunnel',0],
+		 ['outline','Outline','Shadowsocks access keys',0]];
+		var ep=document.createElement('section');ep.className='page';ep.setAttribute('data-page','engines');
+		ep.innerHTML='<div class="card" id="nrc-engines"><div class="card-h"><div><h3>Engines</h3>'
+		+'<small>An engine is how Narcic Getway bypasses filtering. Keep Auto if you\'re unsure.</small></div></div>'
+		+'<div class="card-b">'
+		+'<div class="eng-row" data-eng="auto"><input type="radio" name="nrc-eng" value="auto">'
+		+'<div style="flex:1"><b>Auto</b> <span class="chip" style="color:#16a34a">Recommended</span>'
+		+'<div class="note">Tries engines in order and remembers the best route per network</div>'
+		+'<button class="btn sm" id="eng-auto-order" type="button">Auto order &amp; options</button>'
+		+'<div class="note" id="eng-auto-order-text">Xray → Geph → Firefox VPN → Windscribe → Psiphon → Tor + WebTunnel → URnetwork…</div>'
+		+'<input class="input" id="eng-auto-order-in" style="display:none" value="xray,geph,firefox,windscribe,psiphon,tor,urnetwork">'
+		+'<button class="btn sm" id="eng-auto-save" type="button" style="display:none">Save order</button></div></div>'
+		+'<h4>Manual selection</h4><div id="eng-list"></div>'
+		+'<p class="note" id="eng-msg"></p></div></div>';
+		content.appendChild(ep);
+		var list=$('#eng-list');
+		ENG.forEach(function(e){
+			var d=document.createElement('div');d.className='eng-row';d.setAttribute('data-eng',e[0]);
+			d.innerHTML='<input type="radio" name="nrc-eng" value="'+e[0]+'">'
+			+'<div style="flex:1"><b>'+e[1]+'</b> <span class="chip eng-conn" style="display:none;color:#16a34a">Connected</span>'
+			+'<div class="note">'+e[2]+(e[3]?'':' · not on router yet / هنوز روی روتر نیست')+'</div></div>'
+			+'<button class="btn sm eng-gear" type="button" title="Settings">⚙</button>';
+			list.appendChild(d);
+		});
+		function engMsg(t){var m=$('#eng-msg');if(m)m.textContent=t;}
+		function selectEngine(id,connect){
+			ctl(['set-main','dashboard_engine',id]).then(function(){
+				document.querySelectorAll('input[name="nrc-eng"]').forEach(function(r){r.checked=(r.value===id);});
+				engMsg('Selected: '+id+' (shield synced)');
+				if(connect){
+					if(['aether','xray','windscribe','tor','psiphon','auto'].indexOf(id)<0){
+						engMsg(id+': not on router yet - no fake connect / هنوز روی روتر نیست');return;
+					}
+					engMsg('Connecting '+id+'…');
+					ctl(['engine-connect-bg',id]).then(function(o){engMsg(String(o));})
+					.catch(function(e){engMsg(String(e));});
+				}
+			});
+		}
+		ep.querySelectorAll('.eng-row').forEach(function(row){
+			var id=row.getAttribute('data-eng');
+			row.addEventListener('click',function(ev){
+				if(ev.target.classList.contains('eng-gear'))return;
+				selectEngine(id,true);
+			});
+			var gear=row.querySelector('.eng-gear');
+			if(gear)gear.addEventListener('click',function(){
+				if(id==='windscribe'){document.querySelector('[data-nav="windscribe"]').click();}
+				else if(id==='xray'){var x=document.querySelector('[data-nav="xray"]');if(x)x.click();}
+				else if(id==='psiphon'||id==='tor'){var a=document.querySelector('[data-nav="aether"]');if(a)a.click();}
+				else engMsg(id+': settings come with its engine stage / تنظیماتش با مرحله موتورش می‌آید');
+			});
+		});
+		$('#eng-auto-order').onclick=function(){
+			$('#eng-auto-order-in').style.display='';$('#eng-auto-save').style.display='';};
+		$('#eng-auto-save').onclick=function(){
+			ctl(['engines-order',$('#eng-auto-order-in').value]).then(function(){
+				$('#eng-auto-order-text').textContent=$('#eng-auto-order-in').value.split(',').join(' → ');
+				engMsg('Auto order saved');});};
+		function engLoad(){
+			ctl(['status-json']).then(function(o){
+				var st={};try{st=JSON.parse(o);}catch(e){}
+				var cur=st.dashboard_engine||'aether';
+				document.querySelectorAll('input[name="nrc-eng"]').forEach(function(r){r.checked=(r.value===cur);});
+				ep.querySelectorAll('.eng-row').forEach(function(row){
+					var chip=row.querySelector('.eng-conn');
+					if(chip)chip.style.display=(st.enabled&&st.engine===row.getAttribute('data-eng'))?'':'none';
+				});
+			}).catch(function(){});
+		}
+		/* Windscribe page - photo order, tall/scrollable */
+		var wp=document.createElement('section');wp.className='page';wp.setAttribute('data-page','windscribe');
+		wp.innerHTML='<div class="card" id="nrc-windscribe"><div class="card-h"><div><h3>Windscribe</h3>'
+		+'<small>Your free Windscribe account · WireGuard · .conf</small></div></div><div class="card-b">'
+		+'<div style="display:flex;justify-content:space-between;align-items:center"><b id="ws-acc-title">Windscribe Accounts (0)</b>'
+		+'<span><button class="btn sm" id="ws-refresh" type="button" style="color:#16a34a">Refresh locations</button>'
+		+'<button class="btn sm" id="ws-add" type="button" style="color:#16a34a">+ Account</button></span></div>'
+		+'<div id="ws-account" class="note" style="margin:10px 0">Not signed in / وارد نشده</div>'
+		+'<div id="ws-login-box">'
+		+'<p class="note">Sign in to Windscribe - credentials go directly to Windscribe, password is never stored, only the login session is kept. / رمز ذخیره نمی‌شود، فقط نشست می‌ماند.</p>'
+		+'<input class="input" id="ws-user" placeholder="Username" autocomplete="off">'
+		+'<input class="input" id="ws-pass" type="password" placeholder="Password" autocomplete="off">'
+		+'<button class="btn sm" id="ws-eye" type="button">Show</button>'
+		+'<input class="input" id="ws-2fa" placeholder="2FA code (if enabled) / کد دومرحله‌ای" autocomplete="off">'
+		+'<pre id="ws-captcha" style="display:none;white-space:pre;font-size:11px"></pre>'
+		+'<input class="input" id="ws-captcha-in" placeholder="CAPTCHA answer" style="display:none" autocomplete="off">'
+		+'<button class="btn sm" id="ws-login" type="button">Sign in &amp; Sync</button>'
+		+'<button class="btn sm" id="ws-create" type="button">Create account</button></div>'
+		+'<div id="ws-email-box" style="display:none"><input class="input" id="ws-email" placeholder="Email (+10 GB bonus)">'
+		+'<button class="btn sm" id="ws-add-email" type="button">Add email</button>'
+		+'<button class="btn sm" id="ws-resend" type="button">Resend verification</button></div>'
+		+'<hr><div style="display:flex;justify-content:space-between"><div><b>Protocol Tweaks (Anti-Censorship WireGuard)</b>'
+		+'<div class="note" id="ws-tweaks-note">Off (default · pure WireGuard)</div></div>'
+		+'<input type="checkbox" id="ws-tweaks"></div>'
+		+'<hr><div style="display:flex;justify-content:space-between"><div><b>Routing &amp; Advanced Settings</b>'
+		+'<div class="note" id="ws-routing-note">Routing: Auto · Port 443</div></div>'
+		+'<button class="btn sm" id="ws-configure" type="button" style="color:#16a34a">Configure</button></div>'
+		+'<div id="ws-advanced" style="display:none">'
+		+'<label>WireGuard Port <input class="input" id="ws-port" value="443"></label>'
+		+'<label>Custom API relay or proxy (optional) <input class="input" id="ws-relay" placeholder="https://… or socks5://host:port"></label>'
+		+'<button class="btn sm" id="ws-save-adv" type="button">Save API relay / Sync locations</button></div>'
+		+'<hr><div style="display:flex;justify-content:space-between"><div><b>Aether / Firefox chain</b>'
+		+'<div class="note" id="ws-chain-note">Windscribe connects directly, without a carrier.</div></div>'
+		+'<input type="checkbox" id="ws-chain"></div>'
+		+'<div id="ws-carrier-box" style="display:none"><div class="note">Carrier</div>'
+		+'<button class="btn sm ws-carrier" data-c="aether" type="button">Aether</button>'
+		+'<button class="btn sm ws-carrier" data-c="firefox" type="button">Firefox VPN</button>'
+		+'<button class="btn sm ws-carrier" data-c="tor" type="button">Tor (existing)</button>'
+		+'<div class="note">Carrier profile</div><input class="input" id="ws-profile" placeholder="tr">'
+		+'<p class="note">In chain mode Windscribe WireGuard runs inside the carrier; Tor and Psiphon are not used in Aether/Firefox chain. Tor here is Reza\'s separate existing-Tor route.</p></div>'
+		+'<hr><b>Import .conf file or WireGuard link</b>'
+		+'<p class="note">If Windscribe auth servers are unreachable, import a .conf downloaded from the web dashboard directly.</p>'
+		+'<input type="file" id="ws-file" accept=".conf,.txt" style="display:none">'
+		+'<button class="btn sm" id="ws-choose" type="button">Choose .conf file</button>'
+		+'<button class="btn sm" id="ws-paste-btn" type="button">Paste text / link</button>'
+		+'<textarea class="input" id="ws-paste" style="display:none" rows="5" placeholder="Paste WireGuard config or link"></textarea>'
+		+'<button class="btn sm" id="ws-import" type="button" style="display:none">Import WireGuard Config</button>'
+		+'<hr><div style="display:flex;justify-content:space-between;align-items:center">'
+		+'<b>Windscribe servers <span class="chip" id="ws-count">0</span></b>'
+		+'<span><button class="btn sm" id="ws-srv-refresh" type="button">↻</button>'
+		+'<button class="btn sm" id="ws-ping-all" type="button">⚡</button></span></div>'
+		+'<input class="input" id="ws-search" placeholder="Search server, country or protocol...">'
+		+'<div id="ws-servers"></div>'
+		+'<button class="btn sm" id="ws-connect" type="button">Connect Windscribe</button>'
+		+'<button class="btn sm" id="ws-disconnect" type="button">Disconnect</button>'
+		+'<p class="note" id="ws-msg"></p>'
+		+'</div></div>';
+		content.appendChild(wp);
+		var wsState={carrier:'aether',selected:''};
+		function wsMsg(t){var m=$('#ws-msg');if(m)m.textContent=t;}
+		function fmtGb(b){if(b==null)return '--';return (Math.round(b/107374182.4)/10)+' GB';}
+		function wsSaveSettings(){
+			return fs.write('/tmp/narcic-ws-relay.txt',$('#ws-relay').value||'').then(function(){
+				return ctl(['ws-settings',$('#ws-chain').checked?'1':'0',wsState.carrier,
+					$('#ws-tweaks').checked?'1':'0',$('#ws-port').value||'443',
+					$('#ws-profile').value||'']);
+			});
+		}
+		function wsLoad(){
+			ctl(['ws-status']).then(function(o){
+				var st={};try{st=JSON.parse(o);}catch(e){}
+				wsState.carrier=st.carrier||'aether';wsState.selected=st.selected||'';
+				$('#ws-chain').checked=!!st.chain;$('#ws-tweaks').checked=!!st.tweaks;
+				$('#ws-port').value=st.wg_port||443;$('#ws-relay').value=st.api_relay||'';
+				$('#ws-profile').value=st.carrier_profile||'';
+				$('#ws-carrier-box').style.display=st.chain?'':'none';
+				$('#ws-chain-note').textContent=st.chain?('On · '+wsState.carrier+' carrier in front of Windscribe'):'Windscribe connects directly, without a carrier.';
+				$('#ws-tweaks-note').textContent=st.tweaks?'Active: Iran Junk Packets (Jc=4, 40-70) - turn off if connection fails':'Off (default · pure WireGuard)';
+				$('#ws-routing-note').textContent='Routing: Auto · Port '+(st.wg_port||443);
+				$('#ws-count').textContent=st.servers_count||0;
+				if(st.signed_in){
+					$('#ws-acc-title').textContent='Windscribe Accounts (1)';
+					$('#ws-login-box').style.display='none';
+					$('#ws-email-box').style.display=st.verified?'none':'';
+					$('#ws-account').innerHTML='● <b></b> <span class="chip">'+(st.premium?'Pro':'Free')+'</span> '
+					+'<button class="btn sm" id="ws-signout" type="button" style="color:#dc2626">Sign out</button>'
+					+'<div>Used: '+fmtGb(st.used)+' · '+(st.quota?fmtGb(st.quota):'Unlimited')
+					+(st.verified?'':' · Email unverified')+'</div>';
+					$('#ws-account').querySelector('b').textContent=st.username||'Account';
+					$('#ws-signout').onclick=function(){ctl(['ws-signout']).then(function(o){wsMsg(String(o));wsLoad();});};
+				}else{
+					$('#ws-acc-title').textContent='Windscribe Accounts (0)';
+					$('#ws-login-box').style.display='';
+					$('#ws-account').textContent='Not signed in / وارد نشده';
+				}
+				return ctl(['ws-servers']);
+			}).then(function(o){
+				var arr=[];try{arr=JSON.parse(o);}catch(e){}
+				$('#ws-count').textContent=arr.length;
+				var q=($('#ws-search').value||'').toLowerCase();
+				var box=$('#ws-servers');box.innerHTML='';
+				arr.filter(function(s){return !q||(s.city+' '+s.nick+' '+s.cc).toLowerCase().indexOf(q)>=0;})
+				.slice(0,200).forEach(function(s){
+					var d=document.createElement('div');d.className='eng-row';
+					if(String(s.id)===String(wsState.selected))d.style.background='rgba(56,189,248,.15)';
+					d.innerHTML='<div style="flex:1"><b></b><div class="note">Windscribe · WireGuard · '+s.load+'%</div></div>'
+					+'<span class="note ws-ping"></span><button class="btn sm" type="button">⚡</button>';
+					d.querySelector('b').textContent=(s.cc?s.cc+' ':'')+s.city+' · '+s.nick;
+					d.addEventListener('click',function(ev){
+						if(ev.target.tagName==='BUTTON')return;
+						ctl(['ws-select',String(s.id)]).then(function(){wsState.selected=String(s.id);wsMsg('Selected '+s.city+' · '+s.nick);wsLoad();});
+					});
+					d.querySelector('button').onclick=function(){
+						d.querySelector('.ws-ping').textContent='…';
+						ctl(['ws-ping',String(s.id)]).then(function(o){
+							var ms=parseInt(o,10);
+							d.querySelector('.ws-ping').textContent=ms>=0?ms+' ms':'fail';});
+					};
+					box.appendChild(d);
+				});
+				if(!arr.length)box.innerHTML='<p class="note">No servers yet - Refresh locations / Sync</p>';
+			}).catch(function(e){wsMsg(String(e));});
+		}
+		$('#ws-eye').onclick=function(){var p=$('#ws-pass');p.type=p.type==='password'?'text':'password';this.textContent=p.type==='password'?'Show':'Hide';};
+		$('#ws-add').onclick=function(){$('#ws-login-box').style.display='';$('#ws-user').focus();};
+		$('#ws-create').onclick=function(){window.open('https://windscribe.com/signup','_blank');};
+		$('#ws-login').onclick=function(){
+			wsMsg('Signing in & syncing…');
+			var txt=[$('#ws-user').value,$('#ws-pass').value,$('#ws-2fa').value,$('#ws-captcha-in').value].join('\n');
+			fs.write('/tmp/narcic-ws-login.txt',txt).then(function(){return ctl(['ws-login']);})
+			.then(function(o){
+				o=String(o);$('#ws-pass').value='';
+				if(o.indexOf('CAPTCHA_REQUIRED')>=0){
+					return ctl(['ws-captcha']).then(function(cap){
+						$('#ws-captcha').style.display='';$('#ws-captcha').textContent=cap;
+						$('#ws-captcha-in').style.display='';
+						wsMsg('CAPTCHA: type the answer and Sign in again / پاسخ کپچا را بنویس و دوباره وارد شو');
+					});
+				}
+				wsMsg(o);wsLoad();
+			}).catch(function(e){$('#ws-pass').value='';wsMsg(String(e));});
+		};
+		$('#ws-refresh').onclick=function(){wsMsg('Refreshing…');ctl(['ws-refresh']).then(function(o){wsMsg(String(o));wsLoad();}).catch(function(e){
+			ctl(['ws-sync-public']).then(function(o){wsMsg(String(o));wsLoad();});});};
+		$('#ws-srv-refresh').onclick=$('#ws-refresh').onclick;
+		$('#ws-add-email').onclick=function(){
+			fs.write('/tmp/narcic-ws-email.txt',$('#ws-email').value).then(function(){return ctl(['ws-add-email']);})
+			.then(function(o){wsMsg(String(o));});};
+		$('#ws-resend').onclick=function(){ctl(['ws-resend-email']).then(function(o){wsMsg(String(o));});};
+		$('#ws-configure').onclick=function(){var a=$('#ws-advanced');a.style.display=a.style.display==='none'?'':'none';};
+		$('#ws-save-adv').onclick=function(){wsSaveSettings().then(function(){return ctl(['ws-refresh']);})
+			.then(function(o){wsMsg(String(o));wsLoad();}).catch(function(e){wsMsg(String(e));});};
+		$('#ws-tweaks').onchange=function(){wsSaveSettings().then(wsLoad);};
+		$('#ws-chain').onchange=function(){wsSaveSettings().then(wsLoad);};
+		wp.querySelectorAll('.ws-carrier').forEach(function(b){
+			b.onclick=function(){wsState.carrier=b.getAttribute('data-c');wsSaveSettings().then(wsLoad);};});
+		$('#ws-choose').onclick=function(){$('#ws-file').click();};
+		$('#ws-file').onchange=function(){
+			var f=this.files[0];if(!f)return;
+			f.text().then(function(t){$('#ws-paste').style.display='';$('#ws-paste').value=t;$('#ws-import').style.display='';});};
+		$('#ws-paste-btn').onclick=function(){
+			$('#ws-paste').style.display='';$('#ws-import').style.display='';
+			if(navigator.clipboard&&navigator.clipboard.readText)
+				navigator.clipboard.readText().then(function(t){if(t)$('#ws-paste').value=t;}).catch(function(){});};
+		$('#ws-import').onclick=function(){
+			fs.write('/tmp/narcic-ws-import.txt',$('#ws-paste').value).then(function(){return ctl(['ws-import']);})
+			.then(function(o){wsMsg(String(o));wsLoad();}).catch(function(e){wsMsg(String(e));});};
+		$('#ws-search').addEventListener('input',function(){wsLoad();});
+		$('#ws-ping-all').onclick=function(){wsMsg('Ping: tap ⚡ on a server (real WireGuard tunnel ping)');};
+		$('#ws-connect').onclick=function(){
+			wsSaveSettings().then(function(){return ctl(['set-main','dashboard_engine','windscribe']);})
+			.then(function(){wsMsg('Connecting Windscribe…');return ctl(['engine-connect-bg','windscribe']);})
+			.then(function(o){wsMsg(String(o));});};
+		$('#ws-disconnect').onclick=function(){ctl(['stop']).then(function(o){wsMsg(String(o));wsLoad();});};
+	})();
 	/* Muse Bridge page (under Settings) + live activity prototype 1 */
 	(function(){
 		if($('#nrc-bridge'))return;
@@ -2430,7 +2705,7 @@ return view.extend({
 			'data-theme': 'dark' });
 		root.innerHTML = MARKUP;
 		var link = E('link', { 'rel': 'stylesheet', 'type': 'text/css',
-			'href': L.resource('narcic/narcic-v179.css') + '?v=1.0.79' });
+			'href': L.resource('narcic/narcic-v180.css') + '?v=1.0.80' });
 		var wrap = E('div', {}, [link, root]);
 		setTimeout(function() { initPanel(root); nrcApplyI18n(root); }, 0);
 		return wrap;

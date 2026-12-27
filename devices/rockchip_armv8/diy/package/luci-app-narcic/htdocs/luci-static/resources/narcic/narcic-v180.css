@@ -666,3 +666,5 @@ html[data-rail="pinned"] .nrc2[dir="ltr"] .sidebar{left:var(--rail-w-pinned,0px)
 .bridge-live-bar i{transition:width .6s ease}
 .bridge-live-bar em{transition:inset-inline-start .6s ease}
 #nrc-bridge-status{min-height:1.6em}
+
+.eng-row{display:flex;gap:12px;align-items:center;padding:12px 8px;border-bottom:1px solid var(--border,#e2e8f0);cursor:pointer}

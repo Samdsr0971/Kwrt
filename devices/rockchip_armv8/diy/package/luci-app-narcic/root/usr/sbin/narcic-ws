@@ -1,0 +1,419 @@
+#!/bin/sh
+# Narcic Windscribe backend v1.0.80 - ported from NarcicGateway 4.3.9
+# d43e559 WindscribeApiClient/WindscribeSessionManager/
+# WindscribeConfigBuilder/CarrierChain (static port, shell+jq+curl).
+# Password is never stored: only session hash + WG keys on router 600.
+BASE=/etc/narcic/windscribe
+ACC=$BASE/account.json
+SRV=$BASE/servers.json
+mkdir -p "$BASE" /tmp/narcic; chmod 700 "$BASE" 2>/dev/null
+uci_get(){ uci -q get "narcic.main.$1" 2>/dev/null; }
+logw(){ /usr/sbin/narcic-ctl log-add "$1" windscribe "$2" >/dev/null 2>&1 || true; }
+# App signing constants from NarcicGateway source (official client contract)
+CAS='952b4412f002315aa50751032fcaab03'
+SIG='if_you_copy_this_you_might_die_a_painful_death'
+md5h(){ printf '%s' "$1" | md5sum | cut -d' ' -f1; }
+sha256h(){ printf '%s' "$1" | sha256sum | cut -d' ' -f1; }
+urlenc(){ printf '%s' "$1" | jq -sRr @uri; }
+# api METHOD PATH BEARER PARAMS(form, already encoded, may be empty) SIGNED
+# Tries: custom relay, api.windscribe.com, api.totallyacdn.com,
+# Tor carrier SOCKS (Reza option), active tunnel SOCKS 1819.
+api(){
+  _m=$1; _p=$2; _b=$3; _params=$4; _signed=${5:-1}
+  _t=$(date +%s)
+  if [ "$_signed" = 1 ]; then
+    _sign="platform=android&app_version=4.4&time=$_t&client_auth_hash=$(md5h "$CAS$_t")"
+    [ -n "$_params" ] && _params="$_params&$_sign" || _params="$_sign"
+  fi
+  _relay=$(uci_get ws_api_relay)
+  _out=/tmp/narcic/ws-api.json; rm -f "$_out"
+  # bearer header handled in _try2
+  _try2(){
+    _url=$1; shift
+    if [ "$_m" = GET ] || [ "$_m" = DELETE ]; then
+      [ -n "$_params" ] && _url="$_url?$_params"
+      if [ -n "$_b" ]; then curl -s --max-time 20 -A 'Windscribe/4.4 (android)' -H "Authorization: Bearer $_b" "$@" "$_url" -o "$_out" 2>/dev/null
+      else curl -s --max-time 20 -A 'Windscribe/4.4 (android)' "$@" "$_url" -o "$_out" 2>/dev/null; fi
+    else
+      if [ -n "$_b" ]; then curl -s --max-time 20 -A 'Windscribe/4.4 (android)' -H "Authorization: Bearer $_b" -H 'Content-Type: application/x-www-form-urlencoded' --data "$_params" "$@" "$_url" -o "$_out" 2>/dev/null
+      else curl -s --max-time 20 -A 'Windscribe/4.4 (android)' -H 'Content-Type: application/x-www-form-urlencoded' --data "$_params" "$@" "$_url" -o "$_out" 2>/dev/null; fi
+    fi
+    [ -s "$_out" ] && jq -e . "$_out" >/dev/null 2>&1
+  }
+  case "$_relay" in
+    https://*) _try2 "${_relay%/}/$_p" && { cat "$_out"; return 0; } ;;
+    socks5://*|socks://*) _try2 "https://api.windscribe.com/$_p" --socks5-hostname "${_relay#*://}" && { cat "$_out"; return 0; } ;;
+    http://*) _try2 "https://api.windscribe.com/$_p" -x "$_relay" && { cat "$_out"; return 0; } ;;
+  esac
+  _host=api.windscribe.com; [ "$6" = assets ] && _host=assets.windscribe.com
+  _try2 "https://$_host/$_p" && { cat "$_out"; return 0; }
+  _host2=api.totallyacdn.com; [ "$6" = assets ] && _host2=assets.totallyacdn.com
+  _try2 "https://$_host2/$_p" && { cat "$_out"; return 0; }
+  # Reza option: use existing Tor as route for Windscribe API
+  if [ "$(uci_get ws_chain)" = 1 ] && [ "$(uci_get ws_carrier)" = tor ]; then
+    ensure_tor_carrier >/dev/null 2>&1
+    _try2 "https://api.windscribe.com/$_p" --socks5-hostname 127.0.0.1:1821 && { cat "$_out"; return 0; }
+  fi
+  if netstat -lnt 2>/dev/null | grep -q '127.0.0.1:1819'; then
+    _try2 "https://api.windscribe.com/$_p" --socks5-hostname 127.0.0.1:1819 && { cat "$_out"; return 0; }
+  fi
+  return 1
+}
+err_msg(){
+  _c=$1
+  case "$_c" in
+    701) echo 'Session expired - sign in again / نشست تمام شده، دوباره وارد شوید';;
+    1340) echo '2FA code required / کد دومرحله‌ای لازم است';;
+    1341) echo '2FA code invalid / کد دومرحله‌ای اشتباه است';;
+    708) echo 'CAPTCHA answer wrong / پاسخ کپچا اشتباه است';;
+    707|703) echo 'Too many attempts, wait a few minutes / تلاش زیاد، چند دقیقه صبر کنید';;
+    1313) echo 'WireGuard key limit / سقف کلید WireGuard';;
+    *) echo "Windscribe error $_c / خطای Windscribe $_c";;
+  esac
+}
+save_account(){ # json data object on stdin file $1, keep wg keys
+  _old='{}'; [ -f "$ACC" ] && _old=$(cat "$ACC")
+  jq --argjson old "$_old" '.data as $d | {
+    username:($d.username//""), user_id:($d.user_id//""|tostring),
+    session:($d.session_auth_hash//$old.session//""),
+    loc_hash:($d.loc_hash//""), email:($d.email//null),
+    verified:(($d.email_status//0)==1), premium:(($d.is_premium//0)==1),
+    status:($d.status//1), quota:($d.traffic_max//null),
+    used:($d.traffic_used//0), alc:($d.alc//[]),
+    wg_priv:($old.wg_priv//""), wg_pub:($old.wg_pub//""),
+    wg_psk:($old.wg_psk//""), wg_cidr:($old.wg_cidr//[]),
+    checked_at:(now|floor)}' "$1" > "$ACC.tmp" && mv "$ACC.tmp" "$ACC" && chmod 600 "$ACC"
+}
+sync_servers(){
+  _prem=0; _loc=0
+  if [ -f "$ACC" ]; then
+    [ "$(jq -r .premium "$ACC")" = true ] && _prem=1
+    _loc=$(jq -r '.loc_hash//"0"' "$ACC"); [ -n "$_loc" ] || _loc=0
+  fi
+  _r=$(api GET "serverlist/mob-v2/$_prem/$_loc" "" "" 0 assets) || { echo 'Could not reach Windscribe server list / به لیست سرور Windscribe وصل نشد'; return 1; }
+  printf '%s' "$_r" > /tmp/narcic/ws-servers-raw.json
+  _alc='[]'; [ -f "$ACC" ] && _alc=$(jq -c .alc "$ACC")
+  jq --argjson prem "$_prem" --argjson alc "$_alc" '
+    [.data[] | . as $loc
+     | select((.status//1)==1)
+     | .groups[] | . as $g
+     | select(.wg_pubkey != null and (.wg_pubkey|length)>20)
+     | select($prem==1 or ((($loc.premium_only//0)==0 and ($g.pro//0)==0)
+        or ($alc | index($loc.id)) or ($alc | index($loc.short_name))))
+     | (.nodes | map(select(.ip3!="" and .hostname!="")) | sort_by(.health) | .[0]) as $n
+     | select($n != null)
+     | {id:($g.id|tostring), dc:($g.id|tostring), loc:($loc.id|tostring),
+        cc:($loc.country_code//""|ascii_upcase), city:($g.city//""),
+        nick:($g.nick//""), host:$n.hostname, ip:($n.ip//""), ip2:($n.ip2//""),
+        ip3:$n.ip3, pub:$g.wg_pubkey, load:($n.health//0),
+        premium:(($loc.premium_only//0)!=0 or ($g.pro//0)!=0)}]
+    | sort_by(.load)' /tmp/narcic/ws-servers-raw.json > "$SRV.tmp" \
+    && mv "$SRV.tmp" "$SRV" && chmod 600 "$SRV"
+  _n=$(jq length "$SRV" 2>/dev/null || echo 0)
+  logw INFO "server list synced: $_n servers (real count, premium=$_prem)"
+  echo "$_n"
+}
+wg_keypair(){
+  # X25519 via openssl; raw key = last 32 bytes of DER
+  _priv=$(jq -r '.wg_priv//""' "$ACC" 2>/dev/null)
+  if [ -n "$_priv" ]; then
+    _pub=$(jq -r '.wg_pub//""' "$ACC")
+    if [ -z "$_pub" ]; then
+      printf '%s' "$_priv" | base64 -d > /tmp/narcic/ws-priv.raw
+      # PKCS8 prefix for X25519
+      printf '\x30\x2e\x02\x01\x00\x30\x05\x06\x03\x2b\x65\x6e\x04\x22\x04\x20' > /tmp/narcic/ws-priv.der
+      cat /tmp/narcic/ws-priv.raw >> /tmp/narcic/ws-priv.der
+      _pub=$(openssl pkey -inform DER -in /tmp/narcic/ws-priv.der -pubout -outform DER 2>/dev/null | tail -c 32 | base64 | tr -d '\n')
+      rm -f /tmp/narcic/ws-priv.raw /tmp/narcic/ws-priv.der
+    fi
+    echo "$_priv $_pub"; return 0
+  fi
+  openssl genpkey -algorithm X25519 -outform DER -out /tmp/narcic/ws-k.der 2>/dev/null || return 1
+  _priv=$(tail -c 32 /tmp/narcic/ws-k.der | base64 | tr -d '\n')
+  _pub=$(openssl pkey -inform DER -in /tmp/narcic/ws-k.der -pubout -outform DER 2>/dev/null | tail -c 32 | base64 | tr -d '\n')
+  rm -f /tmp/narcic/ws-k.der
+  echo "$_priv $_pub"
+}
+ensure_wg(){
+  [ -f "$ACC" ] || { echo 'Sign in first / اول وارد شوید'; return 1; }
+  _psk=$(jq -r '.wg_psk//""' "$ACC")
+  if [ -n "$_psk" ]; then echo ok; return 0; fi
+  _tok=$(jq -r .session "$ACC")
+  set -- $(wg_keypair); _priv=$1; _pub=$2
+  [ -n "$_priv" ] && [ -n "$_pub" ] || { echo 'WireGuard key generation failed / ساخت کلید نشد'; return 1; }
+  _dev=$(uci_get ws_device_id)
+  if [ -z "$_dev" ]; then _dev=$(head -c 16 /dev/urandom | md5sum | cut -d' ' -f1); uci set "narcic.main.ws_device_id=$_dev"; uci commit narcic; fi
+  _force=""
+  _i=0; while [ $_i -lt 3 ]; do
+    _params="wg_pubkey=$(urlenc "$_pub")&device_id=$_dev"
+    [ -n "$_force" ] && _params="$_params&force_init=1"
+    _r=$(api POST WgConfigs/init "$_tok" "$_params" 1) || { echo 'Could not reach Windscribe for WireGuard config / برای گرفتن کانفیگ وصل نشد'; return 1; }
+    printf '%s' "$_r" > /tmp/narcic/ws-init.json
+    _code=$(jq -r '.errorCode//0' /tmp/narcic/ws-init.json)
+    if [ "$_code" = 0 ] || [ "$_code" = null ]; then
+      jq --arg priv "$_priv" --arg pub "$_pub" \
+        '.wg_priv=$priv | .wg_pub=$pub
+         | .wg_psk=$cfg.PresharedKey | .wg_cidr=($cfg.HashedCIDR//[])' \
+        --argjson cfg "$(jq -c .data.config /tmp/narcic/ws-init.json)" "$ACC" > "$ACC.tmp" \
+        && mv "$ACC.tmp" "$ACC" && chmod 600 "$ACC"
+      logw INFO 'WireGuard config obtained automatically (WgConfigs/init)'
+      echo ok; return 0
+    fi
+    if [ "$_code" = 1313 ]; then _force=1; _i=$((_i+1)); continue; fi
+    echo "$(err_msg "$_code")"; return 1
+  done
+  echo 'WireGuard config failed / گرفتن کانفیگ نشد'; return 1
+}
+derive_addr(){
+  # SHA256(pubkey) first 32 bits masked into HashedCIDR (source logic)
+  _pub=$1; _cidr=$2
+  _net=${_cidr%/*}; _pfx=${_cidr#*/}
+  _h=$(printf '%s' "$_pub" | base64 -d | sha256sum | cut -c1-8)
+  _o1=$(echo "$_net" | cut -d. -f1); _o2=$(echo "$_net" | cut -d. -f2)
+  _o3=$(echo "$_net" | cut -d. -f3); _o4=$(echo "$_net" | cut -d. -f4)
+  _netn=$(( (_o1<<24)|(_o2<<16)|(_o3<<8)|_o4 ))
+  _hashn=$((0x$_h))
+  _hostbits=$((32-_pfx)); _mask=$(( (1<<_hostbits)-1 ))
+  _ip=$(( (_netn & ~_mask) | (_hashn & _mask) ))
+  echo "$(( (_ip>>24)&255 )).$(( (_ip>>16)&255 )).$(( (_ip>>8)&255 )).$(( _ip&255 ))/32"
+}
+ensure_tor_carrier(){
+  if netstat -lnt 2>/dev/null | grep -q '127.0.0.1:1821'; then return 0; fi
+  [ -x /usr/bin/aether ] || return 1
+  logw INFO 'starting existing Tor carrier on 1821 for Windscribe (Reza option, separate from Aether/Firefox chain)'
+  /usr/bin/aether --bind 127.0.0.1:1821 --tor-only >>/tmp/narcic/ws-tor.log 2>&1 &
+  echo $! > /tmp/narcic/ws-tor.pid
+  _i=0; while [ $_i -lt 60 ]; do
+    netstat -lnt 2>/dev/null | grep -q '127.0.0.1:1821' && \
+      curl -s --max-time 8 --socks5-hostname 127.0.0.1:1821 https://api4.ipify.org >/dev/null 2>&1 && return 0
+    sleep 2; _i=$((_i+1))
+  done
+  return 1
+}
+ensure_aether_carrier(){
+  if netstat -lnt 2>/dev/null | grep -q '127.0.0.1:1821'; then return 0; fi
+  logw INFO 'starting Aether carrier for Windscribe chain'
+  # Use saved Aether settings via ctl connect to 1819, then carrier=1819
+  /usr/sbin/narcic-ctl shield-connect-aether >/tmp/narcic/ws-carrier.out 2>&1
+}
+case "$1" in
+ login)
+  # file lines: username password 2fa captcha_answer ; deleted at once
+  _f=/tmp/narcic-ws-login.txt; [ -f "$_f" ] || { echo 'login file missing'; exit 1; }
+  _user=$(sed -n '1p' "$_f"); _pass=$(sed -n '2p' "$_f"); _2fa=$(sed -n '3p' "$_f"); _cap=$(sed -n '4p' "$_f")
+  rm -f "$_f"
+  [ -n "$_user" ] && [ -n "$_pass" ] || { echo 'Username/password empty / نام کاربری یا رمز خالی است'; exit 1; }
+  # AuthToken/login first (CAPTCHA challenge), like source
+  _r=$(api POST AuthToken/login "" "username=$(urlenc "$_user")&captcha_type=ascii" 1) || _r='{}'
+  printf '%s' "$_r" > /tmp/narcic/ws-auth.json
+  _token=$(jq -r '.data.token//""' /tmp/narcic/ws-auth.json)
+  _ascii=$(jq -r '.data.captcha.ascii_art//""' /tmp/narcic/ws-auth.json)
+  if [ -n "$_ascii" ] && [ -z "$_cap" ]; then
+    # store challenge (no password) for panel; password must be re-entered with answer
+    printf '%s' "$_ascii" | base64 -d > /tmp/narcic/ws-captcha.txt 2>/dev/null || printf '%s' "$_ascii" > /tmp/narcic/ws-captcha.txt
+    printf '%s' "$_token" > /tmp/narcic/ws-captcha-token
+    echo 'CAPTCHA_REQUIRED'; exit 2
+  fi
+  _params="username=$(urlenc "$_user")&password=$(urlenc "$_pass")&session_type_id=4"
+  [ -n "$_2fa" ] && _params="$_params&2fa_code=$(urlenc "$_2fa")"
+  if [ -n "$_cap" ]; then
+    [ -f /tmp/narcic/ws-captcha-token ] && _token=$(cat /tmp/narcic/ws-captcha-token)
+    _params="$_params&secure_token=$(urlenc "$_token")&secure_token_sig=$(sha256h "$_token$SIG")&captcha_solution=$(urlenc "$_cap")"
+  fi
+  _pass=""
+  _r=$(api POST Session "" "$_params" 1) || { echo 'Could not reach Windscribe (all routes blocked) - check internet or use Tor/Aether route, .conf import still works / به Windscribe وصل نشد'; exit 1; }
+  printf '%s' "$_r" > /tmp/narcic/ws-session.json
+  _code=$(jq -r '.errorCode//0' /tmp/narcic/ws-session.json)
+  if [ "$_code" != 0 ] && [ "$_code" != null ]; then echo "$(err_msg "$_code")"; logw WARN "login refused code=$_code"; exit 1; fi
+  save_account /tmp/narcic/ws-session.json || { echo 'Incomplete Windscribe response / پاسخ ناقص'; exit 1; }
+  rm -f /tmp/narcic/ws-captcha.txt /tmp/narcic/ws-captcha-token
+  logw INFO 'signed in (password not stored, session only); syncing servers + WireGuard config'
+  _n=$(sync_servers) || _n=0
+  ensure_wg >/dev/null 2>&1 || logw WARN 'WireGuard auto-config pending (will retry on connect)'
+  echo "Signed in - $_n servers synced, config automatic / وارد شدید؛ $_n سرور و کانفیگ خودکار"
+  ;;
+ captcha) cat /tmp/narcic/ws-captcha.txt 2>/dev/null || echo '' ;;
+ refresh)
+  [ -f "$ACC" ] || { echo 'Sign in first / اول وارد شوید'; exit 1; }
+  _tok=$(jq -r .session "$ACC")
+  _r=$(api GET Session "$_tok" "" 1) || { echo 'Could not reach Windscribe / وصل نشد'; exit 1; }
+  printf '%s' "$_r" > /tmp/narcic/ws-session.json
+  _code=$(jq -r '.errorCode//0' /tmp/narcic/ws-session.json)
+  [ "$_code" = 0 ] || [ "$_code" = null ] || { echo "$(err_msg "$_code")"; exit 1; }
+  save_account /tmp/narcic/ws-session.json
+  _n=$(sync_servers) || exit 1
+  ensure_wg >/dev/null 2>&1 || true
+  echo "Refreshed - $_n servers / تازه شد؛ $_n سرور"
+  ;;
+ sync-public)
+  rm -f "$ACC.tmp"; _n=$(sync_servers) || exit 1; echo "$_n servers / $_n سرور" ;;
+ signout)
+  if [ -f "$ACC" ]; then _tok=$(jq -r .session "$ACC"); api DELETE Session "$_tok" "" 1 >/dev/null 2>&1 || true; fi
+  rm -f "$ACC"; logw INFO 'signed out, session deleted'; echo 'Signed out / خارج شدید' ;;
+ add-email)
+  _f=/tmp/narcic-ws-email.txt; _email=$(cat "$_f" 2>/dev/null); rm -f "$_f"
+  [ -f "$ACC" ] && [ -n "$_email" ] || { echo 'email empty'; exit 1; }
+  _tok=$(jq -r .session "$ACC")
+  _r=$(api POST Users "$_tok" "email=$(urlenc "$_email")" 1) || { echo 'Could not reach Windscribe'; exit 1; }
+  printf '%s' "$_r" > /tmp/narcic/ws-email.json
+  _code=$(jq -r '.errorCode//0' /tmp/narcic/ws-email.json)
+  [ "$_code" = 0 ] || [ "$_code" = null ] || { echo "$(err_msg "$_code")"; exit 1; }
+  echo 'Verification email sent / ایمیل تأیید فرستاده شد' ;;
+ resend-email)
+  [ -f "$ACC" ] || { echo 'Sign in first'; exit 1; }
+  _tok=$(jq -r .session "$ACC")
+  _r=$(api POST Users/confirm-email "$_tok" "" 1) || { echo 'Could not reach Windscribe'; exit 1; }
+  echo 'Verification email resent / دوباره فرستاده شد' ;;
+ status-json)
+  _sel=$(uci_get ws_server_id); _chain=$(uci_get ws_chain); _carrier=$(uci_get ws_carrier)
+  _tweaks=$(uci_get ws_tweaks); _port=$(uci_get ws_wg_port); [ -n "$_port" ] || _port=443
+  _relay=$(uci_get ws_api_relay); _profile=$(uci_get ws_carrier_profile)
+  _n=0; [ -f "$SRV" ] && _n=$(jq length "$SRV")
+  _conn=0; [ -f /tmp/narcic/ws-active ] && netstat -lnt 2>/dev/null | grep -q '127.0.0.1:1819' && _conn=1
+  if [ -f "$ACC" ]; then
+    jq --arg sel "$_sel" --argjson n "$_n" --argjson conn "$_conn" \
+       --arg chain "${_chain:-0}" --arg carrier "${_carrier:-aether}" \
+       --arg tweaks "${_tweaks:-0}" --arg port "$_port" --arg relay "$_relay" \
+       --arg profile "$_profile" \
+      '{signed_in:true,username,premium,verified,email,used,quota,alc,
+        servers_count:$n,selected:$sel,connected:($conn==1),
+        chain:($chain=="1"),carrier:$carrier,tweaks:($tweaks=="1"),
+        wg_port:($port|tonumber),api_relay:$relay,carrier_profile:$profile,
+        has_config:(.wg_psk!="" and .wg_psk!=null)}' "$ACC"
+  else
+    jq -n --arg sel "$_sel" --argjson n "$_n" --argjson conn "$_conn" \
+       --arg chain "${_chain:-0}" --arg carrier "${_carrier:-aether}" \
+       --arg tweaks "${_tweaks:-0}" --arg port "$_port" --arg relay "$_relay" \
+       --arg profile "$_profile" \
+      '{signed_in:false,servers_count:$n,selected:$sel,connected:($conn==1),
+        chain:($chain=="1"),carrier:$carrier,tweaks:($tweaks=="1"),
+        wg_port:($port|tonumber),api_relay:$relay,carrier_profile:$profile,
+        has_config:false}'
+  fi ;;
+ servers-json)
+  [ -f "$SRV" ] && cat "$SRV" || echo '[]' ;;
+ select)
+  uci set "narcic.main.ws_server_id=$2"; uci commit narcic
+  logw INFO "server selected id=$2"; echo ok ;;
+ settings)
+  # $2 chain $3 carrier $4 tweaks $5 port $6 profile ; relay in file
+  case "$3" in aether|firefox|tor) ;; *) echo 'bad carrier'; exit 1;; esac
+  case "$5" in ''|*[!0-9]*) echo 'bad port'; exit 1;; esac
+  uci set "narcic.main.ws_chain=$2"; uci set "narcic.main.ws_carrier=$3"
+  uci set "narcic.main.ws_tweaks=$4"; uci set "narcic.main.ws_wg_port=$5"
+  uci set "narcic.main.ws_carrier_profile=$6"
+  if [ -f /tmp/narcic-ws-relay.txt ]; then
+    uci set "narcic.main.ws_api_relay=$(cat /tmp/narcic-ws-relay.txt)"; rm -f /tmp/narcic-ws-relay.txt
+  fi
+  uci commit narcic
+  logw INFO "settings saved chain=$2 carrier=$3 tweaks=$4 port=$5"
+  echo ok ;;
+ import)
+  _f=/tmp/narcic-ws-import.txt; [ -s "$_f" ] || { echo 'Import text empty / متن خالی است'; exit 1; }
+  if grep -qiE '^[[:space:]]*(Jc|Jmin|Jmax|S1|H1)[[:space:]]*=' "$_f"; then
+    echo 'AmneziaWG config - Xray WireGuard is standard only / کانفیگ AmneziaWG است'; exit 1
+  fi
+  _priv=$(sed -n 's/^[[:space:]]*PrivateKey[[:space:]]*=[[:space:]]*//p' "$_f" | head -1 | tr -d '\r')
+  _pub=$(sed -n 's/^[[:space:]]*PublicKey[[:space:]]*=[[:space:]]*//p' "$_f" | head -1 | tr -d '\r')
+  _psk=$(sed -n 's/^[[:space:]]*PresharedKey[[:space:]]*=[[:space:]]*//p' "$_f" | head -1 | tr -d '\r')
+  _addr=$(sed -n 's/^[[:space:]]*Address[[:space:]]*=[[:space:]]*//p' "$_f" | head -1 | tr -d '\r' | cut -d, -f1)
+  _ep=$(sed -n 's/^[[:space:]]*Endpoint[[:space:]]*=[[:space:]]*//p' "$_f" | head -1 | tr -d '\r')
+  _mtu=$(sed -n 's/^[[:space:]]*MTU[[:space:]]*=[[:space:]]*//p' "$_f" | head -1 | tr -d '\r')
+  # wireguard:// link
+  if [ -z "$_priv" ] && grep -qiE '(wireguard|wg)://' "$_f"; then
+    _link=$(grep -oiE '(wireguard|wg)://[^[:space:]]+' "$_f" | head -1)
+    _priv=$(printf '%s' "$_link" | sed -n 's#.*://\([^@]*\)@.*#\1#p' | sed 's/%2[Bb]/+/g;s/%2[Ff]/\//g;s/%3[Dd]/=/g')
+    _ep=$(printf '%s' "$_link" | sed -n 's#.*@\([^/?#]*\).*#\1#p')
+    _pub=$(printf '%s' "$_link" | sed -n 's/.*[?&]publickey=\([^&#]*\).*/\1/p' | sed 's/%2[Bb]/+/g;s/%2[Ff]/\//g;s/%3[Dd]/=/g')
+    _addr=$(printf '%s' "$_link" | sed -n 's/.*[?&]address=\([^&#]*\).*/\1/p' | sed 's/%2[Ff]/\//g')
+    [ -n "$_addr" ] || _addr='10.255.255.2/32'
+  fi
+  rm -f "$_f"
+  [ -n "$_priv" ] && [ -n "$_pub" ] && [ -n "$_ep" ] || { echo 'No valid WireGuard config found / کانفیگ معتبر پیدا نشد'; exit 1; }
+  _host=${_ep%:*}; _port=${_ep##*:}
+  jq -n --arg priv "$_priv" --arg pub "$_pub" --arg psk "$_psk" \
+        --arg addr "${_addr:-10.255.255.2/32}" --arg host "$_host" \
+        --argjson port "${_port:-443}" --argjson mtu "${_mtu:-1280}" \
+    '{priv:$priv,pub:$pub,psk:$psk,addr:$addr,host:$host,port:$port,mtu:$mtu}' \
+    > "$BASE/imported.json" && chmod 600 "$BASE/imported.json"
+  uci set narcic.main.ws_server_id=imported; uci commit narcic
+  logw INFO 'WireGuard .conf/link imported (keys on router only)'
+  echo 'Imported / وارد شد' ;;
+ ping)
+  # real tunnel ping: ephemeral Xray WG probe on 1831, measure generate_204
+  _id=$2; [ -n "$_id" ] || _id=$(uci_get ws_server_id)
+  "$0" gen-config "$_id" 1831 > /tmp/narcic/ws-probe.json || { echo -1; exit 1; }
+  /usr/bin/xray run -c /tmp/narcic/ws-probe.json >/tmp/narcic/ws-probe.log 2>&1 &
+  _pid=$!; sleep 2
+  _ms=$(curl -s -o /dev/null --max-time 12 --socks5-hostname 127.0.0.1:1831 -w '%{time_total}' https://www.youtube.com/generate_204 2>/dev/null)
+  kill $_pid 2>/dev/null
+  [ -n "$_ms" ] && awk -v t="$_ms" 'BEGIN{printf "%d", t*1000}' || echo -1
+  echo ;;
+ gen-config)
+  # $2 server id|imported  $3 socks port ; prints Xray JSON
+  _id=$2; _sport=${3:-1819}
+  _tweaks=$(uci_get ws_tweaks); _wport=$(uci_get ws_wg_port); [ -n "$_wport" ] || _wport=443
+  _chain=$(uci_get ws_chain); _carrier=$(uci_get ws_carrier)
+  if [ "$_id" = imported ] && [ -f "$BASE/imported.json" ]; then
+    _priv=$(jq -r .priv "$BASE/imported.json"); _pub=$(jq -r .pub "$BASE/imported.json")
+    _psk=$(jq -r .psk "$BASE/imported.json"); _addr=$(jq -r .addr "$BASE/imported.json")
+    _host=$(jq -r .host "$BASE/imported.json"); _port=$(jq -r .port "$BASE/imported.json")
+    _mtu=$(jq -r .mtu "$BASE/imported.json")
+  else
+    [ -f "$ACC" ] || { echo 'Sign in first' >&2; exit 1; }
+    ensure_wg >/dev/null || exit 1
+    [ -f "$SRV" ] || sync_servers >/dev/null || exit 1
+    _srv=$(jq -c --arg id "$_id" 'map(select(.id==$id)) | .[0] // empty' "$SRV")
+    [ -n "$_srv" ] || { echo 'Select a server first / اول سرور انتخاب کنید' >&2; exit 1; }
+    _priv=$(jq -r .wg_priv "$ACC"); _psk=$(jq -r .wg_psk "$ACC")
+    _pub=$(printf '%s' "$_srv" | jq -r .pub)
+    _host=$(printf '%s' "$_srv" | jq -r '.ip3 // .host')
+    _port=$_wport; _mtu=1280
+    _cidr=$(jq -r '.wg_cidr[0]//""' "$ACC")
+    _mypub=$(jq -r .wg_pub "$ACC")
+    if [ -n "$_cidr" ]; then _addr=$(derive_addr "$_mypub" "$_cidr")
+    else
+      _tok=$(jq -r .session "$ACC")
+      _r=$(api POST WgConfigs/connect "$_tok" "wg_pubkey=$(urlenc "$_mypub")" 1) || { echo 'WG address failed' >&2; exit 1; }
+      _addr=$(printf '%s' "$_r" | jq -r '.data.config.Address//""')
+      case "$_addr" in */*) ;; *) _addr="$_addr/32";; esac
+    fi
+  fi
+  # resolve endpoint host before tunnel (source: avoid DNS deadlock)
+  case "$_host" in *[!0-9.]*)
+    _ip=$(nslookup "$_host" 2>/dev/null | awk '/^Address: /{print $2}' | grep -E '^[0-9.]+$' | head -1)
+    [ -n "$_ip" ] && _host=$_ip ;;
+  esac
+  _dialer=""
+  if [ "$_chain" = 1 ]; then
+    case "$_carrier" in
+      tor) _dialer=1821 ;;
+      aether) _dialer=1819 ;;
+      firefox) echo 'Firefox/Narcissus carrier not on router yet - honest error / حامل Firefox هنوز روی روتر نیست' >&2; exit 1 ;;
+    esac
+  fi
+  jq -n --argjson sport "$_sport" --arg priv "$_priv" --arg pub "$_pub" \
+        --arg psk "$_psk" --arg addr "$_addr" --arg ep "$_host:$_port" \
+        --argjson mtu "${_mtu:-1280}" --arg tweaks "${_tweaks:-0}" \
+        --arg dialer "$_dialer" '
+    {log:{loglevel:"warning",error:"/tmp/narcic/ws-error.log",access:"/tmp/narcic/ws-access.log"},
+     inbounds:[{listen:"127.0.0.1",port:$sport,protocol:"socks",settings:{udp:true},tag:"socks-in"}],
+     outbounds:([
+       ({tag:"wg-out",protocol:"wireguard",
+         settings:{secretKey:$priv,address:[$addr],mtu:$mtu,noKernelTun:true,
+           peers:[({publicKey:$pub,endpoint:$ep,allowedIPs:["0.0.0.0/0","::/0"],keepAlive:25}
+                   + (if $psk!="" then {preSharedKey:$psk} else {} end))]}}
+        + (if $dialer!="" then {streamSettings:{sockopt:{dialerProxy:"carrier"}}}
+           elif $tweaks=="1" then {streamSettings:{sockopt:{dialerProxy:"wg-junk"}}}
+           else {} end)),
+       {tag:"direct",protocol:"freedom"}
+     ]
+     + (if $dialer!="" then [{tag:"carrier",protocol:"socks",
+          settings:{servers:[{address:"127.0.0.1",port:($dialer|tonumber)}]}}] else [] end)
+     + (if $dialer=="" and $tweaks=="1" then [{tag:"wg-junk",protocol:"freedom",
+          settings:{noises:[{type:"rand",packet:"40-70",delay:"1-3"}],
+                    domainStrategy:"ForceIPv4"}}] else [] end)),
+     routing:{domainStrategy:"ForceIPv4"}}'
+  ;;
+ *) echo 'usage: narcic-ws login|refresh|status-json|servers-json|select|settings|import|ping|gen-config|signout' >&2; exit 1 ;;
+esac
