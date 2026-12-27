@@ -1,5 +1,5 @@
 #!/bin/sh
-# Narcic Windscribe backend v1.0.85 - ported from NarcicGateway 4.3.9
+# Narcic Windscribe backend v1.0.86 - ported from NarcicGateway 4.3.9
 # d43e559 WindscribeApiClient/WindscribeSessionManager/
 # WindscribeConfigBuilder/CarrierChain (static port, shell+jq+curl).
 # Password is never stored: only session hash + WG keys on router 600.
@@ -111,24 +111,21 @@ sync_servers(){
   echo "$_n"
 }
 wg_keypair(){
-  # X25519 via openssl; raw key = last 32 bytes of DER
+  # X25519 via Xray core (openssl is not on the router image);
+  # --std-encoding gives standard base64 WireGuard keys.
   _priv=$(jq -r '.wg_priv//""' "$ACC" 2>/dev/null)
   if [ -n "$_priv" ]; then
     _pub=$(jq -r '.wg_pub//""' "$ACC")
     if [ -z "$_pub" ]; then
-      printf '%s' "$_priv" | base64 -d > /tmp/narcic/ws-priv.raw
-      # PKCS8 prefix for X25519
-      printf '\x30\x2e\x02\x01\x00\x30\x05\x06\x03\x2b\x65\x6e\x04\x22\x04\x20' > /tmp/narcic/ws-priv.der
-      cat /tmp/narcic/ws-priv.raw >> /tmp/narcic/ws-priv.der
-      _pub=$(openssl pkey -inform DER -in /tmp/narcic/ws-priv.der -pubout -outform DER 2>/dev/null | tail -c 32 | base64 | tr -d '\n')
-      rm -f /tmp/narcic/ws-priv.raw /tmp/narcic/ws-priv.der
+      _pub=$(/usr/bin/xray x25519 --std-encoding -i "$_priv" 2>/dev/null | sed -n 's/^Password (PublicKey): //p')
     fi
+    [ -n "$_pub" ] || return 1
     echo "$_priv $_pub"; return 0
   fi
-  openssl genpkey -algorithm X25519 -outform DER -out /tmp/narcic/ws-k.der 2>/dev/null || return 1
-  _priv=$(tail -c 32 /tmp/narcic/ws-k.der | base64 | tr -d '\n')
-  _pub=$(openssl pkey -inform DER -in /tmp/narcic/ws-k.der -pubout -outform DER 2>/dev/null | tail -c 32 | base64 | tr -d '\n')
-  rm -f /tmp/narcic/ws-k.der
+  _out=$(/usr/bin/xray x25519 --std-encoding 2>/dev/null) || return 1
+  _priv=$(printf '%s\n' "$_out" | sed -n 's/^PrivateKey: //p')
+  _pub=$(printf '%s\n' "$_out" | sed -n 's/^Password (PublicKey): //p')
+  [ -n "$_priv" ] && [ -n "$_pub" ] || return 1
   echo "$_priv $_pub"
 }
 ensure_wg(){
