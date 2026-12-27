@@ -1877,7 +1877,29 @@ case "$1" in
    _eng="$2"; [ -n "$_eng" ] || _eng=$(dashboard_engine)
    case "$_eng" in aether|xray) ;; *) echo "$(msg 'This engine comes in a later stage' 'این موتور در مرحله بعد می‌آید')"; exit 1;; esac
    uci set "narcic.main.dashboard_engine=$_eng"; uci commit narcic
-   case "$1" in restart-bg) act=shield-connect-$_eng; pidf=/tmp/narcic/connect.pid;; scan-bg) act=scan; pidf=/tmp/narcic/scan.pid;; *) act=shield-connect-$_eng; pidf=/tmp/narcic/connect.pid;; esac
+   
+# v1.0.68 Bridge live activity (prototype 1): real backend record of the
+# current/last narcic-ctl action, shown on the Bridge page. No secrets.
+act_label(){ case "$1" in
+ start|connect|dashboard-connect) echo 'در حال قطع و وصل موتور|Restarting engine';;
+ stop|disconnect|dashboard-disconnect) echo 'در حال قطع موتور|Disconnecting engine';;
+ xray-connect) echo 'در حال وصل کردن Xray|Connecting Xray';;
+ xray-disconnect) echo 'در حال قطع Xray|Disconnecting Xray';;
+ update-apply) echo 'در حال نصب آپدیت|Installing update';;
+ update-check) echo 'در حال بررسی آپدیت|Checking update';;
+ scan|endpoint-scan) echo 'در حال اسکن اندپوینت|Scanning endpoints';;
+ bridge-qr) echo 'در حال ساخت QR پل|Creating Bridge QR';;
+ bridge-up) echo 'در حال فعال‌کردن پل|Enabling Bridge';;
+ bridge-down) echo 'در حال قطع پل|Disconnecting Bridge';;
+ bridge-revoke) echo 'در حال باطل‌کردن QR|Revoking QR';;
+ *) echo "در حال انجام $1|Running $1";;
+ esac; }
+case "$1" in
+ bridge-activity|status-json|ping-live|log-text|log-json|bridge-status|update-status) ;;
+ *) _al=$(act_label "$1"); printf '%s|%s\n' "$(date +%s)" "$_al" >/tmp/narcic/claude-now 2>/dev/null
+    trap 'printf "%s|%s|%s\n" "$(date +%s)" "$_al" "$?" >/tmp/narcic/claude-last 2>/dev/null; rm -f /tmp/narcic/claude-now' EXIT ;;
+esac
+case "$1" in restart-bg) act=shield-connect-$_eng; pidf=/tmp/narcic/connect.pid;; scan-bg) act=scan; pidf=/tmp/narcic/scan.pid;; *) act=shield-connect-$_eng; pidf=/tmp/narcic/connect.pid;; esac
    if [ "$1" = scan-bg ]; then scan_status 'scanning:در حال اسکن Endpointها…'; scan_mark; log_add INFO scan "scan button clicked (background)"; else conn_status "connecting:در حال اتصال به $_eng…"; log_add INFO backend "connect button clicked engine=$_eng (background)"; fi
    launch_bg "$act" "$pidf" || true
    if [ "$1" = scan-bg ]; then echo 'در حال اسکن…'; else echo 'در حال اتصال…'; fi ;;
@@ -2161,6 +2183,22 @@ case "$1" in
  update-check) update_check ;;
  update-apply) update_apply ;;
  update-status) st=$(cat /tmp/narcic/update.status 2>/dev/null || echo "idle 0"); set -- $st; echo "$1 elapsed=$(( $(date +%s) - ${2:-0} ))s version=$(cat $BASE/version 2>/dev/null)" ;;
+
+ bridge-activity)
+   _conn=0; [ -f "$BASE/tailscale/pairing" ] && _conn=1
+   command -v tailscale >/dev/null && [ -n "$(tailscale ip -4 2>/dev/null | head -1)" ] || _conn=0
+   _now='کاری در حال انجام نیست'; _nowen='Idle'; _since=''
+   if [ -f /tmp/narcic/claude-now ]; then
+     _ts=$(cut -d'|' -f1 /tmp/narcic/claude-now); _now=$(cut -d'|' -f2 /tmp/narcic/claude-now); _nowen=$(cut -d'|' -f3 /tmp/narcic/claude-now)
+     _hm=$(TZ='<+0330>-3:30' date -d "@$_ts" '+%H:%M' 2>/dev/null || date '+%H:%M')
+     _min=$(( ($(date +%s)-_ts)/60 )); _since="از ساعت $_hm · $_min دقیقه پیش / Since $_hm · ${_min}m ago"
+   fi
+   _last=''; _lasten=''
+   if [ -f /tmp/narcic/claude-last ]; then
+     _lfa=$(cut -d'|' -f2 /tmp/narcic/claude-last); _len=$(cut -d'|' -f3 /tmp/narcic/claude-last); _rc=$(cut -d'|' -f4 /tmp/narcic/claude-last)
+     if [ "$_rc" = 0 ]; then _last="$_lfa — موفق"; _lasten="$_len Success"; else _last="$_lfa — ناموفق"; _lasten="$_len Failed"; fi
+   fi
+   printf '%s|%s|%s|%s|%s|%s\n' "$_conn" "$_now" "$_nowen" "$_since" "$_last" "$_lasten" ;;
 
  bridge-status)
    if ! command -v tailscale >/dev/null; then echo 'پل نصب نیست (tailscale در ایمیج نیست)'; exit 0; fi
