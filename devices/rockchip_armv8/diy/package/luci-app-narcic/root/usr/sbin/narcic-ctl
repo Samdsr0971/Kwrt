@@ -2055,7 +2055,7 @@ ping_live(){
 }
 
 # --- Xray core (patterniha/PattNG, Reza 2026-12-26) ---
-# Core shipped from patterniha/Xray-core v26.12.25 (linux arm64, SHA
+# Core shipped from patterniha/Xray-core v26.12.27 (linux arm64, SHA
 # verified in CI). Unlike Narcic pinned core, this core really has
 # dialMode + finalmask + fingerprint unsafe. xray-test proves it on
 # the router without touching Aether/settings: (1) combined config

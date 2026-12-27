@@ -51,7 +51,7 @@ jobs:
           strings overlay/usr/bin/aether | grep -q 'only gool over MASQUE goes through one'
           echo AETHER_254_FLAG_OK shuffle-off real, NAT64 gool-only
           ls -lh overlay/usr/bin/aether
-      - name: Fetch Xray core (patterniha/PattNG v26.12.25, SHA verified)
+      - name: Fetch Xray core (patterniha/PattNG v26.12.27, SHA verified)
         run: |
           set -e
           # Reza 2026-12-26: Xray core from patterniha (PattNG is
@@ -59,9 +59,9 @@ jobs:
           # pinned CluvexStudio core has finalmask+unsafe but NO
           # dialMode; patterniha core has all three really.
           curl -fL --retry 3 -o /tmp/xray.zip \
-            https://github.com/patterniha/Xray-core/releases/download/v26.12.25/Xray-linux-arm64-v8a.zip
-          echo "09d5526ada5edad27d15d5a3648e0c5d697e08bc7e0483be2d14abf5d4580ee8  /tmp/xray.zip" | sha256sum -c -
-          echo "XRAY_REV=patterniha/Xray-core v26.12.25 sha256:09d5526ada5edad27d15d5a3648e0c5d697e08bc7e0483be2d14abf5d4580ee8" >> "$GITHUB_ENV"
+            https://github.com/patterniha/Xray-core/releases/download/v26.12.27/Xray-linux-arm64-v8a.zip
+          echo "6c7dcf59f1764a0f08c55bb34a718eca764b3bc24c90f7423e521aa309528316  /tmp/xray.zip" | sha256sum -c -
+          echo "XRAY_REV=patterniha/Xray-core v26.12.27 sha256:6c7dcf59f1764a0f08c55bb34a718eca764b3bc24c90f7423e521aa309528316" >> "$GITHUB_ENV"
           mkdir -p /tmp/xray-x overlay/usr/bin
           python3 -c "import zipfile; zipfile.ZipFile('/tmp/xray.zip').extractall('/tmp/xray-x')"
           cp /tmp/xray-x/xray overlay/usr/bin/xray; chmod +x overlay/usr/bin/xray
@@ -82,7 +82,7 @@ jobs:
             overlay/etc/init.d/narcic overlay/etc/init.d/narcic-ap \
             overlay/etc/uci-defaults/* overlay/etc/hotplug.d/ieee80211/* 2>/dev/null || true
           rm -f overlay/www/luci-static/resources/view/narcic/dashboard-v126.js overlay/www/luci-static/resources/narcic/narcic-v126.css overlay/www/luci-static/resources/view/narcic/dashboard-v127.js overlay/www/luci-static/resources/narcic/narcic-v127.css overlay/www/luci-static/resources/view/narcic/dashboard-v128.js overlay/www/luci-static/resources/narcic/narcic-v128.css overlay/www/luci-static/resources/view/narcic/dashboard-v129.js overlay/www/luci-static/resources/view/narcic/dashboard-v130.js overlay/www/luci-static/resources/narcic/narcic-v130.css overlay/www/luci-static/resources/narcic/narcic-v129.css
-          grep -qx '1.0.95' overlay/etc/narcic/version
+          grep -qx '1.0.96' overlay/etc/narcic/version
           ! grep -rq '1.0.29' overlay/etc/narcic/version overlay/www/luci-static/resources/view/narcic/dashboard-v191.js overlay/etc/uci-defaults/96-narcic-v118 overlay/usr/share/luci/menu.d/luci-app-narcic.json && echo VERSION_SINGLE_SOURCE_OK
           test -x overlay/usr/sbin/narcic-ws && sh -n overlay/usr/sbin/narcic-ws && sh -n overlay/usr/sbin/narcic-ctl && echo WS_BACKEND_OK
           ! grep -q 'force_init=${_force'  overlay/usr/sbin/narcic-ws && grep -q '1313' overlay/usr/sbin/narcic-ws && grep -q '_mtu=1200' overlay/usr/sbin/narcic-ws && grep -q 'endpoint resolve failed' overlay/usr/sbin/narcic-ws && echo WS_FORCE_INIT_MTU_ENDPOINT_OK
@@ -124,7 +124,7 @@ jobs:
           test ! -e overlay/www/luci-static/resources/view/narcic/dashboard-v125.js
           test ! -e overlay/www/luci-static/resources/view/narcic/dashboard-v126.js
           grep -q 'dashboard-v191' overlay/usr/share/luci/menu.d/luci-app-narcic.json
-          grep -q 'narcic-v191.css' overlay/www/luci-static/resources/view/narcic/dashboard-v191.js && grep -q '?v=1.0.95' overlay/www/luci-static/resources/view/narcic/dashboard-v191.js
+          grep -q 'narcic-v191.css' overlay/www/luci-static/resources/view/narcic/dashboard-v191.js && grep -q '?v=1.0.96' overlay/www/luci-static/resources/view/narcic/dashboard-v191.js
           grep -q 'btn-ping-live' overlay/www/luci-static/resources/view/narcic/dashboard-v191.js
           grep -q 'WIDE_PC_LAYOUT_OK\|max-width:min(1180px,100%)' overlay/www/luci-static/resources/narcic/narcic-v191.css && echo WIDE_PC_LAYOUT_OK
           grep -q 'bridge-live' overlay/www/luci-static/resources/narcic/narcic-v191.css && grep -q 'bridge-activity' overlay/usr/sbin/narcic-ctl && grep -q 'data-nav.,.bridge' overlay/www/luci-static/resources/view/narcic/dashboard-v191.js && echo BRIDGE_PAGE_OK
@@ -190,7 +190,7 @@ jobs:
           eng=re.search(r'data-page=\\"engines\\"(.*?)data-page=\\"',s,re.S).group(1)
           assert 'narcic-update-btn' not in eng, 'update button still on engines page'
           assert s.count('id=\\"narcic-update-btn\\"')==1
-          assert 'NRC_JS_VERSION' in s and '1.0.95' in s and 'log-text' in s
+          assert 'NRC_JS_VERSION' in s and '1.0.96' in s and 'log-text' in s
           assert 'slice(-80)' in s and '1900' in s and 'slice(-3500)' not in s, 'issue URL not shortened'
           print('UI_CONTRACT_OK update button only in Settings, v1.0.91 visible')
           PY
@@ -816,8 +816,8 @@ jobs:
           img=$(find ib/bin/targets -name '*friendlyarm_nanopi-r2s*squashfs-sysupgrade.img.gz' | head -1)
           test -n "$img"; echo "IMG=$img"; ls -lh "$img"
           mkdir -p out
-          cp "$img" out/narcic-kwrt-v1.0.95-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz
-          cd out && sha256sum *.img.gz > SHA256SUMS-v1.0.95.txt && ls -l && cat SHA256SUMS-v1.0.95.txt
+          cp "$img" out/narcic-kwrt-v1.0.96-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz
+          cd out && sha256sum *.img.gz > SHA256SUMS-v1.0.96.txt && ls -l && cat SHA256SUMS-v1.0.96.txt
           echo QR_MANIFEST_OK qrencode+libqrencode+coreutils-base64+tailscale in manifest
           echo PREFLIGHT_OK
       - name: Rescue preflight image metadata partition updater
@@ -848,20 +848,20 @@ jobs:
           # New updater must not depend on jq regex (old v1.0.23 bug)
           ! grep -q 'test("sysupgrade' overlay/usr/sbin/narcic-ctl
           grep -q 'contains("sysupgrade") and endswith(".img.gz")' overlay/usr/sbin/narcic-ctl
-          echo '{"tag_name":"v1.0.95","assets":[{"name":"narcic-kwrt-v1.0.95-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz","size":1,"browser_download_url":"https://github.com/Samdsr0971/Kwrt/releases/download/v1.0.95/narcic-kwrt-v1.0.95-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz"}]}' > /tmp/rel.json
+          echo '{"tag_name":"v1.0.96","assets":[{"name":"narcic-kwrt-v1.0.96-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz","size":1,"browser_download_url":"https://github.com/Samdsr0971/Kwrt/releases/download/v1.0.96/narcic-kwrt-v1.0.96-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz"}]}' > /tmp/rel.json
           url=$(jq -r '[.assets[]|select(.name|contains("sysupgrade") and endswith(".img.gz"))][0].browser_download_url // empty' /tmp/rel.json)
-          case "$url" in *v1.0.95*sysupgrade*) echo UPDATER_NO_REGEX_OK;; *) echo UPDATER_FAIL "$url"; exit 1;; esac
+          case "$url" in *v1.0.96*sysupgrade*) echo UPDATER_NO_REGEX_OK;; *) echo UPDATER_FAIL "$url"; exit 1;; esac
       - uses: actions/upload-artifact@v4
         with:
-          name: narcic-v1.0.95-r2s-fast
+          name: narcic-v1.0.96-r2s-fast
           path: out/
-      - name: Publish Release v1.0.95
+      - name: Publish Release v1.0.96
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.95
-          name: 'Narcic Kwrt v1.0.95 - DNS IPv4-only LAN fix, all 201 Windscribe locations+flags, honest Bridge monitor (ready to test)'
+          tag_name: v1.0.96
+          name: 'Narcic Kwrt v1.0.96 - Xray core 26.12.27 + all v1.0.95 fixes (ready to test)'
           body: |
-            v1.0.95: LAN DNS stays hijack-dns (sing-box ipv4_only) in udp-route candidate - old direct override returned AAAA to LAN while IPv6 forwarding is rejected, so YouTube loaded briefly then stalled; Windscribe locations list shows all returned locations (201) with country flags, exit flag larger, exact real exit; Bridge monitor from real tailscaled SSH session, stale activity cleared, no fake percent, Bridge/QR/key untouched. Germany direct and Windscribe-inside-Aether chain verified on Reza router before release; ready to test, previous settings preserved, update online from Settings, no SD reflash.
+            v1.0.96: Xray core updated patterniha/PattNG v26.12.25 -> v26.12.27 (linux arm64, SHA-256 verified in CI) at Reza request; includes all v1.0.95 fixes (LAN DNS hijack-dns ipv4_only, no UDP leak, all 201 Windscribe locations+flags, larger exit flag, exact real exit, honest Bridge monitor from real SSH session, Bridge/QR/key untouched). Previous settings preserved, update online from Settings, no SD reflash. Ready to test.
             Previous v1.0.89: Engines page (Auto+order, manual list in NarcicGateway photo order) and Windscribe page branch-by-branch: username/password login (password never stored, session only), 2FA, ASCII CAPTCHA, automatic server sync with real count + automatic WireGuard config (WgConfigs/init), Free/Pro, Refresh locations, +Account, Sign out, usage, Protocol Tweaks Iran Junk, Routing/Advanced port 443 + API relay, Aether/Firefox chain + Reza existing-Tor route, Import .conf/link, searchable servers with real tunnel ping, connect via Xray WireGuard with real exit+YouTube gate, shield synced. Tor/Psiphon engines use existing core modes, previous Aether ticks restored. Geph/Firefox/URnetwork/TunnelBear/Outline honest not-on-router-yet, no fake connect. Settings snapshot/hash before-after update. Previous settings/subscription/dongle/Bridge preserved. Ready to test only. Previous shield: for every selected engine (Aether/Xray and later engines): clean stop of both engines, routing + DNS cache cleared, reconnect with same saved settings, Connected only after real exit IP + YouTube through tunnel; manual disconnect clean-stops both and restores direct internet; all real settings/subscription preserved. Plus: provider (isp/org) in sample-4 banner + real flag image + provider in sample-4 exit banner (country kept) + dashboard Aether/Xray engine selector (shield connects selected, real status/exit/ping) + exit country/city/provider from real tunnel IP + QR valid until revoked (Reza choice, no 60min expiry) + Xray ECH/ALPN link parse fix + Xray flat settings/subscription/disconnect-direct from v1.0.61-62. QR button fix - bridge-qr/revoke no longer reload rpcd synchronously inside the rpcd fs.exec call (SIGHUP froze sessions, cancelled the uloop and re-execed rpcd, cutting off the QR reply so the button looked dead on v1.0.55; v1.0.54 worked). Reload is now detached/deferred 3s after the reply; QR button shows progress and inline error. Includes v1.0.56 settings-preserved-across-update and v1.0.55 temporary Muse login (rpcd user muse, password = pairing code, luci-app-narcic ACL only, valid until Reza revokes it or turns bridge off, survives update/reboot, removed on revoke/bridge-off). Root cause of connect failure: code was only a label and Muse login depended on router root password. Includes Xray menu like NarcicGateway. Previous settings preserved, update online from Settings, no SD reflash. Ready to test.
             v1.0.52/53: Xray core from patterniha/PattNG (patterniha/Xray-core v26.12.25 linux arm64, SHA-256 verified in CI) shipped as /usr/bin/xray. Checked against Narcic core: Narcic pinned core has finalmask+unsafe but no dialMode; patterniha core has dialMode+finalmask+unsafe really. Aether page has a real Test Xray core button (narcic-ctl xray-test): combined dialMode ttl.64 + finalmask fragment + fingerprint unsafe config accepted by the core itself, plus real traffic through local Xray SOCKS 127.0.0.1:1829 to generate_204. Previous settings preserved, Aether/gool path untouched, cache-bust dashboard-v191.js / narcic-v191.css, update online from Settings, no SD reflash. Ready to test. Previous v1.0.51: tunnel watchdog self-heal + shield toggle. Earlier: plain MASQUE stale gateway cache fix - verification failure or endpoint scan now also clears the core lastconn gateway cache (identity keys untouched) so the core really hunts fresh; proven on R2S that cached 162.159.199.1:8095 validated yet passed no TCP, while fresh hunt selected 162.159.199.2:8095 with real trace/YouTube 204. Previous v1.0.48: plain MASQUE fix from Reza Android Narcic log vs router - scanner now saves only the core-selected/actually-used gateway like NarcicGateway AetherScanner (never a bare prober candidate-ok endpoint, which validated the tunnel but passed no TCP traffic), and a saved endpoint that fails real-traffic verification is cleared once with a fresh core scan and the actually-used edge saved. Left menu fix: Narcic sidebar shifted by the Kwrt Vantage rail width so it is no longer cut/messy at the left edge (pinned rail too, mobile drawer hidden fully). Previous v1.0.47: Reza chose sample 4 - exit box inside the status card (flag + country / city + provider / exit IP, from the real tunnel exit, refreshed periodically, honest unknown, no fake flag) with his own shield unchanged; three smaller Download/Upload/CPU-temp cards with real moving counters and rate bars plus a wide ping card with area chart from real live-ping samples only (click starts/stops, honest dash when off/down); whole LuCI/Kwrt menu and Narcic panel open in English by default (luci.main.lang migrated auto->en once, explicit fa/en choice preserved and selectable, panel language syncs whole LuCI). Previous settings preserved, cache-bust dashboard-v191.js / narcic-v191.css, update online from Settings, no SD reflash. Ready to test.
             Previous v1.0.46: lower dashboard ping card fixed - it was never updated (st-ping had no writer) and stayed dash while live ping showed real ms. Now the card mirrors the SAME real live-ping measurement simultaneously (identical ms + bar), honest dash when off/tunnel down/error, and clicking/tapping the card (or Enter/Space) starts/stops live ping like the pill beside Connect. Backend ping method unchanged (NarcicGateway generate_204 through active SOCKS 127.0.0.1:1819); gool/YouTube, protocols, Psiphon/Tor, dongle, bridge and all previous settings preserved. Cache-bust dashboard-v191.js / narcic-v191.css. Update online from Settings, no SD reflash. Ready to test.
