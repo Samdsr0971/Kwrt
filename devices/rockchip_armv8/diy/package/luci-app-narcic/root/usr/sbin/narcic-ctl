@@ -2140,7 +2140,7 @@ act_label(){ case "$1" in
  *) echo "در حال انجام کار روی روتر ($1)|Working on the router ($1)";
  esac; }
 case "$1" in
- bridge-activity|claude-heartbeat|claude-disconnect|status-json|ping-live|log-text|log-json|bridge-status|update-status|scan-status|killswitch-status) ;;
+ bridge-activity|claude-heartbeat|claude-disconnect|claude-act|claude-done|status-json|ping-live|log-text|log-json|bridge-status|update-status|scan-status|killswitch-status) ;;
  *) _al=$(act_label "$1"); mkdir -p /tmp/narcic; printf '%s|%s\n' "$(date +%s)" "$_al" >/tmp/narcic/claude-now 2>/dev/null; date +%s >/tmp/narcic/claude-heartbeat 2>/dev/null
     trap '_rc=$?; printf "%s|%s|%s\n" "$(date +%s)" "$_al" "$_rc" >/tmp/narcic/claude-last 2>/dev/null; rm -f /tmp/narcic/claude-now; date +%s >/tmp/narcic/claude-heartbeat 2>/dev/null' EXIT ;;
 esac
