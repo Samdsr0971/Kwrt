@@ -512,7 +512,7 @@ function nrcApplyI18n(root) {
 	}
 }
 
-var NRC_JS_VERSION = '1.0.90';
+var NRC_JS_VERSION = '1.0.91';
 function initPanel(root) {
 	var $ = function(s) { return root.querySelector(s); };
 	var $$ = function(s) { return Array.prototype.slice.call(root.querySelectorAll(s)); };
@@ -602,7 +602,7 @@ function initPanel(root) {
 		'</div></div>' +
 		'<label class="chk"><input type="checkbox" id="ae-tor-tick"' + (get('aether_tor_tick', '0') === '1' ? ' checked' : '') + '> Tor — تیک بزن کشو باز شود (زنجیره یا خالی)؛ نزن خودکار (Aether تنها)</label>' +
 		'<div id="ae-tor-box" class="nrc-carrier-box" style="display:none">' +
-		'<label>حالت Tor<select id="ae-tor-mode" class="input">' + opts([['chain','زنجیره‌ای — Aether ← Tor (خروج Tor)'],['only','Tor خالی — بدون زنجیره (فقط Tor)']], get('aether_tor_mode','chain')==='only'?'only':'chain') + '</select></label>' +
+		'<label>حالت Tor<select id="ae-tor-mode" class="input">' + opts([['chain','زنجیره‌ای — Aether ← Tor (خروج Tor)'],['reverse','Reverse — Tor دور Aether (Aether از Tor وصل می‌شود)'],['only','Tor خالی — بدون زنجیره (فقط Tor)']], ['only','reverse'].indexOf(get('aether_tor_mode','chain'))>=0?get('aether_tor_mode','chain'):'chain') + '</select></label>' +
 		'<small>دو حالت Tor: زنجیره‌ای یا Tor خالی؛ Tor فرانتینگ CDN ندارد.</small>' +
 		'<input id="ae-tor-search" class="input" placeholder="جستجوی لوکیشن Tor…">' +
 		'<div class="nrc-loc-grid">' + [['auto', 'خودکار Auto'], ['AT', 'اتریش AT'], ['AU', 'استرالیا AU'], ['BE', 'بلژیک BE'], ['BG', 'بلغارستان BG'], ['CA', 'کانادا CA'], ['CH', 'سوئیس CH'], ['CZ', 'چک CZ'], ['DE', 'آلمان DE'], ['DK', 'دانمارک DK'], ['EE', 'استونی EE'], ['ES', 'اسپانیا ES'], ['FI', 'فنلاند FI'], ['FR', 'فرانسه FR'], ['GB', 'انگلستان GB'], ['HR', 'کرواسی HR'], ['HU', 'مجارستان HU'], ['IE', 'ایرلند IE'], ['IN', 'هند IN'], ['IT', 'ایتالیا IT'], ['JP', 'ژاپن JP'], ['KR', 'کره جنوبی KR'], ['LV', 'لتونی LV'], ['MX', 'مکزیک MX'], ['NL', 'هلند NL'], ['NO', 'نروژ NO'], ['PL', 'لهستان PL'], ['PT', 'پرتغال PT'], ['RO', 'رومانی RO'], ['RS', 'صربستان RS'], ['SE', 'سوئد SE'], ['SG', 'سنگاپور SG'], ['SK', 'اسلواکی SK'], ['UA', 'اوکراین UA'], ['US', 'آمریکا US']].map(function(c){return '<label class="nrc-loc-row"><input type="radio" name="ae-tor-region" value="'+c[0]+'"'+(c[0]===get('aether_tor_region','auto')?' checked':'')+'> '+c[1]+'</label>';}).join('') + '</div>' +
@@ -2710,7 +2710,7 @@ return view.extend({
 			'data-theme': 'dark' });
 		root.innerHTML = MARKUP;
 		var link = E('link', { 'rel': 'stylesheet', 'type': 'text/css',
-			'href': L.resource('narcic/narcic-v190.css') + '?v=1.0.90' });
+			'href': L.resource('narcic/narcic-v191.css') + '?v=1.0.91' });
 		var wrap = E('div', {}, [link, root]);
 		setTimeout(function() { initPanel(root); nrcApplyI18n(root); }, 0);
 		return wrap;

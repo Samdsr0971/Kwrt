@@ -978,7 +978,10 @@ start_aether(){
   else psi_mode=off; fi
   [ "$tor_tick" = 1 ] || tor_mode=off
   case "$psi_mode" in chain|reverse|only) ;; *) psi_mode=off;; esac
-  case "$tor_mode" in chain|only) ;; *) [ "$tor_tick" = 1 ] && tor_mode=chain || tor_mode=off;; esac
+  # v1.0.91 TOR_REVERSE: reverse = Tor around Aether (Aether/MASQUE
+  # reaches its endpoint through Tor), per NarcicGateway Aether profile
+  # Tor modes Off/Chain/Reverse/Only. It must NOT be normalized to chain.
+  case "$tor_mode" in chain|reverse|only) ;; *) [ "$tor_tick" = 1 ] && tor_mode=chain || tor_mode=off;; esac
   case "$psi_region" in auto|[A-Z][A-Z]) ;; *) psi_region=auto;; esac
   case "$tor_region" in auto|[A-Z][A-Z]) ;; *) tor_region=auto;; esac
   # Valid AetherCommands.problemOf: both carriers together only nested
@@ -1420,7 +1423,17 @@ ws_connect(){
     case "$_carrier" in
       aether) progress 15 "در حال اتصال؛ حامل Aether اول وصل می‌شود"
            _save_psi_tick=$(uci_get aether_psiphon_tick); _save_tor_tick=$(uci_get aether_tor_tick)
-           uci set narcic.main.aether_psiphon_tick=0; uci set narcic.main.aether_tor_tick=0; uci commit narcic
+           # v1.0.91 TOR_REVERSE_WS: carrier is the selected Aether
+           # profile as-is for Tor Reverse (Tor around Aether/MASQUE,
+           # then Windscribe inside Aether; final exit Windscribe).
+           # Any other Tor/Psiphon tick is still forced off so the
+           # carrier stays pure Aether like NarcicGateway CarrierChain.
+           if [ "$(uci_get aether_tor_mode)" = reverse ] && [ "$_save_tor_tick" = 1 ]; then
+             uci set narcic.main.aether_psiphon_tick=0; uci commit narcic
+             log_add INFO windscribe "carrier Aether profile Tor=Reverse kept: Tor around Aether/MASQUE, Windscribe inside Aether"
+           else
+             uci set narcic.main.aether_psiphon_tick=0; uci set narcic.main.aether_tor_tick=0; uci commit narcic
+           fi
            connect_flow; _crc=$?
            uci set "narcic.main.aether_psiphon_tick=${_save_psi_tick:-0}"; uci set "narcic.main.aether_tor_tick=${_save_tor_tick:-0}"; uci commit narcic
            [ $_crc = 0 ] || { echo "Aether carrier failed / حامل Aether وصل نشد"; return 1; }
@@ -2365,7 +2378,7 @@ case "$1" in restart-bg) act=shield-connect-$_eng; pidf=/tmp/narcic/connect.pid;
    uci set narcic.main.aether_exit_loc="$ae_v17"; uci set narcic.main.aether_dns="$ae_v18"
   case "$ae_v19" in 1) ;; *) ae_v19=0;; esac; case "$ae_v22" in 1) ;; *) ae_v22=0;; esac
   case "$ae_v20" in chain|only) ;; *) ae_v20=chain;; esac
-  case "$ae_v23" in chain|only) ;; *) ae_v23=chain;; esac
+  case "$ae_v23" in chain|reverse|only) ;; *) ae_v23=chain;; esac
   case "$ae_v21" in auto|[A-Z][A-Z]) ;; *) ae_v21=auto;; esac
   case "$ae_v24" in auto|[A-Z][A-Z]) ;; *) ae_v24=auto;; esac
   uci set narcic.main.aether_psiphon_tick="$ae_v19"; uci set narcic.main.aether_psiphon_mode="$ae_v20"; uci set narcic.main.aether_psiphon_region="$ae_v21"
