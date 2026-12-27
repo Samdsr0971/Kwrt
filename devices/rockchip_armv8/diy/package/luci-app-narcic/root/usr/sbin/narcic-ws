@@ -1,5 +1,5 @@
 #!/bin/sh
-# Narcic Windscribe backend v1.0.86 - ported from NarcicGateway 4.3.9
+# Narcic Windscribe backend v1.0.87 - ported from NarcicGateway 4.3.9
 # d43e559 WindscribeApiClient/WindscribeSessionManager/
 # WindscribeConfigBuilder/CarrierChain (static port, shell+jq+curl).
 # Password is never stored: only session hash + WG keys on router 600.
@@ -63,6 +63,10 @@ err_msg(){
     1341) echo '2FA code invalid / کد دومرحله‌ای اشتباه است';;
     708) echo 'CAPTCHA answer wrong / پاسخ کپچا اشتباه است';;
     707|703) echo 'Too many attempts, wait a few minutes / تلاش زیاد، چند دقیقه صبر کنید';;
+    502) echo 'Windscribe argument error 502 / خطای آرگومان Windscribe 502';;
+    1310) echo 'WireGuard preshared key error 1310 / خطای کلید WireGuard 1310';;
+    1311) echo 'WireGuard bad key 1311 / کلید WireGuard نامعتبر 1311';;
+    1312) echo 'WireGuard no IP 1312 / آی‌پی WireGuard داده نشد 1312';;
     1313) echo 'WireGuard key limit / سقف کلید WireGuard';;
     *) echo "Windscribe error $_c / خطای Windscribe $_c";;
   esac
@@ -136,11 +140,11 @@ ensure_wg(){
   set -- $(wg_keypair); _priv=$1; _pub=$2
   [ -n "$_priv" ] && [ -n "$_pub" ] || { echo 'WireGuard key generation failed / ساخت کلید نشد'; return 1; }
   _dev=$(uci_get ws_device_id)
-  if [ -z "$_dev" ]; then _dev=$(head -c 16 /dev/urandom | md5sum | cut -d' ' -f1); uci set "narcic.main.ws_device_id=$_dev"; uci commit narcic; fi
+  if [ "${#_dev}" != 16 ]; then _dev=$(head -c 64 /dev/urandom | tr -dc 'abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789' | head -c 16); uci set "narcic.main.ws_device_id=$_dev"; uci commit narcic; fi
   _force=""; _retried1313=0
   _i=0; while [ $_i -lt 2 ]; do
-    _params="wg_pubkey=$(urlenc "$_pub")&device_id=$_dev&force_init=${_force:-}"
-    [ -n "$_force" ] && _params="wg_pubkey=$(urlenc "$_pub")&device_id=$_dev&force_init=1"
+    _params="wg_pubkey=$(urlenc "$_pub")&device_id=$_dev"
+    [ -n "$_force" ] && _params="$_params&force_init=1"
     _r=$(api POST WgConfigs/init "$_tok" "$_params" 1) || { logw ERROR 'WgConfigs/init unreachable (all routes)'; echo 'Could not reach Windscribe for WireGuard config / برای گرفتن کانفیگ وصل نشد'; return 1; }
     printf '%s' "$_r" > /tmp/narcic/ws-init.json
     _code=$(jq -r '.errorCode//0' /tmp/narcic/ws-init.json)
