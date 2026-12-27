@@ -119,14 +119,14 @@ exit_info_refresh(){
   (
     touch /tmp/narcic/exit-info.lock
     _cc=""; _city=""; _org=""; _ip=""
-    for _url in "https://ipwho.is/" "https://ipapi.co/json/" "https://ipinfo.io/json"; do
+    for _url in "http://ip-api.com/json/?fields=status,countryCode,city,isp,org,as,query" "https://ipwho.is/" "https://ipapi.co/json/" "https://ipinfo.io/json"; do
       _j=$(curl -s --max-time 8 --socks5-hostname 127.0.0.1:1819 "$_url" 2>/dev/null)
       [ -n "$_j" ] || continue
-      _cc=$(printf '%s' "$_j" | sed -n 's/.*"country_code":"\([A-Z][A-Z]\)".*/\1/p;s/.*"country":"\([A-Z][A-Z]\)".*/\1/p' | head -1)
+      _cc=$(printf '%s' "$_j" | sed -n 's/.*"countryCode":"\([A-Z][A-Z]\)".*/\1/p;s/.*"country_code":"\([A-Z][A-Z]\)".*/\1/p;s/.*"country":"\([A-Z][A-Z]\)".*/\1/p' | head -1)
       _city=$(printf '%s' "$_j" | sed -n 's/.*"city":"\([^"]*\)".*/\1/p' | head -1)
-      _org=$(printf '%s' "$_j" | sed -n 's/.*"connection":{[^}]*"org":"\([^"]*\)".*/\1/p;s/.*"org":"\([^"]*\)".*/\1/p;s/.*"asn":"[^"]*","organization":"\([^"]*\)".*/\1/p' | head -1)
-      _ip=$(printf '%s' "$_j" | sed -n 's/.*"ip":"\([^"]*\)".*/\1/p' | head -1)
-      [ -n "$_cc" ] && break
+      _org=$(printf '%s' "$_j" | sed -n 's/.*"isp":"\([^"]*\)".*/\1/p;s/.*"connection":{[^}]*"isp":"\([^"]*\)".*/\1/p;s/.*"connection":{[^}]*"org":"\([^"]*\)".*/\1/p;s/.*"org":"\([^"]*\)".*/\1/p;s/.*"organization":"\([^"]*\)".*/\1/p' | head -1)
+      _ip=$(printf '%s' "$_j" | sed -n 's/.*"query":"\([^"]*\)".*/\1/p;s/.*"ip":"\([^"]*\)".*/\1/p' | head -1)
+      [ -n "$_cc" ] && [ -n "$_org" ] && break
     done
     if [ -z "$_cc" ]; then
       _trace=$(curl -s --max-time 6 --socks5-hostname 127.0.0.1:1819 https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null)
