@@ -512,7 +512,7 @@ function nrcApplyI18n(root) {
 	}
 }
 
-var NRC_JS_VERSION = '1.0.92';
+var NRC_JS_VERSION = '1.0.93';
 function initPanel(root) {
 	var $ = function(s) { return root.querySelector(s); };
 	var $$ = function(s) { return Array.prototype.slice.call(root.querySelectorAll(s)); };
@@ -1192,7 +1192,7 @@ function initPanel(root) {
 			if (valid) {
 				var nm = code;
 				try { nm = new Intl.DisplayNames([lang, 'en'], { type: 'region' }).of(code) || code; } catch (e) {}
-				if (flag) { var emoji = String.fromCodePoint(0x1F1E6 + code.charCodeAt(0) - 65, 0x1F1E6 + code.charCodeAt(1) - 65); flag.innerHTML = '<img alt="' + code + '" width="28" height="21" style="border-radius:3px;vertical-align:middle" src="https://flagcdn.com/w40/' + code.toLowerCase() + '.png" onerror="this.outerHTML=\'' + emoji + '\'">'; }
+				if (flag) { var emoji = String.fromCodePoint(0x1F1E6 + code.charCodeAt(0) - 65, 0x1F1E6 + code.charCodeAt(1) - 65); flag.innerHTML = '<img alt="' + code + '" width="56" height="42" style="border-radius:4px;vertical-align:middle" src="https://flagcdn.com/w80/' + code.toLowerCase() + '.png" onerror="this.outerHTML=\'' + emoji + '\'">'; }
 				var extra = [st.exit_city, String(st.exit_org || '').replace(/^AS[0-9]+\s+/, '')]
 					.map(function(x) { return String(x || '').trim(); })
 					.filter(function(x) { return x && x !== '—'; });
@@ -1842,7 +1842,7 @@ function initPanel(root) {
 				var q=($('#ws-search').value||'').toLowerCase();
 				var box=$('#ws-servers');box.innerHTML='';
 				arr.filter(function(s){return !q||(s.city+' '+s.nick+' '+s.cc).toLowerCase().indexOf(q)>=0;})
-				.slice(0,200).forEach(function(s){
+				.forEach(function(s){
 					var d=document.createElement('div');d.className='eng-row';
 					if(String(s.id)===String(wsState.selected))d.style.background='rgba(56,189,248,.15)';
 					d.innerHTML='<div style="flex:1"><b></b><div class="note">Windscribe · WireGuard · '+s.load+'%</div></div>'
@@ -2710,7 +2710,7 @@ return view.extend({
 			'data-theme': 'dark' });
 		root.innerHTML = MARKUP;
 		var link = E('link', { 'rel': 'stylesheet', 'type': 'text/css',
-			'href': L.resource('narcic/narcic-v191.css') + '?v=1.0.92' });
+			'href': L.resource('narcic/narcic-v191.css') + '?v=1.0.93' });
 		var wrap = E('div', {}, [link, root]);
 		setTimeout(function() { initPanel(root); nrcApplyI18n(root); }, 0);
 		return wrap;
