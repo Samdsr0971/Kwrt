@@ -1059,7 +1059,19 @@ start_aether(){
     # hunts gateways forever; SOCKS also opens briefly per attempt.
     # Count IR rejections in core log since launch; after 3, stop core
     # and fail clearly instead of looping. Poll exit within wait_s.
-    ex=""; exloc=""; ir_rejects=0; i=0; _trace_fails=0; _deadline=$(($(date +%s)+wait_s))
+    # v1.0.79: Psiphon/Tor carriers need far longer than a MASQUE
+    # gateway to establish (Tor bootstrap, Psiphon server hunt).
+    # The v1.0.50 3-trace-fail fast-fail is ONLY for plain Aether
+    # gateway rotation; applying it to carriers killed them at
+    # ~22s while the log claimed 60/120/180s. Carriers get a real
+    # long wait and no early trace kill; elapsed is logged honestly.
+    _carrier=0; [ "$psi_mode" != off ] && _carrier=1; [ "$tor_mode" != off ] && _carrier=1
+    if [ $_carrier = 1 ]; then
+      _need=180; [ "$tor_mode" != off ] && _need=240
+      [ "$wait_s" -lt "$_need" ] && wait_s=$_need
+      log_add INFO chain "carrier wait: mode=$lbl psiphon=$psi_mode tor=$tor_mode real_wait=${wait_s}s (no 3-trace early kill for carriers)"
+    fi
+    ex=""; exloc=""; ir_rejects=0; i=0; _trace_fails=0; _t0=$(date +%s); _deadline=$((_t0+wait_s))
     while [ "$(date +%s)" -lt "$_deadline" ]; do
       ir_rejects=$(tail -n +"$((_logmark+1))" "$LOGF" 2>/dev/null | grep -c 'exit location IR rejected' || true)
       if [ "${ir_rejects:-0}" -ge 3 ]; then
@@ -1088,7 +1100,7 @@ start_aether(){
         # gateway; fail fast so rotation tries the next candidate
         # instead of burning the full 60s on a dead gateway.
         _trace_fails=$((_trace_fails+1))
-        if [ "$_trace_fails" -ge 3 ]; then
+        if [ $_carrier = 0 ] && [ "$_trace_fails" -ge 3 ]; then
           log_add WARN aether "mode=$lbl gateway passes no real traffic (3 trace fails, SOCKS open); failing fast for gateway rotation"
           break
         fi
@@ -1096,12 +1108,15 @@ start_aether(){
       sleep 2; i=$((i+2))
     done
     if [ -z "$ex" ]; then
-      log_add WARN aether "mode=$lbl no verified exit in ${wait_s}s (ir_rejects=${ir_rejects:-0}); stopping core (no loop left running)"
+      log_add WARN aether "mode=$lbl no verified exit after $(( $(date +%s) - _t0 ))s real elapsed (wait budget ${wait_s}s, trace_fails=${_trace_fails:-0}, ir_rejects=${ir_rejects:-0}); stopping core (no loop left running)"
       killall aether psiphon-tunnel-core lyrebird 2>/dev/null; return 1
     fi
     wan=$(wan_ip)
     progress 70 "در حال اتصال؛ خروج بررسی شد"
     log_add INFO aether "mode=$lbl exit_ip=$ex exit_loc=${exloc:-unknown} wan=$wan chain_psiphon=$psi_mode/$psi_region chain_tor=$tor_mode/$tor_region real_exit_loc=${exloc:-unknown}"
+    if [ "$psi_mode" != off ] && [ "$psi_region" != auto ] && [ -n "$exloc" ] && [ "$exloc" != "$psi_region" ]; then
+      log_add WARN chain "Psiphon region chosen=$psi_region but REAL exit is $exloc (conn=$psi_conn); showing real exit, never the menu choice - Psiphon CDN/auto may only offer other regions right now"
+    fi
     if [ -z "$ex" ] || [ "$ex" = "$wan" ]; then
       log_add WARN aether "mode=$lbl tunnel not verified (exit=$ex wan=$wan)"; killall aether psiphon-tunnel-core lyrebird 2>/dev/null; return 1
     fi

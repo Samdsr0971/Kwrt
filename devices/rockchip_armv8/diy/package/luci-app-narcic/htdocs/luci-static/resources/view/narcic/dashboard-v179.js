@@ -512,12 +512,12 @@ function nrcApplyI18n(root) {
 	}
 }
 
-var NRC_JS_VERSION = '1.0.78';
+var NRC_JS_VERSION = '1.0.79';
 function initPanel(root) {
 	var $ = function(s) { return root.querySelector(s); };
 	var $$ = function(s) { return Array.prototype.slice.call(root.querySelectorAll(s)); };
 	logPanel('INFO', 'panel-load', 'پنل Narcic باز شد');
-	/* v1.0.78 engine-page select/connect applies immediately: dashboard
+	/* v1.0.79 engine-page select/connect applies immediately: dashboard
 	   selector under the shield moves at once, connect runs in the
 	   background like the shield (synchronous xray-connect timed out
 	   in rpcd and never connected), live status until real ok/error. */
@@ -592,7 +592,7 @@ function initPanel(root) {
 		'<div id="ae-psiphon-box" class="nrc-carrier-box" style="display:none">' +
 		'<label>حالت Psiphon<select id="ae-psiphon-mode" class="input">' + opts([['chain','زنجیره‌ای — Aether ← Psiphon (خروج Psiphon)'],['only','Psiphon خالی — بدون زنجیره (فقط Psiphon)']], get('aether_psiphon_mode', 'chain') === 'only' ? 'only' : 'chain') + '</select></label>' +
 		'<label>اتصال Psiphon<select id="ae-psiphon-conn" class="input">' + opts([['auto','Automatic — خودکار (منوی CDN باز)'],['cdn','CDN fronting — فرانتینگ CDN (منوی CDN باز)'],['direct','Direct — مستقیم خصوصی (بدون CDN)']], ['auto','cdn','direct'].indexOf(get('aether_psiphon_conn','auto'))>=0?get('aether_psiphon_conn','auto'):'auto') + '</select></label>' +
-		'<small>دو حالت مثل NarcicGateway: زنجیره‌ای یعنی Psiphon داخل Aether و خروج نهایی Psiphon؛ خالی یعنی فقط Psiphon بدون Aether. هر دو ترافیک واقعی رد می‌کنند.</small>' +
+		'<small>دو حالت مثل NarcicGateway: زنجیره‌ای یعنی Psiphon داخل Aether و خروج نهایی Psiphon؛ خالی یعنی فقط Psiphon بدون Aether. هر دو ترافیک واقعی رد می‌کنند. لوکیشن انتخابی درخواست است؛ خروج واقعی همان است که داشبورد نشان می‌دهد و اگر سایفون کشور دیگری داد (مثلاً با CDN فقط US)، همان واقعی نوشته می‌شود، نه انتخاب منو.</small>' +
 		'<input id="ae-psiphon-search" class="input" placeholder="جستجوی لوکیشن سایفون…">' +
 		'<div class="nrc-loc-grid">' + [['auto', 'خودکار Auto'], ['AT', 'اتریش AT'], ['AU', 'استرالیا AU'], ['BE', 'بلژیک BE'], ['BG', 'بلغارستان BG'], ['CA', 'کانادا CA'], ['CH', 'سوئیس CH'], ['CZ', 'چک CZ'], ['DE', 'آلمان DE'], ['DK', 'دانمارک DK'], ['EE', 'استونی EE'], ['ES', 'اسپانیا ES'], ['FI', 'فنلاند FI'], ['FR', 'فرانسه FR'], ['GB', 'انگلستان GB'], ['HR', 'کرواسی HR'], ['HU', 'مجارستان HU'], ['IE', 'ایرلند IE'], ['IN', 'هند IN'], ['IT', 'ایتالیا IT'], ['JP', 'ژاپن JP'], ['KR', 'کره جنوبی KR'], ['LV', 'لتونی LV'], ['MX', 'مکزیک MX'], ['NL', 'هلند NL'], ['NO', 'نروژ NO'], ['PL', 'لهستان PL'], ['PT', 'پرتغال PT'], ['RO', 'رومانی RO'], ['RS', 'صربستان RS'], ['SE', 'سوئد SE'], ['SG', 'سنگاپور SG'], ['SK', 'اسلواکی SK'], ['UA', 'اوکراین UA'], ['US', 'آمریکا US']].map(function(c){return '<label class="nrc-loc-row"><input type="radio" name="ae-psiphon-region" value="'+c[0]+'"'+(c[0]===get('aether_psiphon_region','auto')?' checked':'')+'> '+c[1]+'</label>';}).join('') + '</div>' +
 		'<div id="ae-psiphon-cdn-box">' +
@@ -852,7 +852,7 @@ function initPanel(root) {
 	})();
 
 
-	/* v1.0.78 Xray page + subscription like NarcicGateway ManualConfigSheet +
+	/* v1.0.79 Xray page + subscription like NarcicGateway ManualConfigSheet +
 	   AetherSheet exit-node section: protocol/remark/address/port/
 	   userId, transport (network/host/path/serviceName/headerType/
 	   mode/seed/authority/xhttpExtra/kcp), security (none/tls/reality,
@@ -1680,7 +1680,7 @@ function initPanel(root) {
 		+'<div id="nrc-bridge-qr"></div></div>';
 		page.appendChild(card);
 		var bridgeKeyStored=false;
-		/* v1.0.78 no-flicker: write DOM only when value actually changed.
+		/* v1.0.79 no-flicker: write DOM only when value actually changed.
 		   Every textContent write triggered the i18n MutationObserver to
 		   re-walk the whole page 120ms later = texts jumping frame by frame. */
 		function setT(el,v){if(el&&el.textContent!==v)el.textContent=v;}
@@ -2430,7 +2430,7 @@ return view.extend({
 			'data-theme': 'dark' });
 		root.innerHTML = MARKUP;
 		var link = E('link', { 'rel': 'stylesheet', 'type': 'text/css',
-			'href': L.resource('narcic/narcic-v178.css') + '?v=1.0.78' });
+			'href': L.resource('narcic/narcic-v179.css') + '?v=1.0.79' });
 		var wrap = E('div', {}, [link, root]);
 		setTimeout(function() { initPanel(root); nrcApplyI18n(root); }, 0);
 		return wrap;
