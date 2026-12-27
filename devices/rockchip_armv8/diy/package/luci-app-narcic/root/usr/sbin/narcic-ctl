@@ -1263,14 +1263,24 @@ watchdog_probe(){
   [ "$_c" = 204 ]
 }
 watchdog_run(){
-  _fails=0
+  _fails=0; _slow=0; _lastrot=0
   log_add INFO watchdog "watchdog started (real-traffic probe every 25s, rotate gateway after 2 fails)"
   while [ -f /tmp/narcic/watchdog.want ] && [ "$(uci_get enabled)" = 1 ]; do
     sleep 25
     [ -f /tmp/narcic/watchdog.want ] || break
     _cp=$(cat /tmp/narcic/connect.pid 2>/dev/null)
     if [ -n "$_cp" ] && kill -0 "$_cp" 2>/dev/null; then continue; fi
-    if watchdog_probe; then _fails=0; continue; fi
+    if watchdog_probe; then _fails=0
+      _pm=$(ping_live 2>/dev/null | sed -n 's/.*"ms":\([0-9]*\).*/\1/p')
+      if [ -n "$_pm" ] && [ "$_pm" -gt 1100 ] 2>/dev/null; then _slow=$((_slow+1)); else _slow=0; fi
+      _now=$(date +%s)
+      if [ "$_slow" -ge 3 ] && [ $((_now-_lastrot)) -gt 600 ]; then
+        _lastrot=$_now; _slow=0
+        log_add WARN watchdog "exit ping ${_pm}ms too high x3; reconnecting same engine/settings for a better exit"
+        conn_status "connecting:پینگ خروج بالا بود؛ خودکار به خروج بهتر…"
+        shield_connect "$(dashboard_engine)" >>/tmp/narcic/connect.out 2>&1 || log_add WARN watchdog "quality reconnect failed; keeping current exit"
+      fi
+      continue; fi
     _fails=$((_fails+1))
     log_add WARN watchdog "tunnel real-traffic probe failed ($_fails/2); gateway may be dead"
     if [ "$_fails" -ge 2 ]; then
@@ -1278,7 +1288,7 @@ watchdog_run(){
       log_add WARN watchdog "gateway $_cur dead; rotating to next gateway and reconnecting (settings preserved)"
       conn_status "connecting:Gateway قطع شد؛ خودکار به gateway بعدی…"
       NARCIC_TRIED="$_cur" NARCIC_PEER_RETRY=0 connect_flow >>/tmp/narcic/connect.out 2>&1 || { uci set narcic.main.enabled=1; uci commit narcic; log_add WARN watchdog "reconnect failed; will retry (settings preserved)"; sleep 35; }
-      _fails=0
+      _fails=0; _slow=0; _lastrot=0
     fi
   done
   log_add INFO watchdog "watchdog stopped"
@@ -1901,10 +1911,19 @@ act_label(){ case "$1" in
  bridge-up) echo 'در حال فعال‌کردن پل|Enabling Bridge';;
  bridge-down) echo 'در حال قطع پل|Disconnecting Bridge';;
  bridge-revoke) echo 'در حال باطل‌کردن QR|Revoking QR';;
- *) echo "در حال انجام $1|Running $1";;
+ xray-status) echo 'در حال بررسی وضعیت Xray|Checking Xray status';;
+ xray-log) echo 'در حال خواندن لاگ Xray|Reading Xray log';;
+ xray-save|xray-sub-save) echo 'در حال ذخیره تنظیم Xray|Saving Xray settings';;
+ xray-sub-fetch) echo 'در حال دریافت اشتراک Xray|Fetching Xray subscription';;
+ xray-sub-list|xray-sub-status) echo 'در حال بررسی اشتراک Xray|Checking Xray subscription';;
+ set-main|set-language|set-aether-profile) echo 'در حال ذخیره تنظیمات|Saving settings';;
+ killswitch-status) echo 'در حال بررسی Kill Switch|Checking Kill Switch';;
+ identity-status|register-keys) echo 'در حال بررسی کلیدها|Checking keys';;
+ log-add) echo 'در حال ثبت لاگ|Writing log';;
+ *) echo 'در حال انجام کار روی روتر|Working on the router';;
  esac; }
 case "$1" in
- bridge-activity|status-json|ping-live|log-text|log-json|bridge-status|update-status) ;;
+ bridge-activity|status-json|ping-live|log-text|log-json|bridge-status|update-status|scan-status|killswitch-status) ;;
  *) _al=$(act_label "$1"); printf '%s|%s\n' "$(date +%s)" "$_al" >/tmp/narcic/claude-now 2>/dev/null
     trap 'printf "%s|%s|%s\n" "$(date +%s)" "$_al" "$?" >/tmp/narcic/claude-last 2>/dev/null; rm -f /tmp/narcic/claude-now' EXIT ;;
 esac
@@ -2207,14 +2226,18 @@ case "$1" in restart-bg) act=shield-connect-$_eng; pidf=/tmp/narcic/connect.pid;
    if [ -f /tmp/narcic/claude-now ]; then
      _ts=$(cut -d'|' -f1 /tmp/narcic/claude-now); _now=$(cut -d'|' -f2 /tmp/narcic/claude-now); _nowen=$(cut -d'|' -f3 /tmp/narcic/claude-now)
      _hm=$(TZ='<+0330>-3:30' date -d "@$_ts" '+%H:%M' 2>/dev/null || date '+%H:%M')
-     _min=$(( ($(date +%s)-_ts)/60 )); _since="از ساعت $_hm · $_min دقیقه پیش / Since $_hm · ${_min}m ago"
+     _sec=$(( $(date +%s)-_ts )); _min=$((_sec/60)); _since="از ساعت $_hm · ${_sec} ثانیه پیش / Since $_hm · ${_sec}s ago"
    fi
    _last=''; _lasten=''
    if [ -f /tmp/narcic/claude-last ]; then
      _lfa=$(cut -d'|' -f2 /tmp/narcic/claude-last); _len=$(cut -d'|' -f3 /tmp/narcic/claude-last); _rc=$(cut -d'|' -f4 /tmp/narcic/claude-last)
      if [ "$_rc" = 0 ]; then _last="$_lfa — موفق"; _lasten="$_len Success"; else _last="$_lfa — ناموفق"; _lasten="$_len Failed"; fi
    fi
-   printf '%s|%s|%s|%s|%s|%s\n' "$_conn" "$_now" "$_nowen" "$_since" "$_last" "$_lasten" ;;
+   _cs=$(cat /tmp/narcic/connect-status 2>/dev/null); _pct=18
+   case "$_cs" in connecting:[0-9]*:*) _pct=$(printf '%s' "$_cs" | cut -d: -f2); _stage=$(printf '%s' "$_cs" | cut -d: -f3-); [ -f /tmp/narcic/claude-now ] && _now="$_now — $_stage ${_pct}%";;
+     ok:*) _pct=100;; esac
+   [ -f /tmp/narcic/claude-now ] || _pct=18
+   printf '%s|%s|%s|%s|%s|%s|%s\n' "$_conn" "$_now" "$_nowen" "$_since" "$_last" "$_lasten" "$_pct" ;;
 
  bridge-status)
    # v1.0.72 honest real state: connected is decided by the real
@@ -2228,7 +2251,7 @@ case "$1" in restart-bg) act=shield-connect-$_eng; pidf=/tmp/narcic/connect.pid;
      printf 'متصل — Muse کانکت شده (hostname: narcic-r2s)'
    elif [ "$_keylen" -gt 0 ]; then printf 'در حال اتصال به Tailscale…'
    else printf 'خاموش — Auth Key بچسبان و فعال‌کردن پل را بزن'; fi
-   if [ "$_keylen" -gt 0 ]; then printf ' · کلید پل: روی روتر ذخیره است (طول %s)' "$_keylen"
+   if [ "$_keylen" -gt 0 ]; then printf ' · کلید پل: روی روتر ذخیره است'
    else printf ' · کلید پل: روی روتر ذخیره نشده است'; fi
    bridge_pair_restore
    if [ -f "$BASE/tailscale/pairing" ]; then printf ' · QR: معتبر است تا وقتی خودت باطلش کنی یا پل را خاموش کنی'; fi
