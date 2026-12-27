@@ -82,7 +82,7 @@ jobs:
             overlay/etc/init.d/narcic overlay/etc/init.d/narcic-ap \
             overlay/etc/uci-defaults/* overlay/etc/hotplug.d/ieee80211/* 2>/dev/null || true
           rm -f overlay/www/luci-static/resources/view/narcic/dashboard-v126.js overlay/www/luci-static/resources/narcic/narcic-v126.css overlay/www/luci-static/resources/view/narcic/dashboard-v127.js overlay/www/luci-static/resources/narcic/narcic-v127.css overlay/www/luci-static/resources/view/narcic/dashboard-v128.js overlay/www/luci-static/resources/narcic/narcic-v128.css overlay/www/luci-static/resources/view/narcic/dashboard-v129.js overlay/www/luci-static/resources/view/narcic/dashboard-v130.js overlay/www/luci-static/resources/narcic/narcic-v130.css overlay/www/luci-static/resources/narcic/narcic-v129.css
-          grep -qx '1.0.91' overlay/etc/narcic/version
+          grep -qx '1.0.92' overlay/etc/narcic/version
           ! grep -rq '1.0.29' overlay/etc/narcic/version overlay/www/luci-static/resources/view/narcic/dashboard-v191.js overlay/etc/uci-defaults/96-narcic-v118 overlay/usr/share/luci/menu.d/luci-app-narcic.json && echo VERSION_SINGLE_SOURCE_OK
           test -x overlay/usr/sbin/narcic-ws && sh -n overlay/usr/sbin/narcic-ws && sh -n overlay/usr/sbin/narcic-ctl && echo WS_BACKEND_OK
           ! grep -q 'force_init=${_force'  overlay/usr/sbin/narcic-ws && grep -q '1313' overlay/usr/sbin/narcic-ws && grep -q '_mtu=1200' overlay/usr/sbin/narcic-ws && grep -q 'endpoint resolve failed' overlay/usr/sbin/narcic-ws && echo WS_FORCE_INIT_MTU_ENDPOINT_OK
@@ -124,7 +124,7 @@ jobs:
           test ! -e overlay/www/luci-static/resources/view/narcic/dashboard-v125.js
           test ! -e overlay/www/luci-static/resources/view/narcic/dashboard-v126.js
           grep -q 'dashboard-v191' overlay/usr/share/luci/menu.d/luci-app-narcic.json
-          grep -q 'narcic-v191.css' overlay/www/luci-static/resources/view/narcic/dashboard-v191.js && grep -q '?v=1.0.91' overlay/www/luci-static/resources/view/narcic/dashboard-v191.js
+          grep -q 'narcic-v191.css' overlay/www/luci-static/resources/view/narcic/dashboard-v191.js && grep -q '?v=1.0.92' overlay/www/luci-static/resources/view/narcic/dashboard-v191.js
           grep -q 'btn-ping-live' overlay/www/luci-static/resources/view/narcic/dashboard-v191.js
           grep -q 'WIDE_PC_LAYOUT_OK\|max-width:min(1180px,100%)' overlay/www/luci-static/resources/narcic/narcic-v191.css && echo WIDE_PC_LAYOUT_OK
           grep -q 'bridge-live' overlay/www/luci-static/resources/narcic/narcic-v191.css && grep -q 'bridge-activity' overlay/usr/sbin/narcic-ctl && grep -q 'data-nav.,.bridge' overlay/www/luci-static/resources/view/narcic/dashboard-v191.js && echo BRIDGE_PAGE_OK
@@ -190,7 +190,7 @@ jobs:
           eng=re.search(r'data-page=\\"engines\\"(.*?)data-page=\\"',s,re.S).group(1)
           assert 'narcic-update-btn' not in eng, 'update button still on engines page'
           assert s.count('id=\\"narcic-update-btn\\"')==1
-          assert 'NRC_JS_VERSION' in s and '1.0.91' in s and 'log-text' in s
+          assert 'NRC_JS_VERSION' in s and '1.0.92' in s and 'log-text' in s
           assert 'slice(-80)' in s and '1900' in s and 'slice(-3500)' not in s, 'issue URL not shortened'
           print('UI_CONTRACT_OK update button only in Settings, v1.0.91 visible')
           PY
