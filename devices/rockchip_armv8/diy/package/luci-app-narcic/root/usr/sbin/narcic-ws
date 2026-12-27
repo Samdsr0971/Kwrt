@@ -1,5 +1,5 @@
 #!/bin/sh
-# Narcic Windscribe backend v1.0.83 - ported from NarcicGateway 4.3.9
+# Narcic Windscribe backend v1.0.84 - ported from NarcicGateway 4.3.9
 # d43e559 WindscribeApiClient/WindscribeSessionManager/
 # WindscribeConfigBuilder/CarrierChain (static port, shell+jq+curl).
 # Password is never stored: only session hash + WG keys on router 600.
@@ -140,8 +140,8 @@ ensure_wg(){
   [ -n "$_priv" ] && [ -n "$_pub" ] || { echo 'WireGuard key generation failed / ساخت کلید نشد'; return 1; }
   _dev=$(uci_get ws_device_id)
   if [ -z "$_dev" ]; then _dev=$(head -c 16 /dev/urandom | md5sum | cut -d' ' -f1); uci set "narcic.main.ws_device_id=$_dev"; uci commit narcic; fi
-  _force=""
-  _i=0; while [ $_i -lt 3 ]; do
+  _force=""; _retried1313=0
+  _i=0; while [ $_i -lt 2 ]; do
     _params="wg_pubkey=$(urlenc "$_pub")&device_id=$_dev&force_init=${_force:-}"
     [ -n "$_force" ] && _params="wg_pubkey=$(urlenc "$_pub")&device_id=$_dev&force_init=1"
     _r=$(api POST WgConfigs/init "$_tok" "$_params" 1) || { logw ERROR 'WgConfigs/init unreachable (all routes)'; echo 'Could not reach Windscribe for WireGuard config / برای گرفتن کانفیگ وصل نشد'; return 1; }
@@ -157,7 +157,7 @@ ensure_wg(){
       echo ok; return 0
     fi
     logw WARN "WgConfigs/init refused code=$_code"
-    if [ "$_code" = 1313 ]; then _force=1; _i=$((_i+1)); continue; fi
+    if [ "$_code" = 1313 ] && [ "$_retried1313" = 0 ]; then _retried1313=1; _force=1; _i=$((_i+1)); logw WARN 'WgConfigs/init code 1313: one retry with force_init=1 (source behaviour)'; continue; fi
     echo "$(err_msg "$_code")"; return 1
   done
   echo 'WireGuard config failed / گرفتن کانفیگ نشد'; return 1
@@ -346,7 +346,7 @@ case "$1" in
     _mtu=$(jq -r .mtu "$BASE/imported.json")
   else
     [ -f "$ACC" ] || { echo 'Sign in first' >&2; exit 1; }
-    ensure_wg >/dev/null || exit 1
+    ensure_wg >/tmp/narcic/ws-wg.out 2>&1 || { cat /tmp/narcic/ws-wg.out >&2; exit 1; }
     [ -f "$SRV" ] || sync_servers >/dev/null || exit 1
     _srv=$(jq -c --arg id "$_id" 'map(select(.id==$id)) | .[0] // empty' "$SRV")
     [ -n "$_srv" ] || { echo 'Select a server first / اول سرور انتخاب کنید' >&2; exit 1; }
@@ -364,10 +364,15 @@ case "$1" in
       case "$_addr" in */*) ;; *) _addr="$_addr/32";; esac
     fi
   fi
-  # resolve endpoint host before tunnel (source: avoid DNS deadlock)
+  # Inner WireGuard MTU cap: chained (Aether SOCKS UDP) max 1200,
+  # direct also capped at 1280 (source/Hermione test condition).
+  case "${_mtu:-1280}" in ''|*[!0-9]*) _mtu=1280;; esac
+  if [ "$_chain" = 1 ]; then [ "$_mtu" -gt 1200 ] && _mtu=1200; else [ "$_mtu" -gt 1280 ] && _mtu=1280; fi
+  # resolve endpoint host to IP before tunnel (source: avoid DNS deadlock)
   case "$_host" in *[!0-9.]*)
-    _ip=$(nslookup "$_host" 2>/dev/null | awk '/^Address: /{print $2}' | grep -E '^[0-9.]+$' | head -1)
-    [ -n "$_ip" ] && _host=$_ip ;;
+    _ip=$(nslookup "$_host" 2>/dev/null | awk '/^Address: /{print $2} /^Address [0-9]+: /{print $3}' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' | head -1)
+    if [ -z "$_ip" ]; then _ip=$(nslookup "$_host" 1.1.1.1 2>/dev/null | awk '/^Address: /{print $2} /^Address [0-9]+: /{print $3}' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' | head -1); fi
+    if [ -n "$_ip" ]; then _host=$_ip; else echo 'endpoint resolve failed before tunnel / حل endpoint به IP نشد' >&2; logw ERROR 'endpoint resolve failed before tunnel'; exit 1; fi ;;
   esac
   _dialer=""
   if [ "$_chain" = 1 ]; then
