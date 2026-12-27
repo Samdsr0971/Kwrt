@@ -536,6 +536,15 @@ routing_up(){
   _chain=0
   if [ "${psi_mode:-off}" = chain ] || [ "${psi_mode:-off}" = only ] || [ "${tor_mode:-off}" = chain ] || [ "${tor_mode:-off}" = only ]; then _chain=1; fi
   _use_cands=1; [ "$ROUTE_NAME" = WireGuard ] && _use_cands=0
+  # v1.0.90 ROUTE_SOCKS_OUTBOUND: sing-box outbound server_port must
+  # follow ROUTE_SOCKS (Windscribe chain inner SOCKS 1822, Aether/Xray
+  # 1819), not the fixed 1819 in the base singbox.json - otherwise LAN
+  # traffic bypasses Windscribe and exits via the Aether carrier.
+  # WireGuard exception: ROUTE_SOCKS=1818 there is only the sing-box
+  # probe inbound; its aether chain outbound must stay 1819.
+  _route_port=$ROUTE_SOCKS
+  [ "$ROUTE_NAME" = WireGuard ] && _route_port=1819
+  case "$_route_port" in ''|*[!0-9]*) _route_port=1819;; esac
   # v1.0.37 ROOT CAUSE (hardware v1.0.36: update/bridge/dongle OK,
   # gool GB exit, Psiphon DE exit, DoH-JSON via SOCKS answer 200
   # both, but all 5 DNS candidates bounded len=0, carrier CONNECT
@@ -674,7 +683,7 @@ case "$1" in
     # Candidate mode (chain + non-chain Aether): own sing-box log
     # file (debug) so DNS exchange errors are captured, local
     # socks-in 18080 for chain acceptance.
-    jq --argjson srv "$_srv" ".dns.servers=[\$srv] | .dns.final=\"chain\" | .route.default_domain_resolver=\"chain\" | .log={\"level\":\"debug\",\"output\":\"/tmp/narcic/singbox.log\",\"timestamp\":true} | (.outbounds[]|select(.tag==\"aether\")|.connect_timeout)=\"10s\" | .inbounds += [{\"type\":\"socks\",\"tag\":\"accept-in\",\"listen\":\"127.0.0.1\",\"listen_port\":18080}] | $_extra" /tmp/narcic/singbox-base.json >/tmp/narcic/singbox.json 2>/dev/null
+    jq --argjson srv "$_srv" --argjson route_port "$_route_port" ".dns.servers=[\$srv] | .dns.final=\"chain\" | .route.default_domain_resolver=\"chain\" | .log={\"level\":\"debug\",\"output\":\"/tmp/narcic/singbox.log\",\"timestamp\":true} | (.outbounds[]|select(.tag==\"aether\")|.connect_timeout)=\"10s\" | (.outbounds[]|select(.tag==\"aether\")|.server_port)=\$route_port | .inbounds += [{\"type\":\"socks\",\"tag\":\"accept-in\",\"listen\":\"127.0.0.1\",\"listen_port\":18080}] | $_extra" /tmp/narcic/singbox-base.json >/tmp/narcic/singbox.json 2>/dev/null
   }
   if [ $_use_cands = 1 ]; then _cands="udp-route doh-google-hosts doh-cf-hosts tcp-google udp-google"; else _cands="base"; fi
   _dns_chosen=""
@@ -683,7 +692,7 @@ case "$1" in
     if [ $_use_cands = 1 ]; then
       if [ $_chain = 1 ]; then progress 86 "در حال اتصال؛ بررسی DNS زنجیره"; else progress 86 "در حال اتصال؛ بررسی DNS از تونل"; fi
       if ! dns_candidate "$_cand"; then log_add ERROR routing "DNS candidate $_cand config transform failed (jq)"; continue; fi
-      log_add INFO routing "DNS candidate $_cand via tunnel SOCKS chain=$_chain route=$ROUTE_NAME (bounded probe, NarcicGateway DohPresets/dns-remote order)"
+      log_add INFO routing "DNS candidate $_cand via tunnel SOCKS chain=$_chain route=$ROUTE_NAME outbound_socks=$_route_port (bounded probe, NarcicGateway DohPresets/dns-remote order)"
     fi
     if ! sing-box check -c /tmp/narcic/singbox.json >/tmp/narcic/sb-check.log 2>&1; then
       log_add ERROR routing "sing-box config check failed candidate=$_cand: $(tail -n 3 /tmp/narcic/sb-check.log | tr '\n' ' ')"
