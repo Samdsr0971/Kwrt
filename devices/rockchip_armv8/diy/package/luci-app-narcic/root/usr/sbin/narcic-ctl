@@ -181,7 +181,8 @@ bridge_fw_remove(){
 # scoped to the luci-app-narcic ACL group only (narcic-ctl exec +
 # narcic UCI). Before this the code was only a label and Muse login
 # depended on the router root password, so a changed root password
-# silently broke the bridge. Revoke/down/expiry removes the user.
+# silently broke the bridge. Reza chose: QR valid until he revokes
+# it or turns bridge off (no 60min expiry); revoke/down removes user.
 # v1.0.57: NEVER reload rpcd synchronously inside bridge-qr/revoke.
 # bridge-qr runs through rpcd fs.exec; SIGHUP makes rpcd freeze
 # sessions, cancel its uloop and re-exec itself, so the in-flight
@@ -216,8 +217,18 @@ bridge_pair_user_clear(){
   if uci -q get rpcd.muse_pair >/dev/null 2>&1; then
     uci -q delete rpcd.muse_pair; uci commit rpcd
     bridge_rpcd_reload_deferred
-    log_add INFO bridge "pairing login user removed (revoked/expired/bridge off)"
+    log_add INFO bridge "pairing login user removed (revoked/bridge off)"
   fi
+}
+# v1.0.63: QR never expires by time; pairing survives update/reboot.
+# If rpcd user was lost (update/reset) but pairing file remains and
+# bridge is on, recreate the muse login from the stored code.
+bridge_pair_restore(){
+  [ -f "$BASE/tailscale/pairing" ] || return 0
+  [ "$(uci_get bridge_enabled)" = 1 ] || return 0
+  uci -q get rpcd.muse_pair >/dev/null 2>&1 && return 0
+  set -- $(cat "$BASE/tailscale/pairing" 2>/dev/null)
+  case "$1" in ????????????) bridge_pair_user_set "$1" && log_add INFO bridge "pairing login restored after update/reboot (QR valid until revoked)";; esac
 }
 
 
@@ -240,6 +251,11 @@ xray_save(){
 }
 xray_gen_config(){
   mkdir -p /tmp/narcic
+  # v1.0.63: ECH/ALPN were not parsed from link on save (ECH field
+  # empty in Reza panel); fill from stored link if UCI empty.
+  _link=$(uci_get xray_link)
+  if [ -z "$(uci_get xray_ech)" ]; then _ech=$(printf '%s' "$_link" | sed -n 's/.*[?&]ech=\([^&#]*\).*/\1/p' | sed 's/%2[Bb]/+/g;s/%3[Aa]/:/g;s/%2[Ff]/\//g;s/%20/ /g'); [ -n "$_ech" ] && { uci set "narcic.main.xray_ech=$_ech"; uci commit narcic; }; fi
+  if [ -z "$(uci_get xray_alpn)" ]; then _alpn=$(printf '%s' "$_link" | sed -n 's/.*[?&]alpn=\([^&#]*\).*/\1/p' | sed 's/%2[Ff]/\//g;s/%2[Cc]/,/g'); [ -n "$_alpn" ] && { uci set "narcic.main.xray_alpn=$_alpn"; uci commit narcic; }; fi
   export XR_PROTOCOL="$(uci_get xray_protocol)" XR_ADDRESS="$(uci_get xray_address)" XR_PORT="$(uci_get xray_port)" \
     XR_USERID="$(uci_get xray_userid)" XR_ENCRYPTION="$(uci_get xray_encryption)" XR_FLOW="$(uci_get xray_flow)" \
     XR_VMESS_SECURITY="$(uci_get xray_vmess_security)" XR_ALTERID="$(uci_get xray_alterid)" XR_SS_METHOD="$(uci_get xray_ss_method)" \
@@ -2070,7 +2086,8 @@ case "$1" in
        echo "متصل — IP خصوصی پل: $ip (hostname: narcic-r2s)"
      else echo 'در حال اتصال به Tailscale…'; fi
    else echo 'خاموش — Auth Key بچسبان و فعال‌کردن پل را بزن'; fi
-   if [ -f "$BASE/tailscale/pairing" ]; then set -- $(cat "$BASE/tailscale/pairing"); if [ "$(date +%s)" -lt "${2:-0}" ]; then echo 'QR: در انتظار اتصال Muse'; else echo 'QR: منقضی شده، دوباره بساز'; rm -f "$BASE/tailscale/pairing"; bridge_pair_user_clear; fi; fi ;;
+   bridge_pair_restore
+   if [ -f "$BASE/tailscale/pairing" ]; then echo 'QR: معتبر است تا وقتی خودت باطلش کنی یا پل را خاموش کنی'; fi ;;
  bridge-up)
    ensure_time
    # Normalise paste: remove ALL whitespace/newlines (line-wrap safe).
@@ -2161,7 +2178,7 @@ case "$1" in
      log_add ERROR bridge "pairing code generation failed (empty/invalid code, md5sum/urandom unavailable)"
      echo 'ساخت کد جفت‌سازی نشد؛ کد خالی است. لاگ را ببین و دوباره تلاش کن'; exit 1
    fi
-   exp=$(( $(date +%s) + 3600 ))
+   exp=0
    printf '%s %s\n' "$code" "$exp" >"$BASE/tailscale/pairing"; chmod 600 "$BASE/tailscale/pairing"
    if ! bridge_pair_user_set "$code"; then
      rm -f "$BASE/tailscale/pairing"
@@ -2183,7 +2200,7 @@ case "$1" in
      fi
    else echo 'qrencode binary missing in image' >"$qr_err"; fi
    if [ -z "$b64" ]; then log_add ERROR bridge "QR generation failed (qrencode svg+png): $(head -c 160 "$qr_err" 2>/dev/null | sanitize_log)"; echo 'ساخت QR نشد؛ لاگ را ببین'; exit 1; fi
-   log_add INFO bridge "pairing QR generated type=$qtype expires in 60min status=waiting (code not logged)"
+   log_add INFO bridge "pairing QR generated type=$qtype valid until revoked/bridge-off status=waiting (code not logged)"
    printf '%s|%s|%s|%s\n' "$qtype" "$code" "$exp" "$b64" ;;
  bridge-revoke)
    rm -f "$BASE/tailscale/pairing"
