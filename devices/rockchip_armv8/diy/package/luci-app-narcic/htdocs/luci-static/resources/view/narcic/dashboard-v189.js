@@ -512,7 +512,7 @@ function nrcApplyI18n(root) {
 	}
 }
 
-var NRC_JS_VERSION = '1.0.88';
+var NRC_JS_VERSION = '1.0.89';
 function initPanel(root) {
 	var $ = function(s) { return root.querySelector(s); };
 	var $$ = function(s) { return Array.prototype.slice.call(root.querySelectorAll(s)); };
@@ -2710,7 +2710,7 @@ return view.extend({
 			'data-theme': 'dark' });
 		root.innerHTML = MARKUP;
 		var link = E('link', { 'rel': 'stylesheet', 'type': 'text/css',
-			'href': L.resource('narcic/narcic-v188.css') + '?v=1.0.88' });
+			'href': L.resource('narcic/narcic-v189.css') + '?v=1.0.89' });
 		var wrap = E('div', {}, [link, root]);
 		setTimeout(function() { initPanel(root); nrcApplyI18n(root); }, 0);
 		return wrap;

@@ -94,7 +94,8 @@ psiphon_overlay_write(){ # $1=cleaned sni list ; echoes path
 wan_ip(){ ip -4 addr show dev "$(ip route show default 2>/dev/null | awk '{print $5; exit}')" 2>/dev/null | awk '/inet /{sub(/\/.*/,"",$2); print $2; exit}'; }
 aether_pid(){ pidof aether 2>/dev/null; }
 port_open(){ netstat -lnt 2>/dev/null | grep -q '127.0.0.1:1819' || ss -lnt 2>/dev/null | grep -q ':1819'; }
-exit_ip(){ curl -4 -s --max-time 8 --socks5-hostname 127.0.0.1:1819 https://api4.ipify.org 2>/dev/null; }
+active_socks_port(){ _p=$(cat /tmp/narcic/active-socks-port 2>/dev/null); case "$_p" in 1819|1822) echo "$_p";; *) echo 1819;; esac; }
+exit_ip(){ curl -4 -s --max-time 8 --socks5-hostname 127.0.0.1:$(active_socks_port) https://api4.ipify.org 2>/dev/null; }
 connected(){ port_open && [ -n "$(aether_pid)" ]; }
 xray_pid(){ _p=$(cat /tmp/narcic/xray.pid 2>/dev/null); [ -n "$_p" ] && kill -0 "$_p" 2>/dev/null && echo "$_p"; }
 xray_connected(){ port_open && [ -n "$(xray_pid)" ]; }
@@ -123,7 +124,8 @@ exit_info_refresh(){
     # databases (AZ/Lankaran) while the real browser exit is DE/
     # Frankfurt. The tunnel's own Cloudflare trace loc/colo is the
     # real edge the browser sees; geo DBs only supply the provider.
-    _trace=$(curl -4 -s --max-time 6 --socks5-hostname 127.0.0.1:1819 https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null)
+    _sport=$(active_socks_port)
+    _trace=$(curl -4 -s --max-time 6 --socks5-hostname 127.0.0.1:$_sport https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null)
     _tloc=$(printf '%s' "$_trace" | sed -n 's/^loc=//p' | head -1)
     _colo=$(printf '%s' "$_trace" | sed -n 's/^colo=//p' | head -1)
     _tip=$(printf '%s' "$_trace" | sed -n 's/^ip=//p' | head -1)
@@ -131,7 +133,7 @@ exit_info_refresh(){
     case "$_colo" in FRA) _city=Frankfurt;; MUC) _city=Munich;; BER) _city=Berlin;; HAM) _city=Hamburg;; DUS) _city=Dusseldorf;; AMS) _city=Amsterdam;; LHR) _city=London;; CDG) _city=Paris;; WAW) _city=Warsaw;; VIE) _city=Vienna;; PRG) _city=Prague;; OTP) _city=Bucharest;; IST) _city=Istanbul;; HEL) _city=Helsinki;; ARN) _city=Stockholm;; CPH) _city=Copenhagen;; MAD) _city=Madrid;; MXP) _city=Milan;; ZRH) _city=Zurich;; BRU) _city=Brussels;; esac
     [ -n "$_tip" ] && _ip=$_tip
     for _url in "https://ipinfo.io/json" "https://ipwho.is/" "https://ipapi.co/json/" "http://ip-api.com/json/?fields=status,countryCode,city,isp,org,as,query"; do
-      _j=$(curl -4 -s --max-time 8 --socks5-hostname 127.0.0.1:1819 "$_url" 2>/dev/null)
+      _j=$(curl -4 -s --max-time 8 --socks5-hostname 127.0.0.1:$_sport "$_url" 2>/dev/null)
       [ -n "$_j" ] || continue
       _gcc=$(printf '%s' "$_j" | sed -n 's/.*"countryCode":"\([A-Z][A-Z]\)".*/\1/p;s/.*"country_code":"\([A-Z][A-Z]\)".*/\1/p;s/.*"country":"\([A-Z][A-Z]\)".*/\1/p' | head -1)
       _gcity=$(printf '%s' "$_j" | sed -n 's/.*"city":"\([^"]*\)".*/\1/p' | head -1)
@@ -142,7 +144,7 @@ exit_info_refresh(){
       [ -n "$_cc" ] && [ -n "$_org" ] && break
     done
     if [ -z "$_cc" ]; then
-      _trace=$(curl -s --max-time 6 --socks5-hostname 127.0.0.1:1819 https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null)
+      _trace=$(curl -s --max-time 6 --socks5-hostname 127.0.0.1:$_sport https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null)
       _loc=$(printf '%s' "$_trace" | sed -n 's/^loc=//p' | head -1)
       case "$_loc" in [A-Z][A-Z]) _cc=$_loc;; esac
       _ip=$(printf '%s' "$_trace" | sed -n 's/^ip=//p' | head -1)
@@ -1346,7 +1348,7 @@ stop_all(){
   # message). Kill Switch still guards unexpected drops/failures and
   # its setting is preserved. Internal stop (restart/scan/update)
   # keeps the old armed behaviour until tunnel re-verifies.
-  if [ "$1" != keep-watchdog ]; then rm -f /tmp/narcic/watchdog.want; _wp=$(cat /tmp/narcic/watchdog.pid 2>/dev/null); [ -n "$_wp" ] && kill "$_wp" 2>/dev/null; rm -f /tmp/narcic/watchdog.pid; kill_connect_bg; fi; conn_status 'idle:'; routing_down; if [ "$1" = manual ]; then killswitch_off; log_add INFO killswitch "manual disconnect: direct LAN/dongle internet restored (kill switch setting kept for unexpected drops)"; elif [ "$(uci_get kill_switch)" = 1 ]; then killswitch_on; log_add WARN killswitch "kill switch armed/blocked after internal stop until tunnel re-verifies"; else killswitch_off; fi; _xp=$(cat /tmp/narcic/xray.pid 2>/dev/null); [ -n "$_xp" ] && kill "$_xp" 2>/dev/null; killall aether psiphon-tunnel-core lyrebird 2>/dev/null; rm -f /tmp/narcic/xray.pid /tmp/narcic/exit_ip /tmp/narcic/exit_loc /tmp/narcic/since /tmp/narcic/ping_ms /tmp/narcic/wg-active; uci set narcic.main.enabled=0; uci commit narcic; log_add INFO narcic "stopped"; if [ "$1" = manual ]; then echo "$(msg 'Disconnected - direct internet restored' 'قطع شد؛ اینترنت مستقیم برگشت')"; else echo "$(msg 'Disconnected' 'قطع شد')"; fi; }
+  if [ "$1" != keep-watchdog ]; then rm -f /tmp/narcic/watchdog.want; _wp=$(cat /tmp/narcic/watchdog.pid 2>/dev/null); [ -n "$_wp" ] && kill "$_wp" 2>/dev/null; rm -f /tmp/narcic/watchdog.pid; kill_connect_bg; fi; conn_status 'idle:'; routing_down; if [ "$1" = manual ]; then killswitch_off; log_add INFO killswitch "manual disconnect: direct LAN/dongle internet restored (kill switch setting kept for unexpected drops)"; elif [ "$(uci_get kill_switch)" = 1 ]; then killswitch_on; log_add WARN killswitch "kill switch armed/blocked after internal stop until tunnel re-verifies"; else killswitch_off; fi; _xp=$(cat /tmp/narcic/xray.pid 2>/dev/null); [ -n "$_xp" ] && kill "$_xp" 2>/dev/null; killall aether psiphon-tunnel-core lyrebird 2>/dev/null; rm -f /tmp/narcic/xray.pid /tmp/narcic/exit_ip /tmp/narcic/exit_loc /tmp/narcic/since /tmp/narcic/ping_ms /tmp/narcic/wg-active /tmp/narcic/ws-active /tmp/narcic/active-socks-port; uci set narcic.main.enabled=0; uci commit narcic; log_add INFO narcic "stopped"; if [ "$1" = manual ]; then echo "$(msg 'Disconnected - direct internet restored' 'قطع شد؛ اینترنت مستقیم برگشت')"; else echo "$(msg 'Disconnected' 'قطع شد')"; fi; }
 
 
 # --- Shield full restart (Reza 2026-12-27) ---
@@ -1366,13 +1368,13 @@ engine_clean_stop(){ # $1=reason
   sleep 1
   [ -n "$_xp" ] && kill -9 "$_xp" 2>/dev/null
   killall -9 aether psiphon-tunnel-core lyrebird 2>/dev/null
-  rm -f /tmp/narcic/xray.pid /tmp/narcic/exit_ip /tmp/narcic/exit_loc /tmp/narcic/since /tmp/narcic/ping_ms /tmp/narcic/wg-active
+  rm -f /tmp/narcic/xray.pid /tmp/narcic/exit_ip /tmp/narcic/exit_loc /tmp/narcic/since /tmp/narcic/ping_ms /tmp/narcic/wg-active /tmp/narcic/ws-active /tmp/narcic/active-socks-port
   dns_cache_flush
   log_add INFO shield "clean stop done (${1:-shield}): engines stopped, routing/DNS cleared"
 }
 shield_verify(){ # real traffic gate before Connected
   _vex=$(exit_ip)
-  _vyt=$(curl -s -o /dev/null --max-time 10 --socks5-hostname 127.0.0.1:1819 -w '%{http_code}' https://www.youtube.com/generate_204 2>/dev/null)
+  _vyt=$(curl -s -o /dev/null --max-time 10 --socks5-hostname 127.0.0.1:$(active_socks_port) -w '%{http_code}' https://www.youtube.com/generate_204 2>/dev/null)
   case "$_vyt" in 200|204|301|302) ;; *) log_add ERROR shield "verify failed: YouTube=${_vyt:-none} exit=${_vex:-none}; no connected claim"; return 1;; esac
   [ -n "$_vex" ] || { log_add ERROR shield "verify failed: no exit IP; no connected claim"; return 1; }
   printf '%s' "$_vex" >/tmp/narcic/exit_ip
@@ -1433,7 +1435,7 @@ ws_connect(){
   /usr/bin/xray run -test -c /tmp/narcic/ws-xray.json >/tmp/narcic/ws-check.log 2>&1 || { echo "Windscribe config rejected by core: $(tail -n 2 /tmp/narcic/ws-check.log|tr '\n' ' ')"; [ "$_chain" = 1 ] && { routing_down; killall aether 2>/dev/null; }; return 1; }
   : >/tmp/narcic/ws-error.log
   /usr/bin/xray run -c /tmp/narcic/ws-xray.json >>/tmp/narcic/ws-run.log 2>&1 &
-  echo $! >/tmp/narcic/xray.pid; echo windscribe >/tmp/narcic/ws-active
+  echo $! >/tmp/narcic/xray.pid; echo windscribe >/tmp/narcic/ws-active; echo "$_sport" >/tmp/narcic/active-socks-port
   _i=0; while [ $_i -lt 15 ]; do netstat -lnt 2>/dev/null | grep -q "127.0.0.1:$_sport" && break; sleep 1; _i=$((_i+1)); done
   _ex=$(curl -4 -s --max-time 15 --socks5-hostname 127.0.0.1:$_sport https://api4.ipify.org 2>/dev/null)
   _yt=$(curl -s -o /dev/null --max-time 15 --socks5-hostname 127.0.0.1:$_sport -w '%{http_code}' https://www.youtube.com/generate_204 2>/dev/null)
