@@ -1,5 +1,5 @@
 #!/bin/sh
-# Narcic Windscribe backend v1.0.82 - ported from NarcicGateway 4.3.9
+# Narcic Windscribe backend v1.0.83 - ported from NarcicGateway 4.3.9
 # d43e559 WindscribeApiClient/WindscribeSessionManager/
 # WindscribeConfigBuilder/CarrierChain (static port, shell+jq+curl).
 # Password is never stored: only session hash + WG keys on router 600.
@@ -90,13 +90,13 @@ sync_servers(){
   printf '%s' "$_r" > /tmp/narcic/ws-servers-raw.json
   _alc='[]'; [ -f "$ACC" ] && _alc=$(jq -c .alc "$ACC")
   jq --argjson prem "$_prem" --argjson alc "$_alc" '
-    [.data[] | . as $loc
+    [(.data//[])[] | . as $loc
      | select((.status//1)==1)
-     | .groups[] | . as $g
+     | (.groups//[])[] | . as $g
      | select(.wg_pubkey != null and (.wg_pubkey|length)>20)
      | select($prem==1 or ((($loc.premium_only//0)==0 and ($g.pro//0)==0)
         or ($alc | index($loc.id)) or ($alc | index($loc.short_name))))
-     | (.nodes | map(select(.ip3!="" and .hostname!="")) | sort_by(.health) | .[0]) as $n
+     | ((.nodes//[]) | map(select((.ip3//"")!="" and (.hostname//"")!="")) | sort_by(.health) | .[0]) as $n
      | select($n != null)
      | {id:($g.id|tostring), dc:($g.id|tostring), loc:($loc.id|tostring),
         cc:($loc.country_code//""|ascii_upcase), city:($g.city//""),
@@ -104,7 +104,8 @@ sync_servers(){
         ip3:$n.ip3, pub:$g.wg_pubkey, load:($n.health//0),
         premium:(($loc.premium_only//0)!=0 or ($g.pro//0)!=0)}]
     | sort_by(.load)' /tmp/narcic/ws-servers-raw.json > "$SRV.tmp" \
-    && mv "$SRV.tmp" "$SRV" && chmod 600 "$SRV"
+    || { logw ERROR 'server list parse failed (groups/nodes shape)'; echo 'Server list parse failed / خواندن لیست سرور نشد'; return 1; }
+  mv "$SRV.tmp" "$SRV" && chmod 600 "$SRV"
   _n=$(jq length "$SRV" 2>/dev/null || echo 0)
   logw INFO "server list synced: $_n servers (real count, premium=$_prem)"
   echo "$_n"
@@ -141,9 +142,9 @@ ensure_wg(){
   if [ -z "$_dev" ]; then _dev=$(head -c 16 /dev/urandom | md5sum | cut -d' ' -f1); uci set "narcic.main.ws_device_id=$_dev"; uci commit narcic; fi
   _force=""
   _i=0; while [ $_i -lt 3 ]; do
-    _params="wg_pubkey=$(urlenc "$_pub")&device_id=$_dev"
-    [ -n "$_force" ] && _params="$_params&force_init=1"
-    _r=$(api POST WgConfigs/init "$_tok" "$_params" 1) || { echo 'Could not reach Windscribe for WireGuard config / برای گرفتن کانفیگ وصل نشد'; return 1; }
+    _params="wg_pubkey=$(urlenc "$_pub")&device_id=$_dev&force_init=${_force:-}"
+    [ -n "$_force" ] && _params="wg_pubkey=$(urlenc "$_pub")&device_id=$_dev&force_init=1"
+    _r=$(api POST WgConfigs/init "$_tok" "$_params" 1) || { logw ERROR 'WgConfigs/init unreachable (all routes)'; echo 'Could not reach Windscribe for WireGuard config / برای گرفتن کانفیگ وصل نشد'; return 1; }
     printf '%s' "$_r" > /tmp/narcic/ws-init.json
     _code=$(jq -r '.errorCode//0' /tmp/narcic/ws-init.json)
     if [ "$_code" = 0 ] || [ "$_code" = null ]; then
@@ -155,6 +156,7 @@ ensure_wg(){
       logw INFO 'WireGuard config obtained automatically (WgConfigs/init)'
       echo ok; return 0
     fi
+    logw WARN "WgConfigs/init refused code=$_code"
     if [ "$_code" = 1313 ]; then _force=1; _i=$((_i+1)); continue; fi
     echo "$(err_msg "$_code")"; return 1
   done
@@ -212,8 +214,8 @@ case "$1" in
   rm -f /tmp/narcic/ws-captcha.txt /tmp/narcic/ws-captcha-token
   logw INFO 'signed in (password not stored, session only); syncing servers + WireGuard config'
   _n=$(sync_servers) || _n=0
-  ensure_wg >/dev/null 2>&1 || logw WARN 'WireGuard auto-config pending (will retry on connect)'
-  echo "Signed in - $_n servers synced, config automatic / وارد شدید؛ $_n سرور و کانفیگ خودکار"
+  if ensure_wg >/tmp/narcic/ws-wg.out 2>&1; then _cfg='config automatic / کانفیگ خودکار آمد'; else _cfg="config pending: $(cat /tmp/narcic/ws-wg.out)"; logw WARN 'WireGuard auto-config pending (will retry on connect)'; fi
+  echo "Signed in - $_n servers synced, $_cfg / وارد شدید؛ $_n سرور"
   ;;
  captcha) cat /tmp/narcic/ws-captcha.txt 2>/dev/null || echo '' ;;
  refresh)
@@ -225,8 +227,8 @@ case "$1" in
   [ "$_code" = 0 ] || [ "$_code" = null ] || { echo "$(err_msg "$_code")"; exit 1; }
   save_account /tmp/narcic/ws-session.json
   _n=$(sync_servers) || exit 1
-  ensure_wg >/dev/null 2>&1 || true
-  echo "Refreshed - $_n servers / تازه شد؛ $_n سرور"
+  if ensure_wg >/tmp/narcic/ws-wg.out 2>&1; then _cfg='config OK'; else _cfg="config pending: $(cat /tmp/narcic/ws-wg.out)"; fi
+  echo "Refreshed - $_n servers, $_cfg / تازه شد؛ $_n سرور"
   ;;
  sync-public)
   rm -f "$ACC.tmp"; _n=$(sync_servers) || exit 1; echo "$_n servers / $_n سرور" ;;
