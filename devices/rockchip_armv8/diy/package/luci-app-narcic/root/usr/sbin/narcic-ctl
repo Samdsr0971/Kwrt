@@ -831,7 +831,7 @@ table inet narcic {
   iifname != "br-lan" return
   ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 127.0.0.0/8 } return
   udp dport { 53, 67, 68, 123, 853 } return
-  meta nfproto ipv4 meta l4proto udp meta mark set 1 counter tproxy ip to :12346
+  meta nfproto ipv4 meta l4proto udp meta mark set 1 counter
  }
  chain prerouting {
   type nat hook prerouting priority -110; policy accept;
@@ -847,6 +847,7 @@ table inet narcic {
  }
  chain forward {
   type filter hook forward priority -10; policy accept;
+  meta mark 1 counter accept
   iifname "br-lan" tcp flags syn tcp option maxseg size set 1240
   # 2026-12-28: DoQ (UDP/853) to private/modem resolvers must not
   # bypass via the private return below; fail closed, clients fall
@@ -901,7 +902,16 @@ NFT
     return 1
     fi
   fi
-  log_add INFO routing "nft rules applied: $(nft list table inet narcic 2>/dev/null | wc -l) lines"
+  # v1.0.101 Discord voice: tproxy delivery to sing-box never arrived
+  # on R2S (counter hit, no inbound log) and leak-guard/fw4 forward
+  # rejected the rest. LAN public UDP is marked 1 in mangle and policy
+  # routed to sing-box TUN narcic-udp, exiting via active chain SOCKS
+  # UDP ASSOCIATE (Windscribe exit, not Aether alone). Guard + fw4
+  # accept mark 1 only; unmarked direct UDP still rejected (no leak).
+  ip route replace default dev narcic-udp table 101 2>/dev/null
+  ip rule del fwmark 1 table 101 priority 5208 2>/dev/null; ip rule add fwmark 1 table 101 priority 5208 2>/dev/null
+  nft list chain inet fw4 forward >/dev/null 2>&1 && nft insert rule inet fw4 forward meta mark 1 counter accept 2>/dev/null
+  log_add INFO routing "nft rules applied: $(nft list table inet narcic 2>/dev/null | wc -l) lines; UDP via sing-box TUN narcic-udp table 101"
   ROUTE_STAGE=verify-dns
   # Acceptance: real DNS answers through the tunnel for the YouTube
   # domains via sing-box dns-in-tcp 5354 (same hijack-dns rule LAN
@@ -966,7 +976,7 @@ NFT
 routing_down(){
   # Log redirect counters so the Log proves whether LAN traffic hit us.
   nft list table inet narcic 2>/dev/null | grep -E 'counter packets' | while IFS= read -r l; do log_add INFO routing "nft counter: $l"; done
-  nft delete table inet narcic 2>/dev/null; ip rule del fwmark 1 table 100 2>/dev/null; ip route del local default dev lo table 100 2>/dev/null; killall sing-box 2>/dev/null; }
+  nft delete table inet narcic 2>/dev/null; ip rule del fwmark 1 table 100 2>/dev/null; ip route del local default dev lo table 100 2>/dev/null; ip rule del fwmark 1 table 101 priority 5208 2>/dev/null; ip route del default dev narcic-udp table 101 2>/dev/null; killall sing-box 2>/dev/null; }
 killswitch_on(){
   [ "$(uci_get kill_switch)" = 1 ] || return 0
   cat >/tmp/narcic/ks.nft <<'NFT'
@@ -1009,6 +1019,7 @@ leakguard_on(){
 table inet narcic_guard {
  chain forward {
   type filter hook forward priority -11; policy accept;
+  meta mark 1 counter accept
   iifname != "br-lan" return
   oifname "br-lan" return
   ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } return
@@ -2155,7 +2166,7 @@ wg_connect(){
                    {type:"https",tag:"backup",server:"1.1.1.1",detour:"wg",tls:{enabled:true,server_name:"cloudflare-dns.com"}}],
           final:"remote",strategy:"ipv4_only",independent_cache:true},
      inbounds:[{type:"redirect",tag:"in",listen:"0.0.0.0",listen_port:12345},
-               {type:"tproxy",tag:"udp-in",listen:"0.0.0.0",listen_port:12346,network:"udp"},
+               {type:"tun",tag:"udp-in",interface_name:"narcic-udp",address:["172.19.0.1/30"],mtu:1400,auto_route:false,strict_route:false,stack:"system"},
                {type:"direct",tag:"dns-in",listen:"0.0.0.0",listen_port:5353,network:"udp",override_address:"1.1.1.1",override_port:53},
                {type:"direct",tag:"dns-in-tcp",listen:"127.0.0.1",listen_port:5354,network:"tcp",override_address:"1.1.1.1",override_port:53},
                {type:"socks",tag:"probe",listen:"127.0.0.1",listen_port:1818}],

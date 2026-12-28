@@ -521,7 +521,7 @@ function nrcApplyI18n(root) {
 	}
 }
 
-var NRC_JS_VERSION = '1.0.100';
+var NRC_JS_VERSION = '1.0.101';
 function initPanel(root) {
 	/* The floating Windscribe button is moved to document.body (outside
 	   root) so it stays above every card; a root-only $ returned null for
@@ -3771,7 +3771,7 @@ return view.extend({
 			'data-theme': 'dark' });
 		root.innerHTML = MARKUP;
 		var link = E('link', { 'rel': 'stylesheet', 'type': 'text/css',
-			'href': L.resource('narcic/narcic-v191.css') + '?v=1.0.100' });
+			'href': L.resource('narcic/narcic-v191.css') + '?v=1.0.101' });
 		var wrap = E('div', {}, [link, root]);
 		setTimeout(function() { initPanel(root); nrcApplyI18n(root); }, 0);
 		return wrap;

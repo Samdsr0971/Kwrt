@@ -60,11 +60,16 @@
    "override_port": 53
   },
   {
-   "type": "tproxy",
+   "type": "tun",
    "tag": "udp-in",
-   "listen": "0.0.0.0",
-   "listen_port": 12346,
-   "network": "udp"
+   "interface_name": "narcic-udp",
+   "address": [
+    "172.19.0.1/30"
+   ],
+   "mtu": 1400,
+   "auto_route": false,
+   "strict_route": false,
+   "stack": "system"
   }
  ],
  "outbounds": [
