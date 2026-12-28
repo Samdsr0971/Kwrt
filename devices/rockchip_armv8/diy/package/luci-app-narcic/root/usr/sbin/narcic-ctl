@@ -831,7 +831,7 @@ table inet narcic {
   iifname != "br-lan" return
   ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 127.0.0.0/8 } return
   udp dport { 53, 67, 68, 123, 853 } return
-  meta nfproto ipv4 udp meta mark set 1 counter tproxy ip to :12346
+  meta nfproto ipv4 meta l4proto udp meta mark set 1 counter tproxy ip to :12346
  }
  chain prerouting {
   type nat hook prerouting priority -110; policy accept;
