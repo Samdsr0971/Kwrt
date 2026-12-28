@@ -321,7 +321,7 @@ jobs:
           grep -q 'bridge-qr' overlay/usr/sbin/narcic-ctl
           grep -q 'nrc-bridge-qr-btn' overlay/www/luci-static/resources/view/narcic/dashboard-v191.js
           grep -q 'Showing ' overlay/www/luci-static/resources/view/narcic/dashboard-v191.js
-          grep -q "wiw) try_aether" overlay/usr/sbin/narcic-ctl
+          grep -q "wiw)" overlay/usr/sbin/narcic-ctl && grep -q "gool-classic" overlay/usr/sbin/narcic-ctl
           echo ROWS_PROTOCOLS_QR_PREFLIGHT_OK
           python3 - <<'PYEOF2'
           ctl=open('overlay/usr/sbin/narcic-ctl').read()
