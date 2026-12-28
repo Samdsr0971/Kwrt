@@ -971,12 +971,38 @@ NFT
     log_add INFO routing "YouTube HTTP fetch via tunnel: generate_204 code=${yt_code:-none} dns_candidate=$_dns_chosen"
   fi
   case "$yt_code" in 200|204|301|302) ;; *) log_add ERROR routing "YouTube HTTP fetch failed code=${yt_code:-none}"; return 1;; esac
+  dnsmasq_tunnel_on
   log_add INFO routing "transparent LAN routing via $ROUTE_NAME enabled (TCP redirect + SNI domain, DNS candidate=$_dns_chosen via tunnel, QUIC/IPv6 rejected for fast TCP fallback, DNS+YouTube HTTP verified via tunnel)"
+}
+
+# 2026-12-29 DNS poison fix: LAN clients ask dnsmasq (10.0.0.1:53);
+# its upstream was the modem resolver, which returns a fake private
+# address (10.10.34.35) for filtered domains (youtube/discord), so
+# LAN YouTube/Discord never connected although tunnel+sing-box DNS
+# were healthy. While routing is up, dnsmasq upstream is sing-box
+# hijack-dns 127.0.0.1#5353 (real answers via tunnel); routing_down
+# restores the modem resolver so direct internet DNS works again.
+dnsmasq_tunnel_on(){
+  uci set dhcp.@dnsmasq[0].noresolv=1 2>/dev/null
+  uci -q delete dhcp.@dnsmasq[0].server 2>/dev/null
+  uci add_list dhcp.@dnsmasq[0].server='127.0.0.1#5353' 2>/dev/null
+  uci commit dhcp 2>/dev/null; touch /tmp/narcic/dnsmasq-tunnel
+  /etc/init.d/dnsmasq restart >/dev/null 2>&1
+  log_add INFO routing "dnsmasq upstream -> sing-box 127.0.0.1#5353 (modem DNS poison bypass, cache flushed)"
+}
+dnsmasq_tunnel_off(){
+  [ -f /tmp/narcic/dnsmasq-tunnel ] || return 0
+  rm -f /tmp/narcic/dnsmasq-tunnel
+  uci set dhcp.@dnsmasq[0].noresolv=0 2>/dev/null
+  uci -q delete dhcp.@dnsmasq[0].server 2>/dev/null
+  uci commit dhcp 2>/dev/null
+  /etc/init.d/dnsmasq restart >/dev/null 2>&1
+  log_add INFO routing "dnsmasq upstream restored to modem resolver (routing down)"
 }
 routing_down(){
   # Log redirect counters so the Log proves whether LAN traffic hit us.
   nft list table inet narcic 2>/dev/null | grep -E 'counter packets' | while IFS= read -r l; do log_add INFO routing "nft counter: $l"; done
-  nft delete table inet narcic 2>/dev/null; ip rule del fwmark 1 table 100 2>/dev/null; ip route del local default dev lo table 100 2>/dev/null; ip rule del fwmark 1 table 101 priority 5208 2>/dev/null; ip route del default dev narcic-udp table 101 2>/dev/null; killall sing-box 2>/dev/null; }
+  dnsmasq_tunnel_off; nft delete table inet narcic 2>/dev/null; ip rule del fwmark 1 table 100 2>/dev/null; ip route del local default dev lo table 100 2>/dev/null; ip rule del fwmark 1 table 101 priority 5208 2>/dev/null; ip route del default dev narcic-udp table 101 2>/dev/null; killall sing-box 2>/dev/null; }
 killswitch_on(){
   [ "$(uci_get kill_switch)" = 1 ] || return 0
   cat >/tmp/narcic/ks.nft <<'NFT'
