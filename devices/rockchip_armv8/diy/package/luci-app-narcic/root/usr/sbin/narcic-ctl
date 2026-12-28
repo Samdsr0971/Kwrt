@@ -1552,11 +1552,25 @@ watchdog_probe(){
   _c=$(curl -s -o /dev/null --max-time 8 --socks5-hostname 127.0.0.1:$_wp -w '%{http_code}' https://www.youtube.com/generate_204 2>/dev/null)
   [ "$_c" = 204 ]
 }
+fw4_udp_accept_ensure(){
+  # v1.0.104 Discord voice root cause: fw4 reload (interface/firewall
+  # restart) wipes the mark-1 accept inserted into inet fw4 forward at
+  # routing apply; fw4 policy drop then rejects LAN UDP forwarded to
+  # sing-box TUN narcic-udp even though guard/narcic chains accept it
+  # (accept in one base chain does not stop fw4). Re-assert idempotently
+  # whenever routing is active; unmarked direct UDP stays rejected.
+  nft list table inet narcic >/dev/null 2>&1 || return 0
+  nft list chain inet fw4 forward 2>/dev/null | grep -q 'meta mark 0x00000001' && return 0
+  if nft insert rule inet fw4 forward meta mark 1 counter accept 2>/dev/null; then
+    log_add INFO routing "fw4 mark-1 UDP accept re-applied (was missing after fw4 reload; Discord voice path restored)"
+  fi
+}
 watchdog_run(){
   _fails=0; _slow=0; _lastrot=0
   log_add INFO watchdog "watchdog started (real-traffic probe every 25s, rotate gateway after 2 fails)"
   while [ -f /tmp/narcic/watchdog.want ] && [ "$(uci_get enabled)" = 1 ]; do
     sleep 25
+    fw4_udp_accept_ensure
     [ -f /tmp/narcic/watchdog.want ] || break
     _cp=$(cat /tmp/narcic/connect.pid 2>/dev/null)
     if [ -n "$_cp" ] && kill -0 "$_cp" 2>/dev/null; then continue; fi
