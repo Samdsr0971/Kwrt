@@ -365,10 +365,10 @@ case "$1" in
       case "$_addr" in */*) ;; *) _addr="$_addr/32";; esac
     fi
   fi
-  # Inner WireGuard MTU cap: chained (Aether SOCKS UDP) max 1200,
+  # Inner WireGuard MTU cap: chained (Aether SOCKS UDP) max 1100,
   # direct also capped at 1280 (source/Hermione test condition).
   case "${_mtu:-1280}" in ''|*[!0-9]*) _mtu=1280;; esac
-  if [ "$_chain" = 1 ]; then [ "$_mtu" -gt 1200 ] && _mtu=1200; else [ "$_mtu" -gt 1280 ] && _mtu=1280; fi
+  if [ "$_chain" = 1 ]; then [ "$_mtu" -gt 1100 ] && _mtu=1100; else [ "$_mtu" -gt 1280 ] && _mtu=1280; fi # router-proven 2026-12-28: MTU1200 handshake ok but no TCP data through gool carrier; 1100 passes real traffic/YouTube
   # resolve endpoint host to IP before tunnel (source: avoid DNS deadlock)
   case "$_host" in *[!0-9.]*)
     _ip=$(nslookup "$_host" 2>/dev/null | awk '/^Address: /{print $2} /^Address [0-9]+: /{print $3}' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' | head -1)
