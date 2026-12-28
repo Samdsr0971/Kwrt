@@ -267,6 +267,9 @@ NFT
   if ! uci -q get uhttpd.main.listen_http 2>/dev/null | grep -q '0.0.0.0:80'; then uci add_list uhttpd.main.listen_http='0.0.0.0:80' 2>/dev/null; uci commit uhttpd 2>/dev/null; /etc/init.d/uhttpd restart >/dev/null 2>&1; fi
   if [ -n "$(uci -q get dropbear.@dropbear[0].Interface 2>/dev/null)" ]; then uci -q delete dropbear.@dropbear[0].Interface; uci commit dropbear 2>/dev/null; /etc/init.d/dropbear restart >/dev/null 2>&1; fi
   log_add INFO bridge "bridge firewall zone applied: tailscale0 -> LuCI 80/443 + SSH 22 only, forward off, no WAN"
+  # v1.0.100: no Tailscale SSH interception/check on port 22;
+  # permanent dropbear key over tailscale0 is the path.
+  tailscale set --ssh=false >/dev/null 2>&1 || true
   bridge_ssh_key_apply
 }
 bridge_fw_remove(){
@@ -818,6 +821,18 @@ case "$1" in
   # /tmp/narcic/nft-error.txt and shown to the user, not only in the log.
   cat >/tmp/narcic/nft.conf <<'NFT'
 table inet narcic {
+ # v1.0.100 Discord voice: public LAN UDP (voice/STUN/WebRTC) is
+ # tproxied to sing-box udp-in 12346 and exits via the active
+ # engine/chain SOCKS UDP ASSOCIATE. DNS/DHCP/NTP/DoQ and private/
+ # modem stay on their existing paths. If tproxy is unavailable the
+ # forward-chain UDP reject below still fails closed (no Iran leak).
+ chain mangle {
+  type filter hook prerouting priority -150; policy accept;
+  iifname != "br-lan" return
+  ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 127.0.0.0/8 } return
+  udp dport { 53, 67, 68, 123, 853 } return
+  meta nfproto ipv4 udp meta mark set 1 counter tproxy ip to :12346
+ }
  chain prerouting {
   type nat hook prerouting priority -110; policy accept;
   iifname != "br-lan" return
@@ -870,11 +885,21 @@ NFT
     return 1
   fi
   ROUTE_STAGE=nft-apply
+  ip rule del fwmark 1 table 100 2>/dev/null; ip route del local default dev lo table 100 2>/dev/null
+  ip rule add fwmark 1 table 100 2>/dev/null; ip route add local default dev lo table 100 2>/dev/null
   nft delete table inet narcic 2>/dev/null
   if ! nft -f /tmp/narcic/nft.conf 2>/tmp/narcic/nft-apply.log; then
+    # tproxy unavailable on this kernel: retry without mangle chain,
+    # UDP stays rejected in forward (fail closed, TCP/YouTube intact).
+    log_add WARN routing "nft tproxy apply failed, retrying without UDP tproxy (Discord UDP blocked, no leak): $(tail -n 2 /tmp/narcic/nft-apply.log | tr '\n' ' ')"
+    awk '/^ chain mangle \{/{skip=1} skip&&/^ \}$/{skip=0;next} !skip' /tmp/narcic/nft.conf >/tmp/narcic/nft-notproxy.conf
+    if nft -f /tmp/narcic/nft-notproxy.conf 2>>/tmp/narcic/nft-apply.log; then
+      log_add WARN routing "nft applied without UDP tproxy fallback"
+    else
     tail -n 5 /tmp/narcic/nft-apply.log >/tmp/narcic/nft-error.txt
     log_add ERROR routing "nft apply failed: $(tr '\n' ' ' </tmp/narcic/nft-error.txt)"
     return 1
+    fi
   fi
   log_add INFO routing "nft rules applied: $(nft list table inet narcic 2>/dev/null | wc -l) lines"
   ROUTE_STAGE=verify-dns
@@ -941,7 +966,7 @@ NFT
 routing_down(){
   # Log redirect counters so the Log proves whether LAN traffic hit us.
   nft list table inet narcic 2>/dev/null | grep -E 'counter packets' | while IFS= read -r l; do log_add INFO routing "nft counter: $l"; done
-  nft delete table inet narcic 2>/dev/null; ip rule del fwmark 1 table 100 2>/dev/null; killall sing-box 2>/dev/null; }
+  nft delete table inet narcic 2>/dev/null; ip rule del fwmark 1 table 100 2>/dev/null; ip route del local default dev lo table 100 2>/dev/null; killall sing-box 2>/dev/null; }
 killswitch_on(){
   [ "$(uci_get kill_switch)" = 1 ] || return 0
   cat >/tmp/narcic/ks.nft <<'NFT'
@@ -2130,6 +2155,7 @@ wg_connect(){
                    {type:"https",tag:"backup",server:"1.1.1.1",detour:"wg",tls:{enabled:true,server_name:"cloudflare-dns.com"}}],
           final:"remote",strategy:"ipv4_only",independent_cache:true},
      inbounds:[{type:"redirect",tag:"in",listen:"0.0.0.0",listen_port:12345},
+               {type:"tproxy",tag:"udp-in",listen:"0.0.0.0",listen_port:12346,network:"udp"},
                {type:"direct",tag:"dns-in",listen:"0.0.0.0",listen_port:5353,network:"udp",override_address:"1.1.1.1",override_port:53},
                {type:"direct",tag:"dns-in-tcp",listen:"127.0.0.1",listen_port:5354,network:"tcp",override_address:"1.1.1.1",override_port:53},
                {type:"socks",tag:"probe",listen:"127.0.0.1",listen_port:1818}],
@@ -2835,6 +2861,11 @@ case "$1" in restart-bg) act=shield-connect-$_eng; pidf=/tmp/narcic/connect.pid;
    ip=$(tailscale ip -4 2>/dev/null | head -1)
    _keylen=0; [ -s "$BASE/tailscale/authkey" ] && _keylen=$(tr -d ' \t\r\n' < "$BASE/tailscale/authkey" | wc -c)
    if [ -n "$ip" ]; then
+     # v1.0.100: Tailscale SSH intercepted port 22 with check mode and
+     # demanded approval again; permanent access is dropbear + Muse
+     # key over tailscale0 only. Turn interception off on existing
+     # installs too (idempotent, Bridge itself stays connected).
+     if [ ! -f /tmp/narcic/ts-ssh-off ]; then tailscale set --ssh=false >/dev/null 2>&1 && touch /tmp/narcic/ts-ssh-off && log_add INFO bridge "tailscale ssh interception off; dropbear permanent key path active"; fi
      if ! nft list table inet narcic_bridge >/dev/null 2>&1; then bridge_fw_apply; log_add INFO bridge "bridge firewall re-applied from status check (was missing after boot/update)"; fi
      printf 'پل متصل است (hostname: narcic-r2s)'
    elif [ "$_keylen" -gt 0 ]; then printf 'در حال اتصال به Tailscale…'
@@ -2857,7 +2888,7 @@ case "$1" in restart-bg) act=shield-connect-$_eng; pidf=/tmp/narcic/connect.pid;
      fi
      if [ "$(uci_get bridge_enabled)" = 1 ] && [ -s "$BASE/tailscale/authkey" ] && command -v tailscale >/dev/null; then
        /etc/init.d/tailscale enable >/dev/null 2>&1; /etc/init.d/tailscale start >/dev/null 2>&1; sleep 3
-       run_timeout 30 tailscale up --auth-key="file:$BASE/tailscale/authkey" --hostname=narcic-r2s --ssh --accept-routes=false >/tmp/narcic/ts-up.log 2>&1
+       run_timeout 30 tailscale up --auth-key="file:$BASE/tailscale/authkey" --hostname=narcic-r2s --ssh=false --accept-routes=false >/tmp/narcic/ts-up.log 2>&1
        if [ -n "$(tailscale ip -4 2>/dev/null | head -1)" ]; then bridge_fw_apply; log_add INFO bridge "bridge reconnected with stored key (empty field, key not requested)"; echo 'پل از قبل وصل است'; exit 0; fi
      fi
      echo 'اول Auth Key را بچسبان'; exit 1
@@ -2884,12 +2915,12 @@ case "$1" in restart-bg) act=shield-connect-$_eng; pidf=/tmp/narcic/connect.pid;
    printf '%s' "$key" >"$BASE/tailscale/authkey"; chmod 600 "$BASE/tailscale/authkey"; key=""
    log_add INFO bridge "Muse Bridge enabling (Tailscale outbound, hostname narcic-r2s, auth key stored 0600 on router only, never logged)"
    /etc/init.d/tailscale enable >/dev/null 2>&1; /etc/init.d/tailscale restart >/dev/null 2>&1; sleep 3
-   if run_timeout 30 tailscale up --auth-key="file:$BASE/tailscale/authkey" --hostname=narcic-r2s --ssh --accept-routes=false >/tmp/narcic/ts-up.log 2>&1; then
+   if run_timeout 30 tailscale up --auth-key="file:$BASE/tailscale/authkey" --hostname=narcic-r2s --ssh=false --accept-routes=false >/tmp/narcic/ts-up.log 2>&1; then
      ip=$(tailscale ip -4 2>/dev/null | head -1)
      if [ -n "$ip" ]; then
        uci set narcic.main.bridge_enabled=1; uci commit narcic
        bridge_fw_apply
-       log_add INFO bridge "Muse Bridge connected hostname=narcic-r2s ssh=on (private IP not logged)"
+       log_add INFO bridge "Muse Bridge connected hostname=narcic-r2s tailscale-ssh=off dropbear-key=on (private IP not logged)"
        echo "پل Muse وصل شد"
        exit 0
      fi

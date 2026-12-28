@@ -58,6 +58,13 @@
    "network": "tcp",
    "override_address": "1.1.1.1",
    "override_port": 53
+  },
+  {
+   "type": "tproxy",
+   "tag": "udp-in",
+   "listen": "0.0.0.0",
+   "listen_port": 12346,
+   "network": "udp"
   }
  ],
  "outbounds": [
