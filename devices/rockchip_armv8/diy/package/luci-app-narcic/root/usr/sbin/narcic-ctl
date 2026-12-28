@@ -20,6 +20,29 @@ log_add(){ # level source message (identical line within 10s is folded)
   sz=$(wc -c <"$LOGF" 2>/dev/null || echo 0); if [ "$sz" -gt 524288 ]; then tail -n 2000 "$LOGF" >"$LOGF.t" && mv "$LOGF.t" "$LOGF"; fi
   logger -t narcic "[$1][$2] $3" 2>/dev/null
 }
+# Cap a /tmp log in place (same inode, so append-mode writers keep
+# working and space is freed at once; mv would strand open fds on the
+# old inode). Keep the last 500 lines; if even that cannot be written
+# (/tmp already full) truncate outright so /tmp can never stay 100%.
+cap_file(){ # file max_bytes
+  [ -f "$1" ] || return 0
+  _csz=$(wc -c <"$1" 2>/dev/null || echo 0)
+  [ "$_csz" -gt "$2" ] 2>/dev/null || return 0
+  if tail -n 500 "$1" >/tmp/narcic/.cap.$$ 2>/dev/null && [ -s /tmp/narcic/.cap.$$ ]; then
+    cat /tmp/narcic/.cap.$$ >"$1" 2>/dev/null
+  fi
+  rm -f /tmp/narcic/.cap.$$
+  _csz=$(wc -c <"$1" 2>/dev/null || echo 0)
+  if [ "$_csz" -gt $(( $2 * 2 )) ] 2>/dev/null; then : >"$1" 2>/dev/null; fi
+  return 0
+}
+cap_tmp_logs(){
+  cap_file /tmp/narcic/connect.out 524288
+  for _cf in /tmp/narcic/xray-access.log /tmp/narcic/xray-error.log /tmp/narcic/xray-run.log /tmp/narcic/ws-access.log /tmp/narcic/ws-error.log /tmp/narcic/ws-run.log /tmp/narcic/singbox.log /tmp/narcic/firefox.log /tmp/narcic/ff-carrier.out /tmp/narcissus.log; do
+    cap_file "$_cf" 2097152
+  done
+  return 0
+}
 json_esc(){ printf '%s' "$1" | tr -d '\000-\010\013\014\016-\037' | sed 's/\\/\\\\/g; s/"/\\"/g' | tr '\n\r\t' '   '; }
 strip_ansi(){ esc=$(printf '\033'); sed "s/${esc}\[[0-9;]*[A-Za-z]//g; s/${esc}\][^\a]*\a//g"; }
 sanitize_log(){ strip_ansi | awk '{ if ($0 ~ /tailscaled|magicsock|endpoints changed|stun|portmap|peerapi/) gsub(/[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/,"[ip-redacted]"); print }' | redact | sed -E \
@@ -1060,7 +1083,16 @@ launch_bg(){
     log_add WARN backend "stale $_act pidfile pid=${_p:-none} cleared"
     rm -f "$_pidf"
   fi
-  ( trap '' HUP; exec </dev/null >>/tmp/narcic/connect.out 2>&1 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- 10>&- 11>&- 12>&- 13>&- 14>&- 15>&- 16>&- 17>&- 18>&- 19>&-; log_add INFO backend "$_act backend started pid=$$"; "$0" "$_act"; _rc=$?; log_add INFO backend "$_act backend finished exit=$_rc"; rm -f "$_pidf" ) &
+  # NEVER close fds 3-19 in a subshell of this shell, and never call
+  # launch_bg with redirections: BusyBox ash saves the caller's
+  # stdout/stderr on a high fd (11) for a redirected function call;
+  # closing it in the subshell makes ash spin forever printing
+  # "dup2(11,1): Bad file descriptor" into connect.out (2026-12-28:
+  # 479MB, /tmp 100%, update-check dead). Spawn a FRESH narcic-ctl
+  # (launch-bg-run) instead; it closes inherited fds there, where no
+  # redirection stack exists, so the rpcd/status pipe still gets EOF.
+  cap_file /tmp/narcic/connect.out 524288
+  "$0" launch-bg-run "$_act" "$_pidf" </dev/null >>/tmp/narcic/connect.out 2>&1 &
   echo $! >"$_pidf"
   log_add INFO backend "$_act launched in background pid=$(cat "$_pidf")"
   return 0
@@ -1444,7 +1476,8 @@ start_aether(){
 watchdog_launch(){
   [ "$(uci_get enabled)" = 1 ] || return 0
   touch /tmp/narcic/watchdog.want
-  launch_bg watchdog-run /tmp/narcic/watchdog.pid >/dev/null 2>&1 || true
+  # No redirections on launch_bg (ash saved-fd dup2 spin, see launch_bg).
+  launch_bg watchdog-run /tmp/narcic/watchdog.pid || true
 }
 watchdog_probe(){
   _wp=$(cat /tmp/narcic/active-socks-port 2>/dev/null); case "$_wp" in ''|*[!0-9]*) _wp=1819;; esac
@@ -2134,9 +2167,14 @@ wg_connect(){
 }
 
 update_check(){
+  cap_tmp_logs
   cur=$(cat $BASE/version 2>/dev/null || echo 0.0.0)
-  api=$(curl -fsSL -H 'Cache-Control: no-cache' --connect-timeout 10 --max-time 25 "https://api.github.com/repos/Samdsr0971/Kwrt/releases/latest?ts=$(date +%s)") || api=""
-  if [ -z "$api" ] && connected; then api=$(curl -fsSL -H 'Cache-Control: no-cache' --connect-timeout 10 --max-time 25 --socks5-hostname 127.0.0.1:1819 "https://api.github.com/repos/Samdsr0971/Kwrt/releases/latest?ts=$(date +%s)"); fi
+  api=$(curl -fsSL -H 'Cache-Control: no-cache' --connect-timeout 10 --max-time 25 "https://api.github.com/repos/Samdsr0971/Kwrt/releases/latest?ts=$(date +%s)" 2>/dev/null) || api=""
+  # Direct GitHub can transiently 504 (seen 2026-12-28): retry once,
+  # then fall back through whichever engine is actually connected
+  # (Firefox/Windscribe/Xray too, not only Aether on 1819).
+  if [ -z "$api" ]; then sleep 2; api=$(curl -fsSL -H 'Cache-Control: no-cache' --connect-timeout 10 --max-time 25 "https://api.github.com/repos/Samdsr0971/Kwrt/releases/latest?ts=$(date +%s)" 2>/dev/null) || api=""; fi
+  if [ -z "$api" ] && connected_any; then api=$(curl -fsSL -H 'Cache-Control: no-cache' --connect-timeout 10 --max-time 25 --socks5-hostname 127.0.0.1:$(active_socks_port) "https://api.github.com/repos/Samdsr0971/Kwrt/releases/latest?ts=$(date +%s)" 2>/dev/null) || api=""; fi
   # Parse the sysupgrade asset itself with jq (first size/digest in the
   # JSON can belong to SHA256SUMS and made updates abort/mismatch).
   printf '%s' "$api" >/tmp/narcic/update-api.json
@@ -2184,7 +2222,7 @@ update_apply(){
         sleep 2
       done ) &
     if ! curl -fL --connect-timeout 15 --max-time 600 --retry 2 -o /tmp/narcic/fw.img.gz "$url" >>"$LOGF" 2>&1; then
-      curl -fL --connect-timeout 15 --max-time 600 --socks5-hostname 127.0.0.1:1819 -o /tmp/narcic/fw.img.gz "$url" >>"$LOGF" 2>&1 || { upd_status "error:download-failed"; log_add ERROR update "download failed for $tag"; exit 1; }
+      curl -fL --connect-timeout 15 --max-time 600 --socks5-hostname 127.0.0.1:$(active_socks_port) -o /tmp/narcic/fw.img.gz "$url" >>"$LOGF" 2>&1 || { upd_status "error:download-failed"; log_add ERROR update "download failed for $tag"; exit 1; }
     fi
     got=$(wc -c </tmp/narcic/fw.img.gz 2>/dev/null || echo 0)
     if [ -n "$size" ] && [ "$got" != "$size" ]; then upd_status "error:size-mismatch"; log_add ERROR update "size mismatch got=$got want=$size"; exit 1; fi
@@ -2374,7 +2412,7 @@ act_label(){ case "$1" in
  *) echo "در حال انجام کار روی روتر ($1)|Working on the router ($1)";
  esac; }
 case "$1" in
- bridge-activity|claude-heartbeat|claude-disconnect|claude-act|claude-done|status-json|ping-live|log-text|log-json|bridge-status|update-status|scan-status|killswitch-status) ;;
+ bridge-activity|claude-heartbeat|claude-disconnect|claude-act|claude-done|status-json|ping-live|log-text|log-json|bridge-status|update-status|scan-status|killswitch-status|launch-bg-run) ;;
  *) _al=$(act_label "$1"); mkdir -p /tmp/narcic; printf '%s|%s\n' "$(date +%s)" "$_al" >/tmp/narcic/claude-now 2>/dev/null; date +%s >/tmp/narcic/claude-heartbeat 2>/dev/null
     trap '_rc=$?; printf "%s|%s|%s\n" "$(date +%s)" "$_al" "$_rc" >/tmp/narcic/claude-last 2>/dev/null; rm -f /tmp/narcic/claude-now; date +%s >/tmp/narcic/claude-heartbeat 2>/dev/null' EXIT ;;
 esac
@@ -2398,6 +2436,16 @@ case "$1" in restart-bg) act=shield-connect-$_eng; pidf=/tmp/narcic/connect.pid;
  shield-connect-firefox) shield_connect firefox ;;
  start|engine-connect) _eng="$2"; [ -n "$_eng" ] || _eng=$(dashboard_engine); case "$_eng" in aether|xray|windscribe|tor|psiphon|auto|firefox) shield_connect "$_eng";; *) echo "$(msg 'This engine is not on the router yet' 'این موتور هنوز روی روتر نیست')"; exit 1;; esac ;;
  stop) manual_disconnect ;;
+ launch-bg-run)
+   # Fresh process spawned by launch_bg: safe to close inherited fds
+   # here (no ash redirection stack to restore). Detach fully from
+   # rpcd/uhttpd pipes so status-json gets EOF at once.
+   _act=$2; _pidf=$3; trap '' HUP
+   exec </dev/null >>/tmp/narcic/connect.out 2>&1 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- 10>&- 11>&- 12>&- 13>&- 14>&- 15>&- 16>&- 17>&- 18>&- 19>&-
+   log_add INFO backend "$_act backend started pid=$$"
+   "$0" "$_act"; _rc=$?
+   log_add INFO backend "$_act backend finished exit=$_rc"
+   rm -f "$_pidf"; exit $_rc ;;
  watchdog-run) watchdog_run ;;
  restart) shield_connect "$(dashboard_engine)" ;;
  scan) scan_aether ;;
@@ -2425,6 +2473,7 @@ case "$1" in restart-bg) act=shield-connect-$_eng; pidf=/tmp/narcic/connect.pid;
  xray-sub-list) xray_sub_list ;;
  xray-sub-status) xray_sub_status ;;
  status-json)
+   cap_tmp_logs
    watchdog_launch
    exit_info_refresh
    ex=$(cat /tmp/narcic/exit_ip 2>/dev/null); exloc=$(cat /tmp/narcic/exit_loc 2>/dev/null); excity=$(cat /tmp/narcic/exit_city 2>/dev/null | tr -d '"\\'); exorg=$(cat /tmp/narcic/exit_org 2>/dev/null | tr -d '"\\'); wan=$(wan_ip); en=0; eng=$(dashboard_engine); prof=$eng; xa=0; xx=0; connected && xa=1; xray_connected && xx=1; if [ -f /tmp/narcic/ws-active ]; then eng=windscribe; prof=windscribe; elif ff_connected; then eng=firefox; prof=firefox; elif [ "$xx" = 1 ]; then eng=xray; prof=xray; elif [ "$xa" = 1 ]; then eng=aether; prof=aether; fi; connected_any && [ -n "$ex" ] && en=1; case "$(cat /tmp/narcic/connect-status 2>/dev/null)" in connecting:*) en=0;; esac; if [ -s /tmp/narcic/wg-active ]; then eng=wireguard; prof=$(cat /tmp/narcic/wg-active); [ -n "$ex" ] && en=1; fi
