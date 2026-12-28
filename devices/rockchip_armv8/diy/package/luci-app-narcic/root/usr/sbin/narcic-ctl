@@ -1591,7 +1591,16 @@ watchdog_run(){
       _cur="$(uci_get aether_server):$(uci_get aether_port)"
       log_add WARN watchdog "gateway $_cur dead; rotating to next gateway and reconnecting (settings preserved)"
       conn_status "connecting:Gateway قطع شد؛ خودکار به gateway بعدی…"
-      NARCIC_TRIED="$_cur" NARCIC_PEER_RETRY=0 connect_flow >>/tmp/narcic/connect.out 2>&1 || { uci set narcic.main.enabled=1; uci commit narcic; log_add WARN watchdog "reconnect failed; will retry (settings preserved)"; sleep 35; }
+      # v1.0.104: reconnect the SELECTED engine, not Aether alone.
+      # connect_flow dropped the Windscribe chain (ws_chain=1) and
+      # left an IR MASQUE exit: Discord/YouTube/Muse broke although
+      # settings said Windscribe. shield_connect preserves settings.
+      _eng=$(dashboard_engine)
+      if [ "$_eng" != aether ]; then
+        NARCIC_TRIED="$_cur" shield_connect "$_eng" >>/tmp/narcic/connect.out 2>&1 || { uci set narcic.main.enabled=1; uci commit narcic; log_add WARN watchdog "reconnect failed; will retry (settings preserved)"; sleep 35; }
+      else
+        NARCIC_TRIED="$_cur" NARCIC_PEER_RETRY=0 connect_flow >>/tmp/narcic/connect.out 2>&1 || { uci set narcic.main.enabled=1; uci commit narcic; log_add WARN watchdog "reconnect failed; will retry (settings preserved)"; sleep 35; }
+      fi
       _fails=0; _slow=0; _lastrot=0
     fi
   done
