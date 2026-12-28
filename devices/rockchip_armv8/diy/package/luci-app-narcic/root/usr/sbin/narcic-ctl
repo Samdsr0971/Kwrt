@@ -887,7 +887,13 @@ NFT
   fi
   ROUTE_STAGE=nft-apply
   ip rule del fwmark 1 table 100 2>/dev/null; ip route del local default dev lo table 100 2>/dev/null
-  ip rule add fwmark 1 table 100 2>/dev/null; ip route add local default dev lo table 100 2>/dev/null
+  # Discord voice fix v1.0.103: do NOT add table100 local route. It was
+  # the old v1.0.100 tproxy table; its fwmark-1 rule (priority 5207)
+  # shadowed the TUN table101 rule (5208), so marked LAN UDP was
+  # delivered locally on lo and never entered sing-box narcic-udp -
+  # Discord voice joined with no sound while TCP/YouTube worked.
+  # Android NarcicGateway has one TUN -> tun2socks -> engine SOCKS;
+  # here marked UDP must go only to table101/narcic-udp.
   nft delete table inet narcic 2>/dev/null
   if ! nft -f /tmp/narcic/nft.conf 2>/tmp/narcic/nft-apply.log; then
     # tproxy unavailable on this kernel: retry without mangle chain,
