@@ -93,6 +93,13 @@ sync_servers(){
   _r=$(api GET "serverlist/mob-v2/$_prem/$_loc" "" "" 0 assets) || { echo 'Could not reach Windscribe server list / به لیست سرور Windscribe وصل نشد'; return 1; }
   printf '%s' "$_r" > /tmp/narcic/ws-servers-raw.json
   _alc='[]'; [ -f "$ACC" ] && _alc=$(jq -c .alc "$ACC")
+  # All 201 real groups (2026-12-28): mob-v2/1/<loc_hash> returns 201
+  # groups, but only 137 carry nodes[]; the other 64 have an empty
+  # nodes list yet still carry a real wg_endpoint + wg_pubkey (that is
+  # how NarcicGateway refresh shows 201). The old port dropped every
+  # group without nodes, leaving 137. Keep every group: prefer the
+  # best node when present, otherwise use wg_endpoint as the endpoint
+  # host (gen-config resolves it to an IP before the tunnel).
   jq --argjson prem "$_prem" --argjson alc "$_alc" '
     [(.data//[])[] | . as $loc
      | select((.status//1)==1)
@@ -101,11 +108,13 @@ sync_servers(){
      | select($prem==1 or ((($loc.premium_only//0)==0 and ($g.pro//0)==0)
         or ($alc | index($loc.id)) or ($alc | index($loc.short_name))))
      | ((.nodes//[]) | map(select((.ip3//"")!="" and (.hostname//"")!="")) | sort_by(.health) | .[0]) as $n
-     | select($n != null)
+     | select($n != null or (($g.wg_endpoint//"") != ""))
      | {id:($g.id|tostring), dc:($g.id|tostring), loc:($loc.id|tostring),
         cc:($loc.country_code//""|ascii_upcase), city:($g.city//""),
-        nick:($g.nick//""), host:$n.hostname, ip:($n.ip//""), ip2:($n.ip2//""),
-        ip3:$n.ip3, pub:$g.wg_pubkey, load:($n.health//0),
+        nick:($g.nick//""), host:($n.hostname // $g.wg_endpoint),
+        ip:($n.ip//""), ip2:($n.ip2//""),
+        ip3:($n.ip3 // $g.wg_endpoint), pub:$g.wg_pubkey,
+        load:($n.health // $g.health // null),
         premium:(($loc.premium_only//0)!=0 or ($g.pro//0)!=0)}]
     | sort_by(.load)' /tmp/narcic/ws-servers-raw.json > "$SRV.tmp" \
     || { logw ERROR 'server list parse failed (groups/nodes shape)'; echo 'Server list parse failed / خواندن لیست سرور نشد'; return 1; }
@@ -326,15 +335,78 @@ case "$1" in
   logw INFO 'WireGuard .conf/link imported (keys on router only)'
   echo 'Imported / وارد شد' ;;
  ping)
-  # real tunnel ping: ephemeral Xray WG probe on 1831, measure generate_204
+  # Real tunnel ping for ONE location (2026-12-28 fix): the old probe
+  # timed out at 12s and printed 12001 as if it were a ping, and for
+  # the currently-connected server it duplicated the live WireGuard
+  # identity/address to the same peer, so the handshake never
+  # completed. Now: serialize probes, measure the connected server
+  # through the live tunnel (1822), warm up other probes (handshake
+  # through the carrier) before timing, verify HTTP 204, and print
+  # -1 honestly on failure. Selection/connection are never changed.
   _id=$2; [ -n "$_id" ] || _id=$(uci_get ws_server_id)
-  "$0" gen-config "$_id" 1831 > /tmp/narcic/ws-probe.json || { echo -1; exit 1; }
-  /usr/bin/xray run -c /tmp/narcic/ws-probe.json >/tmp/narcic/ws-probe.log 2>&1 &
-  _pid=$!; sleep 2
-  _ms=$(curl -s -o /dev/null --max-time 12 --socks5-hostname 127.0.0.1:1831 -w '%{time_total}' https://www.youtube.com/generate_204 2>/dev/null)
-  kill $_pid 2>/dev/null
-  [ -n "$_ms" ] && awk -v t="$_ms" 'BEGIN{printf "%d", t*1000}' || echo -1
-  echo ;;
+  mkdir -p /tmp/narcic
+  _sport=${WS_PROBE_PORT:-1831}
+  _lock=/tmp/narcic/ws-ping.lock; _wait=0
+  if [ -z "$WS_PROBE_PORT" ]; then
+  while ! mkdir "$_lock" 2>/dev/null; do
+    _wait=$((_wait+1)); [ $_wait -gt 60 ] && { echo -1; exit 0; }; sleep 1
+  done
+  else _lock=""; fi
+  _probe_pid=""
+  _cleanup(){ [ -n "$_probe_pid" ] && kill $_probe_pid 2>/dev/null; [ -n "$_lock" ] && rmdir "$_lock" 2>/dev/null; }
+  trap _cleanup EXIT INT TERM
+  _measure(){ # $1 socks port -> ms or -1 (warmup, then timed 204)
+    _port=$1; _ok=0; _try=0
+    while [ $_try -lt 2 ]; do
+      _code=$(curl -s -o /dev/null --max-time 5 --socks5-hostname 127.0.0.1:$_port -w '%{http_code}' http://www.google.com/generate_204 2>/dev/null)
+      [ "$_code" = 204 ] && { _ok=1; break; }
+      _try=$((_try+1)); sleep 1
+    done
+    [ $_ok = 1 ] || { echo -1; return; }
+    _out=$(curl -s -o /dev/null --max-time 5 --socks5-hostname 127.0.0.1:$_port -w '%{http_code} %{time_total}' http://www.google.com/generate_204 2>/dev/null)
+    set -- $_out
+    if [ "$1" = 204 ] && [ -n "$2" ]; then awk -v t="$2" 'BEGIN{printf "%d", t*1000+0.5}'; else echo -1; fi
+  }
+  _sel=$(uci_get ws_server_id)
+  if [ "$_id" = "$_sel" ] && [ -f /tmp/narcic/ws-active ]; then
+    _measure 1822; echo; exit 0
+  fi
+  WS_PROBE=1 "$0" gen-config "$_id" "$_sport" > /tmp/narcic/ws-probe-$_sport.json 2>/tmp/narcic/ws-probe-gen-$_sport.log || { echo -1; exit 0; }
+  /usr/bin/xray run -c /tmp/narcic/ws-probe-$_sport.json >/tmp/narcic/ws-probe-$_sport.log 2>&1 &
+  _probe_pid=$!
+  sleep 1; kill -0 $_probe_pid 2>/dev/null || { echo -1; exit 0; }
+  _measure "$_sport"; echo ;;
+ ping-all)
+  # Real ping of ALL locations in background, 16 parallel probes.
+  _pa=/tmp/narcic/ws-ping-all
+  if [ -f "$_pa.pid" ] && kill -0 "$(cat $_pa.pid)" 2>/dev/null; then echo running; exit 0; fi
+  setsid "$0" ping-all-worker >/tmp/narcic/ws-ping-all.log 2>&1 </dev/null &
+  echo $! > "$_pa.pid"; echo started ;;
+ ping-all-worker)
+  _pa=/tmp/narcic/ws-ping-all
+  [ -f "$SRV" ] || sync_servers >/dev/null 2>&1
+  jq -r '.[].id' "$SRV" > "$_pa.ids" 2>/dev/null
+  wc -l < "$_pa.ids" | tr -d ' ' > "$_pa.total"
+  : > "$_pa.results"; rm -f "$_pa.done"
+  _n=0
+  while read -r _id; do
+    _n=$((_n+1)); _port=$((1840 + (_n % 16)))
+    ( _ms=$(WS_PROBE_PORT=$_port "$0" ping "$_id" 2>/dev/null); echo "$_id ${_ms:--1}" >> "$_pa.results" ) &
+    [ $((_n % 16)) -eq 0 ] && wait
+  done < "$_pa.ids"
+  wait; : > "$_pa.done"; rm -f "$_pa.pid" ;;
+ ping-all-status)
+  _pa=/tmp/narcic/ws-ping-all
+  _total=$(cat "$_pa.total" 2>/dev/null); _total=${_total:-0}
+  _run=0; [ -f "$_pa.pid" ] && kill -0 "$(cat $_pa.pid)" 2>/dev/null && _run=1
+  if [ -s "$_pa.results" ]; then
+    jq -R -s --argjson total "$_total" --argjson running "$_run" \
+      '{running:($running==1),total:$total,done:(split("\n")|map(select(length>0)|split(" ")|.[0])|unique|length),
+        results:(split("\n")|map(select(length>0)|split(" ")|{(.[0]):(.[1]|tonumber? // -1)})|add // {})}' \
+      "$_pa.results"
+  else
+    echo "{\"running\":$([ $_run = 1 ] && echo true || echo false),\"total\":$_total,\"done\":0,\"results\":{}}"
+  fi ;;
  gen-config)
   # $2 server id|imported  $3 socks port ; prints Xray JSON
   _id=$2; _sport=${3:-1819}
@@ -377,10 +449,19 @@ case "$1" in
   esac
   _dialer=""
   if [ "$_chain" = 1 ]; then
+    # Probe only: if the carrier tunnel is not up (engine off), a probe
+    # through a dead SOCKS port always fails after ~30s (Reza: ping
+    # gave nothing). Probe direct instead; real connect is unchanged.
+    if [ -n "$WS_PROBE" ]; then
+      case "$_carrier" in firefox) _cport=1823;; *) _cport=1819;; esac
+      netstat -lnt 2>/dev/null | grep -q "127.0.0.1:$_cport" || _chain=0
+    fi
+  fi
+  if [ "$_chain" = 1 ]; then
     case "$_carrier" in
       tor) _dialer=1819 ;; # legacy saved value migrates to Aether, Tor not used
       aether) _dialer=1819 ;;
-      firefox) echo 'Firefox/Narcissus carrier not on router yet - honest error / حامل Firefox هنوز روی روتر نیست' >&2; exit 1 ;;
+      firefox) _dialer=1823 ;; # Narcissus SOCKS on router; Windscribe inside Firefox
     esac
   fi
   jq -n --argjson sport "$_sport" --arg priv "$_priv" --arg pub "$_pub" \
@@ -406,5 +487,5 @@ case "$1" in
                     domainStrategy:"ForceIPv4"}}] else [] end)),
      routing:{domainStrategy:"ForceIPv4"}}'
   ;;
- *) echo 'usage: narcic-ws login|refresh|status-json|servers-json|select|settings|import|ping|gen-config|signout' >&2; exit 1 ;;
+ *) echo 'usage: narcic-ws login|refresh|status-json|servers-json|select|settings|import|ping|ping-all|ping-all-status|gen-config|signout' >&2; exit 1 ;;
 esac
