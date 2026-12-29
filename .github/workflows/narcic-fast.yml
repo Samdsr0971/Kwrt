@@ -82,7 +82,7 @@ jobs:
             overlay/etc/init.d/narcic overlay/etc/init.d/narcic-ap \
             overlay/etc/uci-defaults/* overlay/etc/hotplug.d/ieee80211/* 2>/dev/null || true
           rm -f overlay/www/luci-static/resources/view/narcic/dashboard-v126.js overlay/www/luci-static/resources/narcic/narcic-v126.css overlay/www/luci-static/resources/view/narcic/dashboard-v127.js overlay/www/luci-static/resources/narcic/narcic-v127.css overlay/www/luci-static/resources/view/narcic/dashboard-v128.js overlay/www/luci-static/resources/narcic/narcic-v128.css overlay/www/luci-static/resources/view/narcic/dashboard-v129.js overlay/www/luci-static/resources/view/narcic/dashboard-v130.js overlay/www/luci-static/resources/narcic/narcic-v130.css overlay/www/luci-static/resources/narcic/narcic-v129.css
-          grep -qx '1.0.105' overlay/etc/narcic/version
+          grep -qx '1.0.106' overlay/etc/narcic/version
           ! grep -rq '1.0.29' overlay/etc/narcic/version overlay/www/luci-static/resources/view/narcic/dashboard-v202.js overlay/etc/uci-defaults/96-narcic-v118 overlay/usr/share/luci/menu.d/luci-app-narcic.json && echo VERSION_SINGLE_SOURCE_OK
           test -x overlay/usr/sbin/narcic-ws && sh -n overlay/usr/sbin/narcic-ws && sh -n overlay/usr/sbin/narcic-ctl && echo WS_BACKEND_OK
           ! grep -q 'force_init=${_force'  overlay/usr/sbin/narcic-ws && grep -q '1313' overlay/usr/sbin/narcic-ws && grep -q '_mtu=1100' overlay/usr/sbin/narcic-ws && grep -q 'endpoint resolve failed' overlay/usr/sbin/narcic-ws && echo WS_FORCE_INIT_MTU_ENDPOINT_OK
@@ -124,7 +124,7 @@ jobs:
           test ! -e overlay/www/luci-static/resources/view/narcic/dashboard-v125.js
           test ! -e overlay/www/luci-static/resources/view/narcic/dashboard-v126.js
           grep -q 'dashboard-v202' overlay/usr/share/luci/menu.d/luci-app-narcic.json
-          grep -q 'narcic-v191.css' overlay/www/luci-static/resources/view/narcic/dashboard-v202.js && grep -q '?v=1.0.105' overlay/www/luci-static/resources/view/narcic/dashboard-v202.js
+          grep -q 'narcic-v191.css' overlay/www/luci-static/resources/view/narcic/dashboard-v202.js && grep -q '?v=1.0.106' overlay/www/luci-static/resources/view/narcic/dashboard-v202.js
           grep -q 'btn-ping-live' overlay/www/luci-static/resources/view/narcic/dashboard-v202.js
           grep -q 'WIDE_PC_LAYOUT_OK\|max-width:min(1180px,100%)' overlay/www/luci-static/resources/narcic/narcic-v191.css && echo WIDE_PC_LAYOUT_OK
           grep -q 'bridge-live' overlay/www/luci-static/resources/narcic/narcic-v191.css && grep -q 'bridge-activity' overlay/usr/sbin/narcic-ctl && grep -q 'data-nav.,.bridge' overlay/www/luci-static/resources/view/narcic/dashboard-v202.js && echo BRIDGE_PAGE_OK
@@ -192,7 +192,7 @@ jobs:
           assert "setAttribute('data-page','engines')" in s, 'dynamic engines page missing'
           assert 'btn-change-engine' in s and 'btn-check-host' in s
           assert s.count('id=\\"narcic-update-btn\\"')==1
-          assert 'NRC_JS_VERSION' in s and '1.0.105' in s and 'log-text' in s
+          assert 'NRC_JS_VERSION' in s and '1.0.106' in s and 'log-text' in s
           assert 'slice(-80)' in s and '1900' in s and 'slice(-3500)' not in s, 'issue URL not shortened'
           print('UI_CONTRACT_OK update button only in Settings, v1.0.91 visible')
           PY
@@ -819,8 +819,8 @@ jobs:
           img=$(find ib/bin/targets -name '*friendlyarm_nanopi-r2s*squashfs-sysupgrade.img.gz' | head -1)
           test -n "$img"; echo "IMG=$img"; ls -lh "$img"
           mkdir -p out
-          cp "$img" out/narcic-kwrt-v1.0.105-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz
-          cd out && sha256sum *.img.gz > SHA256SUMS-v1.0.105.txt && ls -l && cat SHA256SUMS-v1.0.105.txt
+          cp "$img" out/narcic-kwrt-v1.0.106-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz
+          cd out && sha256sum *.img.gz > SHA256SUMS-v1.0.106.txt && ls -l && cat SHA256SUMS-v1.0.106.txt
           echo QR_MANIFEST_OK qrencode+libqrencode+coreutils-base64+tailscale in manifest
           echo PREFLIGHT_OK
       - name: Rescue preflight image metadata partition updater
@@ -851,18 +851,18 @@ jobs:
           # New updater must not depend on jq regex (old v1.0.23 bug)
           ! grep -q 'test("sysupgrade' overlay/usr/sbin/narcic-ctl
           grep -q 'contains("sysupgrade") and endswith(".img.gz")' overlay/usr/sbin/narcic-ctl
-          echo '{"tag_name":"v1.0.105","assets":[{"name":"narcic-kwrt-v1.0.105-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz","size":1,"browser_download_url":"https://github.com/Samdsr0971/Kwrt/releases/download/v1.0.105/narcic-kwrt-v1.0.105-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz"}]}' > /tmp/rel.json
+          echo '{"tag_name":"v1.0.106","assets":[{"name":"narcic-kwrt-v1.0.106-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz","size":1,"browser_download_url":"https://github.com/Samdsr0971/Kwrt/releases/download/v1.0.106/narcic-kwrt-v1.0.106-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz"}]}' > /tmp/rel.json
           url=$(jq -r '[.assets[]|select(.name|contains("sysupgrade") and endswith(".img.gz"))][0].browser_download_url // empty' /tmp/rel.json)
-          case "$url" in *v1.0.105*sysupgrade*) echo UPDATER_NO_REGEX_OK;; *) echo UPDATER_FAIL "$url"; exit 1;; esac
+          case "$url" in *v1.0.106*sysupgrade*) echo UPDATER_NO_REGEX_OK;; *) echo UPDATER_FAIL "$url"; exit 1;; esac
       - uses: actions/upload-artifact@v4
         with:
-          name: narcic-v1.0.105-r2s-fast
+          name: narcic-v1.0.106-r2s-fast
           path: out/
-      - name: Publish Release v1.0.105
+      - name: Publish Release v1.0.106
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.105
-          name: 'Narcic Kwrt v1.0.105 - Xray sub pagination + Hysteria2 + DNS + disconnect fix (ready to test)'
+          tag_name: v1.0.106
+          name: 'Narcic Kwrt v1.0.106 - Warframe/game UDP UPnP forwarding fix (ready to test)'
           body: |
-            v1.0.105: Xray subscription list paginated 200/page (2126 configs exceeded ubus reply, list looked empty), hy2/hysteria2 extracted+parsed+outbound hysteria with obfs, Xray page layout like NarcicGateway SubscriptionsSheet+ManualConfigSheet (add subscription, select config, manual config protocol/remark/address/port, Transport, Security, finalMask/dialMode). Xray DNS fix: internal DNS DoH-by-IP + plain fallback, UseIPv4, IPIfNonMatch - router Tailscale MagicDNS IPv6 resolver timeout no longer breaks outbound dials. Manual disconnect fix: enabled=0 first (watchdog cannot relaunch/reconnect), shield-connect processes cancelled, leakguard+killswitch released, modem DNS restored unconditionally (UCI check, not /tmp marker), direct internet verified in log. Settings/accounts/Bridge/QR/subscription preserved, update online from Settings, no SD reflash. Ready to test. Previous v1.0.104: Discord voice fix proven live on Reza R2S - tproxy delivery to sing-box never arrived and leak-guard/fw4 forward rejected LAN UDP; public LAN UDP (voice/STUN/WebRTC) is now marked and policy-routed to sing-box TUN narcic-udp, exiting via the active engine/chain SOCKS UDP ASSOCIATE (Windscribe exit DE/Berlin, not Aether alone), guard/fw4 accept mark 1 only, unmarked direct UDP still rejected (no Iran leak), YouTube 204 verified. Tailscale SSH interception/check on port 22 disabled (--ssh=false) so permanent dropbear Muse key over Bridge works without repeated approval, Bridge stays connected. Settings/accounts/Bridge/QR preserved, update online from Settings, no SD reflash. Ready to test on router (Discord voice). Previous v1.0.99: all live fixes from Reza R2S on v1.0.97 now in source exactly, full protocol regression passed on his router (real traffic, real exit, YouTube 204): Aether MASQUE H3/H2, WireGuard, gool, WARP-in-WARP, MASQUE-in-MASQUE, WireGuard-over-MASQUE, Auto; Xray; Firefox VPN alone; Windscribe alone + inside Aether + inside Firefox; Psiphon alone + chain; Tor only/chain/reverse. Firefox/Mozilla VPN engine (Narcissus core from NarcicGateway 4.3.9, arm64) with full menus, login challenges (CAPTCHA/email code/2FA/unblock/link), clear error box, locations with flags + per-location ping + Ping all, sort drawer. Windscribe all 201 locations (incl. wg_endpoint groups), per-location ping + Ping all, sort drawer incl. real least-load (health), floating draggable Connect/Disconnect button. Leak guard blocks direct LAN internet during engine switch/while on (modem/local reachable, Kill Switch setting preserved), DNS/DoT via sing-box. Dashboard: refresh stays on same page, multi-source GeoIP exit, Connected status fixes, larger exit flag, static files 644. WARP-in-WARP menu selection fix, sing-box listen check, status-json watchdog fd fix. Previous settings/accounts/Bridge/QR preserved across update, update online from Settings, no SD reflash. Ready to test.
+            v1.0.106: Warframe/game UDP UPnP fix - miniupnpd leases (4950/4955) survived but fw4 reload wiped upnp_forward/upnp_prerouting nft rules (Strict NAT/lobby), watchdog now restarts miniupnpd when leases exist but rules are empty, proven live on Reza R2S without dropping tunnel/game/Discord. Marked UDP table101/narcic-udp path unchanged, settings/accounts/Bridge/QR/subscription preserved, update online from Settings, no SD reflash. Ready to test. Previous v1.0.105: Xray subscription list paginated 200/page (2126 configs exceeded ubus reply, list looked empty), hy2/hysteria2 extracted+parsed+outbound hysteria with obfs, Xray page layout like NarcicGateway SubscriptionsSheet+ManualConfigSheet (add subscription, select config, manual config protocol/remark/address/port, Transport, Security, finalMask/dialMode). Xray DNS fix: internal DNS DoH-by-IP + plain fallback, UseIPv4, IPIfNonMatch - router Tailscale MagicDNS IPv6 resolver timeout no longer breaks outbound dials. Manual disconnect fix: enabled=0 first (watchdog cannot relaunch/reconnect), shield-connect processes cancelled, leakguard+killswitch released, modem DNS restored unconditionally (UCI check, not /tmp marker), direct internet verified in log. Settings/accounts/Bridge/QR/subscription preserved, update online from Settings, no SD reflash. Ready to test. Previous v1.0.104: Discord voice fix proven live on Reza R2S - tproxy delivery to sing-box never arrived and leak-guard/fw4 forward rejected LAN UDP; public LAN UDP (voice/STUN/WebRTC) is now marked and policy-routed to sing-box TUN narcic-udp, exiting via the active engine/chain SOCKS UDP ASSOCIATE (Windscribe exit DE/Berlin, not Aether alone), guard/fw4 accept mark 1 only, unmarked direct UDP still rejected (no Iran leak), YouTube 204 verified. Tailscale SSH interception/check on port 22 disabled (--ssh=false) so permanent dropbear Muse key over Bridge works without repeated approval, Bridge stays connected. Settings/accounts/Bridge/QR preserved, update online from Settings, no SD reflash. Ready to test on router (Discord voice). Previous v1.0.99: all live fixes from Reza R2S on v1.0.97 now in source exactly, full protocol regression passed on his router (real traffic, real exit, YouTube 204): Aether MASQUE H3/H2, WireGuard, gool, WARP-in-WARP, MASQUE-in-MASQUE, WireGuard-over-MASQUE, Auto; Xray; Firefox VPN alone; Windscribe alone + inside Aether + inside Firefox; Psiphon alone + chain; Tor only/chain/reverse. Firefox/Mozilla VPN engine (Narcissus core from NarcicGateway 4.3.9, arm64) with full menus, login challenges (CAPTCHA/email code/2FA/unblock/link), clear error box, locations with flags + per-location ping + Ping all, sort drawer. Windscribe all 201 locations (incl. wg_endpoint groups), per-location ping + Ping all, sort drawer incl. real least-load (health), floating draggable Connect/Disconnect button. Leak guard blocks direct LAN internet during engine switch/while on (modem/local reachable, Kill Switch setting preserved), DNS/DoT via sing-box. Dashboard: refresh stays on same page, multi-source GeoIP exit, Connected status fixes, larger exit flag, static files 644. WARP-in-WARP menu selection fix, sing-box listen check, status-json watchdog fd fix. Previous settings/accounts/Bridge/QR preserved across update, update online from Settings, no SD reflash. Ready to test.
           files: out/*

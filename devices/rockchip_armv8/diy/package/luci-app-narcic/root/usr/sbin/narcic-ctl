@@ -1585,12 +1585,28 @@ fw4_udp_accept_ensure(){
     log_add INFO routing "fw4 mark-1 UDP accept re-applied (was missing after fw4 reload; Discord voice path restored)"
   fi
 }
+upnp_ensure(){
+  # v1.0.106 Warframe/game UDP: miniupnpd leases (e.g. Warframe
+  # 4950/4955 UPnP) survive in /var/run/miniupnpd.leases but fw4
+  # reload wipes the upnp_forward/upnp_prerouting nft rules, so the
+  # game sees UPnP granted yet no forwarding exists (Strict NAT /
+  # lobby problems) while marked-UDP tunnel path itself works.
+  # Proven live on Reza R2S 2026-12-29: leases present, both chains
+  # empty; miniupnpd restart restored DNAT+forward rules without
+  # dropping the tunnel/game. Re-assert the same way in watchdog.
+  [ -s /var/run/miniupnpd.leases ] || return 0
+  nft list chain inet fw4 upnp_prerouting 2>/dev/null | grep -q dnat && return 0
+  if /etc/init.d/miniupnpd restart >/dev/null 2>&1; then
+    log_add INFO routing "miniupnpd restarted: UPnP leases existed but fw4 upnp rules were empty (game UDP 4950/4955 forwarding restored)"
+  fi
+}
 watchdog_run(){
   _fails=0; _slow=0; _lastrot=0
   log_add INFO watchdog "watchdog started (real-traffic probe every 25s, rotate gateway after 2 fails)"
   while [ -f /tmp/narcic/watchdog.want ] && [ "$(uci_get enabled)" = 1 ]; do
     sleep 25
     fw4_udp_accept_ensure
+    upnp_ensure
     [ -f /tmp/narcic/watchdog.want ] || break
     _cp=$(cat /tmp/narcic/connect.pid 2>/dev/null)
     if [ -n "$_cp" ] && kill -0 "$_cp" 2>/dev/null; then continue; fi
