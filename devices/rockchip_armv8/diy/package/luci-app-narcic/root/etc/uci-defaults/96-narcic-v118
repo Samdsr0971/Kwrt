@@ -24,7 +24,7 @@ uci set dhcp.lan.ra='disabled'; uci set dhcp.lan.dhcpv6='disabled'; uci commit d
 rm -rf /tmp/luci-* /var/run/luci-* 2>/dev/null
 sed -i '\#^/etc/narcic/$#d' /etc/sysupgrade.conf 2>/dev/null
 mkdir -p /etc/narcic/profiles; chmod 700 /etc/narcic/profiles
-for p in /etc/config/narcic /etc/narcic/aether-keys/ /etc/narcic/profiles/ /etc/narcic/backup/ /etc/config/wireless /etc/narcic-ap.done /etc/narcic/tailscale/ /etc/config/firewall /etc/config/luci /etc/config/system /etc/config/network /etc/config/dhcp /etc/config/uhttpd /etc/config/dropbear /etc/config/rpcd /etc/passwd /etc/shadow /etc/group /etc/dropbear/; do
+for p in /etc/config/narcic /etc/narcic/aether-keys/ /etc/narcic/profiles/ /etc/narcic/backup/ /etc/narcic/windscribe/ /etc/narcic/firefox/ /etc/narcic/voice-direct-ws /etc/narcic/ws-direct-xray.json /etc/config/wireless /etc/narcic-ap.done /etc/narcic/tailscale/ /etc/config/firewall /etc/config/luci /etc/config/system /etc/config/network /etc/config/dhcp /etc/config/uhttpd /etc/config/dropbear /etc/config/rpcd /etc/passwd /etc/shadow /etc/group /etc/dropbear/; do
   grep -qx "$p" /etc/sysupgrade.conf 2>/dev/null || echo "$p" >>/etc/sysupgrade.conf
 done
 printf '%s [INFO] [update] Narcic %s first boot, timezone Asia/Tehran, NTP on (not yet synced), LuCI cache cleared\n' "$(TZ='<+0330>-3:30' date '+%Y-%m-%d %H:%M:%S')" "$(cat /etc/narcic/version 2>/dev/null)" >>/etc/narcic/narcic.log

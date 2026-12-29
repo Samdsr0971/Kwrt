@@ -798,6 +798,16 @@ case "$1" in
     # file (debug) so DNS exchange errors are captured, local
     # socks-in 18080 for chain acceptance.
     jq --argjson srv "$_srv" --argjson route_port "$_route_port" ".dns.servers=[\$srv] | .dns.final=\"chain\" | .route.default_domain_resolver=\"chain\" | .log={\"level\":\"debug\",\"output\":\"/tmp/narcic/singbox.log\",\"timestamp\":true} | (.outbounds[]|select(.tag==\"aether\")|.connect_timeout)=\"10s\" | (.outbounds[]|select(.tag==\"aether\")|.server_port)=\$route_port | .inbounds += [{\"type\":\"socks\",\"tag\":\"accept-in\",\"listen\":\"127.0.0.1\",\"listen_port\":18080}] | $_extra" /tmp/narcic/singbox-base.json >/tmp/narcic/singbox.json 2>/dev/null
+    # Muse voice direct-Windscribe split (see voice_direct_ensure):
+    # only in Windscribe chain mode; Discord/other traffic untouched.
+    if [ -f /etc/narcic/voice-direct-ws ] && [ "$ROUTE_NAME" = Windscribe ] && [ "$_route_port" = 1822 ]; then
+      jq '.outbounds += [{"type":"socks","tag":"ws-direct","server":"127.0.0.1","server_port":1824,"version":"5"}]
+          | .route.rules |= (.[0:2] + [
+              {"domain_suffix":["meta.ai","muse.ai"],"outbound":"ws-direct"},
+              {"domain":["turn.cloudflare.com"],"outbound":"ws-direct"},
+              {"network":"udp","port":[3478,5349],"outbound":"ws-direct"}
+            ] + .[2:])' /tmp/narcic/singbox.json >/tmp/narcic/singbox-voice.json 2>/dev/null         && mv /tmp/narcic/singbox-voice.json /tmp/narcic/singbox.json
+    fi
   }
   if [ $_use_cands = 1 ]; then if [ "$ROUTE_NAME" = Windscribe ]; then _cands="ws-dns udp-route doh-google-hosts doh-cf-hosts tcp-google udp-google"; else _cands="udp-route doh-google-hosts doh-cf-hosts tcp-google udp-google"; fi; else _cands="base"; fi
   _dns_chosen=""
@@ -1628,6 +1638,27 @@ upnp_ensure(){
     log_add INFO routing "miniupnpd restarted: UPnP leases existed but fw4 upnp rules were empty (game UDP 4950/4955 forwarding restored)"
   fi
 }
+
+# Muse voice route (live 2026-12-29, Reza order): chain Aether+Windscribe
+# stays for all traffic; only Muse call traffic (meta.ai/muse.ai
+# domains, TURN/STUN UDP 3478/5349) exits via a second DIRECT
+# Windscribe WireGuard (socks 1824, Frankfurt) without the Aether
+# layer, because large voice UDP dies inside the double chain.
+voice_direct_ensure(){
+  [ -f /etc/narcic/voice-direct-ws ] || return 0
+  [ "$(uci_get ws_chain)" = 1 ] || return 0
+  for _p in /etc/narcic/voice-direct-ws /etc/narcic/ws-direct-xray.json; do
+    grep -qx "$_p" /etc/sysupgrade.conf 2>/dev/null || echo "$_p" >>/etc/sysupgrade.conf
+  done
+  if [ ! -s /etc/narcic/ws-direct-xray.json ]; then
+    _sid=228; [ "$(uci_get ws_server_id)" = 228 ] && _sid=113
+    /usr/sbin/narcic-ws gen-config "$_sid" 1824 >/tmp/narcic/ws-direct-xray.json.tmp 2>/dev/null       && mv /tmp/narcic/ws-direct-xray.json.tmp /etc/narcic/ws-direct-xray.json       && chmod 600 /etc/narcic/ws-direct-xray.json || return 0
+  fi
+  netstat -lnt 2>/dev/null | grep -q '127.0.0.1:1824' && return 0
+  setsid /usr/bin/xray run -c /etc/narcic/ws-direct-xray.json >>/tmp/narcic/ws-direct.log 2>&1 </dev/null &
+  echo $! >/tmp/narcic/ws-direct.pid
+  log_add INFO windscribe "Muse voice direct Windscribe (1824) started; call traffic bypasses Aether layer only"
+}
 watchdog_run(){
   _fails=0; _slow=0; _lastrot=0
   log_add INFO watchdog "watchdog started (real-traffic probe every 25s, rotate gateway after 2 fails)"
@@ -1635,7 +1666,7 @@ watchdog_run(){
     sleep 25
     fw4_udp_accept_ensure
     bridge_reconcile
-    upnp_ensure
+    voice_direct_ensure
     [ -f /tmp/narcic/watchdog.want ] || break
     _cp=$(cat /tmp/narcic/connect.pid 2>/dev/null)
     if [ -n "$_cp" ] && kill -0 "$_cp" 2>/dev/null; then continue; fi
@@ -2293,7 +2324,7 @@ wg_connect(){
                    {type:"https",tag:"backup",server:"1.1.1.1",detour:"wg",tls:{enabled:true,server_name:"cloudflare-dns.com"}}],
           final:"remote",strategy:"ipv4_only",independent_cache:true},
      inbounds:[{type:"redirect",tag:"in",listen:"0.0.0.0",listen_port:12345},
-               {type:"tun",tag:"udp-in",interface_name:"narcic-udp",address:["172.19.0.1/30"],mtu:1400,auto_route:false,strict_route:false,stack:"system"},
+               {type:"tun",tag:"udp-in",interface_name:"narcic-udp",address:["172.19.0.1/30"],mtu:1000,auto_route:false,strict_route:false,stack:"system"},
                {type:"direct",tag:"dns-in",listen:"0.0.0.0",listen_port:5353,network:"udp",override_address:"1.1.1.1",override_port:53},
                {type:"direct",tag:"dns-in-tcp",listen:"127.0.0.1",listen_port:5354,network:"tcp",override_address:"1.1.1.1",override_port:53},
                {type:"socks",tag:"probe",listen:"127.0.0.1",listen_port:1818}],
