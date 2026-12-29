@@ -361,7 +361,7 @@ bridge_pair_restore(){
 # existing sing-box LAN routing expects) and reuses routing_up.
 xray_save(){
   _f=/tmp/narcic-xray.txt; [ -f "$_f" ] || { echo "Xray settings file missing"; return 1; }
-  _keys="link protocol remark address port userid encryption flow vmess_security alterid ss_method username network host path service_name header_type mode seed authority xhttp_extra kcp_mtu kcp_tti security sni alpn fingerprint public_key short_id spider_x ech cipher_suites allow_insecure finalmask dialmode mux mux_concurrency mux_xudp sniffing domain_strategy"
+  _keys="link protocol remark address port userid encryption flow vmess_security alterid ss_method username network host path service_name header_type mode seed authority xhttp_extra kcp_mtu kcp_tti security sni alpn fingerprint public_key short_id spider_x ech cipher_suites allow_insecure finalmask dialmode mux mux_concurrency mux_xudp sniffing domain_strategy obfs"
   _i=1
   for _k in $_keys; do
     _v=$(sed -n "${_i}p" "$_f")
@@ -373,12 +373,18 @@ xray_save(){
   echo "Xray settings saved"
 }
 xray_gen_config(){
+  # v1.0.105 DNS: router resolv.conf points at Tailscale MagicDNS
+  # IPv6 (fd7a::53) which times out for Xray outbound dials (Reza log
+  # 2026-12-29: websocket failed to dial, lookup i/o timeout). Xray
+  # now resolves server domains itself: internal DNS (DoH by IP +
+  # plain fallback), queryStrategy/sockopt UseIPv4, IPIfNonMatch.
   mkdir -p /tmp/narcic
   # v1.0.63: ECH/ALPN were not parsed from link on save (ECH field
   # empty in Reza panel); fill from stored link if UCI empty.
   _link=$(uci_get xray_link)
   if [ -z "$(uci_get xray_ech)" ]; then _ech=$(printf '%s' "$_link" | sed -n 's/.*[?&]ech=\([^&#]*\).*/\1/p' | sed 's/%2[Bb]/+/g;s/%3[Aa]/:/g;s/%2[Ff]/\//g;s/%20/ /g'); [ -n "$_ech" ] && { uci set "narcic.main.xray_ech=$_ech"; uci commit narcic; }; fi
   if [ -z "$(uci_get xray_alpn)" ]; then _alpn=$(printf '%s' "$_link" | sed -n 's/.*[?&]alpn=\([^&#]*\).*/\1/p' | sed 's/%2[Ff]/\//g;s/%2[Cc]/,/g'); [ -n "$_alpn" ] && { uci set "narcic.main.xray_alpn=$_alpn"; uci commit narcic; }; fi
+  if [ -z "$(uci_get xray_obfs)" ]; then _obfs=$(printf '%s' "$_link" | sed -n 's/.*[?&]obfs-password=\([^&#]*\).*/\1/p'); [ -n "$_obfs" ] && { uci set "narcic.main.xray_obfs=$_obfs"; uci commit narcic; }; fi
   export XR_PROTOCOL="$(uci_get xray_protocol)" XR_ADDRESS="$(uci_get xray_address)" XR_PORT="$(uci_get xray_port)" \
     XR_USERID="$(uci_get xray_userid)" XR_ENCRYPTION="$(uci_get xray_encryption)" XR_FLOW="$(uci_get xray_flow)" \
     XR_VMESS_SECURITY="$(uci_get xray_vmess_security)" XR_ALTERID="$(uci_get xray_alterid)" XR_SS_METHOD="$(uci_get xray_ss_method)" \
@@ -391,7 +397,7 @@ xray_gen_config(){
     XR_SPIDERX="$(uci_get xray_spider_x)" XR_ECH="$(uci_get xray_ech)" XR_CIPHERS="$(uci_get xray_cipher_suites)" \
     XR_INSECURE="$(uci_get xray_allow_insecure)" XR_FINALMASK="$(uci_get xray_finalmask)" XR_DIALMODE="$(uci_get xray_dialmode)" \
     XR_MUX="$(uci_get xray_mux)" XR_MUX_CONC="$(uci_get xray_mux_concurrency)" XR_MUX_XUDP="$(uci_get xray_mux_xudp)" \
-    XR_SNIFFING="$(uci_get xray_sniffing)" XR_DOMAIN_STRATEGY="$(uci_get xray_domain_strategy)"
+    XR_SNIFFING="$(uci_get xray_sniffing)" XR_DOMAIN_STRATEGY="$(uci_get xray_domain_strategy)" XR_OBFS="$(uci_get xray_obfs)"
   jq -n '
     def s($v): ($v // "");
     def n($v;$d): (try ($v|tonumber) catch $d);
@@ -412,11 +418,12 @@ xray_gen_config(){
            elif $proto=="shadowsocks" then {address:env.XR_ADDRESS,port:n(env.XR_PORT;443),method:env.XR_SS_METHOD,password:env.XR_USERID}
            elif $proto=="socks" then ({address:env.XR_ADDRESS,port:n(env.XR_PORT;1080)} + (if env.XR_USERNAME!="" then {user:env.XR_USERNAME,pass:env.XR_USERID} else {} end))
            elif $proto=="http" then ({address:env.XR_ADDRESS,port:n(env.XR_PORT;80)} + (if env.XR_USERNAME!="" then {user:env.XR_USERNAME,pass:env.XR_USERID} else {} end))
+           elif $proto=="hysteria" then {version:2,address:env.XR_ADDRESS,port:n(env.XR_PORT;443)}
            else error("unsupported protocol") end),
          streamSettings:({
-           network:$net,
-           security:(if $sec=="" then "none" else $sec end),
-           tlsSettings:(if $sec=="tls" then ({serverName:env.XR_SNI,fingerprint:env.XR_FINGERPRINT,alpn:(if env.XR_ALPN!="" then (env.XR_ALPN|split(",")) else null end),allowInsecure:(env.XR_INSECURE=="1"),echConfigList:env.XR_ECH,cipherSuites:env.XR_CIPHERS}|clean) else null end),
+           network:(if $proto=="hysteria" then "hysteria" else $net end),
+           security:(if $proto=="hysteria" then "tls" elif $sec=="" then "none" else $sec end),
+           tlsSettings:(if $sec=="tls" or $proto=="hysteria" then ({serverName:env.XR_SNI,fingerprint:env.XR_FINGERPRINT,alpn:(if env.XR_ALPN!="" then (env.XR_ALPN|split(",")) else null end),allowInsecure:(env.XR_INSECURE=="1"),echConfigList:env.XR_ECH,cipherSuites:env.XR_CIPHERS}|clean) else null end),
            realitySettings:(if $sec=="reality" then ({serverName:env.XR_SNI,fingerprint:env.XR_FINGERPRINT,publicKey:env.XR_PUBLICKEY,shortId:env.XR_SHORTID,spiderX:env.XR_SPIDERX}|clean) else null end),
            wsSettings:(if $net=="ws" then ({path:env.XR_PATH,host:env.XR_HOST}|clean) else null end),
            grpcSettings:(if $net=="grpc" then ({serviceName:env.XR_SERVICE,multiMode:(env.XR_MODE=="multi"),authority:env.XR_AUTHORITY}|clean) else null end),
@@ -424,12 +431,14 @@ xray_gen_config(){
            httpupgradeSettings:(if $net=="httpupgrade" then ({path:env.XR_PATH,host:env.XR_HOST}|clean) else null end),
            kcpSettings:(if $net=="kcp" then ({mtu:n(env.XR_KCP_MTU;1350),tti:n(env.XR_KCP_TTI;50),header:{type:(if env.XR_HEADER=="" then "none" else env.XR_HEADER end)},seed:env.XR_SEED}|clean) else null end),
            tcpSettings:(if $net=="tcp" and env.XR_HEADER=="http" then {header:{type:"http",request:{path:[(if env.XR_PATH=="" then "/" else env.XR_PATH end)],headers:(if env.XR_HOST!="" then {Host:[env.XR_HOST]} else {} end)}}} else null end),
-           sockopt:(if env.XR_DIALMODE!="" then {dialMode:env.XR_DIALMODE} else null end),
+           hysteriaSettings:(if $proto=="hysteria" then ({version:2,auth:env.XR_USERID,udpIdleTimeout:60} + (if env.XR_OBFS!="" then {obfs:env.XR_OBFS} else {} end)) else null end),
+           sockopt:({domainStrategy:"UseIPv4"} + (if env.XR_DIALMODE!="" then {dialMode:env.XR_DIALMODE} else {} end)),
            finalmask:(try (env.XR_FINALMASK|fromjson) catch null)
          }|clean),
         }|clean
       ),{tag:"direct",protocol:"freedom"}],
-      routing:{domainStrategy:(env.XR_DOMAIN_STRATEGY//"AsIs")}
+      dns:{servers:["https://1.1.1.1/dns-query","1.1.1.1","8.8.8.8"],queryStrategy:"UseIPv4",disableCache:false,tag:"dns-in"},
+      routing:{domainStrategy:(if env.XR_DOMAIN_STRATEGY=="" or env.XR_DOMAIN_STRATEGY=="AsIs" then "IPIfNonMatch" else env.XR_DOMAIN_STRATEGY end)}
     }' > /tmp/narcic/xray.json 2>/tmp/narcic/xray-gen.log
 }
 xray_status(){
@@ -504,7 +513,7 @@ xray_sub_b64d(){
   printf '%s' "$_s" | base64 -d 2>/dev/null
 }
 xray_sub_extract(){ # in out
-  _re='^(vless|vmess|trojan|ss|shadowsocks|socks|socks5|http)://'
+  _re='^(vless|vmess|trojan|ss|shadowsocks|socks|socks5|http|hysteria2|hy2)://'
   tr -d '\r' <"$1" | sed 's/^[ \t]*//;s/[ \t]*$//' | grep -E "$_re" >"$2" 2>/dev/null
   [ -s "$2" ] && return 0
   xray_sub_b64d "$(cat "$1")" | tr -d '\r' | sed 's/^[ \t]*//;s/[ \t]*$//' | grep -E "$_re" >"$2" 2>/dev/null
@@ -553,8 +562,11 @@ xray_sub_fetch(){
   log_add INFO xray "Xray subscription updated: $_n configs"
   echo "Subscription updated: $_n configs"
 }
-xray_sub_list(){
-  if [ -s /etc/narcic/profiles/xray-sub.txt ]; then cat /etc/narcic/profiles/xray-sub.txt
+xray_sub_list(){ # [offset] [limit] paginated 200: full list exceeds ubus reply size
+  _off=${1:-0}; _lim=${2:-200}
+  case "$_off" in *[!0-9]*|'') _off=0;; esac; case "$_lim" in *[!0-9]*|'') _lim=200;; esac
+  [ "$_lim" -gt 500 ] && _lim=500
+  if [ -s /etc/narcic/profiles/xray-sub.txt ]; then sed -n "$((_off+1)),$((_off+_lim))p" /etc/narcic/profiles/xray-sub.txt
   else echo "SUB_EMPTY"; fi
 }
 xray_sub_status(){
@@ -997,18 +1009,26 @@ dnsmasq_tunnel_on(){
   log_add INFO routing "dnsmasq upstream -> sing-box 127.0.0.1#5353 (modem DNS poison bypass, cache flushed)"
 }
 dnsmasq_tunnel_off(){
-  [ -f /tmp/narcic/dnsmasq-tunnel ] || return 0
+  # v1.0.105 disconnect fix: marker is in /tmp (lost on reboot) but
+  # the UCI upstream 127.0.0.1#5353 persists, so after reboot +
+  # disconnect LAN DNS pointed at dead sing-box and internet looked
+  # dead. Always check UCI, remove only our entry, restore modem DNS.
+  _had=0; [ -f /tmp/narcic/dnsmasq-tunnel ] && _had=1
   rm -f /tmp/narcic/dnsmasq-tunnel
-  uci set dhcp.@dnsmasq[0].noresolv=0 2>/dev/null
-  uci -q delete dhcp.@dnsmasq[0].server 2>/dev/null
+  _srvs=$(uci -q get dhcp.@dnsmasq[0].server 2>/dev/null)
+  case " $_srvs " in *' 127.0.0.1#5353 '*) _had=1;; esac
+  [ "$_had" = 1 ] || return 0
+  uci -q del_list dhcp.@dnsmasq[0].server='127.0.0.1#5353' 2>/dev/null
+  _left=$(uci -q get dhcp.@dnsmasq[0].server 2>/dev/null)
+  [ -n "$_left" ] || uci set dhcp.@dnsmasq[0].noresolv=0 2>/dev/null
   uci commit dhcp 2>/dev/null
   /etc/init.d/dnsmasq restart >/dev/null 2>&1
-  log_add INFO routing "dnsmasq upstream restored to modem resolver (routing down)"
+  log_add INFO routing "dnsmasq upstream restored to modem resolver (routing down/disconnect)"
 }
 routing_down(){
   # Log redirect counters so the Log proves whether LAN traffic hit us.
   nft list table inet narcic 2>/dev/null | grep -E 'counter packets' | while IFS= read -r l; do log_add INFO routing "nft counter: $l"; done
-  dnsmasq_tunnel_off; nft delete table inet narcic 2>/dev/null; ip rule del fwmark 1 table 100 2>/dev/null; ip route del local default dev lo table 100 2>/dev/null; ip rule del fwmark 1 table 101 priority 5208 2>/dev/null; ip route del default dev narcic-udp table 101 2>/dev/null; killall sing-box 2>/dev/null; }
+  dnsmasq_tunnel_off; nft delete table inet narcic 2>/dev/null; while ip rule del fwmark 1 table 100 2>/dev/null; do :; done; ip route del local default dev lo table 100 2>/dev/null; while ip rule del fwmark 1 table 101 2>/dev/null; do :; done; ip route flush table 101 2>/dev/null; ip route flush table 100 2>/dev/null; killall sing-box 2>/dev/null; }
 killswitch_on(){
   [ "$(uci_get kill_switch)" = 1 ] || return 0
   cat >/tmp/narcic/ks.nft <<'NFT'
@@ -1610,8 +1630,8 @@ kill_connect_bg(){
   for _d in /proc/[0-9]*; do
     _p=${_d#/proc/}; [ "$_p" = "$$" ] && continue
     _cmd=$(tr '\0' ' ' <"$_d/cmdline" 2>/dev/null)
-    case "$_cmd" in *narcic-ctl*" start"*|*narcic-ctl*" restart"*|*narcic-ctl*" scan"*)
-      case "$_cmd" in *watchdog*|*stop*) continue;; esac
+    case "$_cmd" in *narcic-ctl*" start"*|*narcic-ctl*" restart"*|*narcic-ctl*" scan"*|*narcic-ctl*" shield-connect-"*|*narcic-ctl*" engine-connect"*|*narcic-ctl*" start-bg"*|*narcic-ctl*" restart-bg"*|*narcic-ctl*" xray-connect"*|*narcic-ctl*" ws-connect"*)
+      case "$_cmd" in *watchdog*|*stop*|*manual*) continue;; esac
       kill "$_p" 2>/dev/null && log_add INFO backend "cancelled background connect pid=$_p (shield disconnect)" ;;
     esac
   done
@@ -1935,13 +1955,20 @@ shield_connect(){ # $1=engine
   return 0
 }
 manual_disconnect(){
+  # v1.0.105: enabled=0 FIRST so a status poll cannot relaunch the
+  # watchdog mid-disconnect and reconnect the engine (Reza: disconnect
+  # did not disconnect / no internet after disconnect). Then stop
+  # watchdog+connect, clean engines, release leakguard+killswitch,
+  # restore modem DNS, verify direct internet honestly in log.
+  uci set narcic.main.enabled=0; uci commit narcic
   rm -f /tmp/narcic/watchdog.want; _wp=$(cat /tmp/narcic/watchdog.pid 2>/dev/null); [ -n "$_wp" ] && kill "$_wp" 2>/dev/null; rm -f /tmp/narcic/watchdog.pid
   kill_connect_bg
   engine_clean_stop manual-disconnect
-  killswitch_off; leakguard_off
-  uci set narcic.main.enabled=0; uci commit narcic
+  killswitch_off; leakguard_off; dnsmasq_tunnel_off
   conn_status 'idle:'
-  log_add INFO shield "manual disconnect: both engines clean-stopped, direct LAN/dongle internet restored (kill switch setting kept)"
+  _dc=$(curl -s -o /dev/null --max-time 8 -w '%{http_code}' http://connectivitycheck.gstatic.com/generate_204 2>/dev/null)
+  _dns=$(nslookup connectivitycheck.gstatic.com 127.0.0.1 2>/dev/null | grep -c 'Address')
+  log_add INFO shield "manual disconnect: engines stopped, leakguard/killswitch released, modem DNS restored, direct check http=${_dc:-000} dns_lines=${_dns:-0} (kill switch setting kept)"
   echo "$(msg 'Disconnected - direct internet restored' 'قطع شد؛ اینترنت مستقیم برگشت')"
 }
 
@@ -2562,7 +2589,7 @@ case "$1" in restart-bg) act=shield-connect-$_eng; pidf=/tmp/narcic/connect.pid;
  xray-version) /usr/bin/xray version 2>/dev/null | head -1 ;;
  xray-sub-save) xray_sub_save ;;
  xray-sub-fetch) xray_sub_fetch ;;
- xray-sub-list) xray_sub_list ;;
+ xray-sub-list) xray_sub_list "$2" "$3" ;;
  xray-sub-status) xray_sub_status ;;
  status-json)
    cap_tmp_logs
