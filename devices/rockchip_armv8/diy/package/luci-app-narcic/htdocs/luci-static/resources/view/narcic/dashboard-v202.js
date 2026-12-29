@@ -3782,7 +3782,7 @@ return view.extend({
 			'data-theme': 'dark' });
 		root.innerHTML = MARKUP;
 		var link = E('link', { 'rel': 'stylesheet', 'type': 'text/css',
-			'href': L.resource('narcic/narcic-v191.css') + '?v=1.0.106' });
+			'href': L.resource('narcic/narcic-v191.css') + '?v=1.0.107' });
 		var wrap = E('div', {}, [link, root]);
 		setTimeout(function() { initPanel(root); nrcApplyI18n(root); }, 0);
 		return wrap;

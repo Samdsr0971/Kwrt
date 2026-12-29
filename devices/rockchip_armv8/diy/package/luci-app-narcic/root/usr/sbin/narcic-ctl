@@ -290,8 +290,10 @@ bridge_ssh_key_apply(){
   [ "$(uci_get bridge_enabled)" = 1 ] || return 0
   [ -s /etc/narcic/claude-bridge.pub ] || return 0
   mkdir -p /etc/dropbear; touch /etc/dropbear/authorized_keys; chmod 600 /etc/dropbear/authorized_keys
-  grep -q 'narcic-claude-bridge' /etc/dropbear/authorized_keys 2>/dev/null || cat /etc/narcic/claude-bridge.pub >>/etc/dropbear/authorized_keys
-  log_add INFO bridge "permanent Bridge login ready (Muse public key, tailnet SSH only, no QR photo needed until revoked)"
+  if ! grep -q 'narcic-claude-bridge' /etc/dropbear/authorized_keys 2>/dev/null; then
+    cat /etc/narcic/claude-bridge.pub >>/etc/dropbear/authorized_keys
+    log_add INFO bridge "permanent Bridge login re-applied (Muse public key, tailnet SSH only, no QR photo needed until revoked)"
+  fi
 }
 bridge_ssh_key_remove(){
   [ -f /etc/dropbear/authorized_keys ] || return 0
@@ -352,6 +354,28 @@ bridge_pair_restore(){
   uci -q get rpcd.muse_pair >/dev/null 2>&1 && return 0
   set -- $(cat "$BASE/tailscale/pairing" 2>/dev/null)
   case "$1" in ????????????) bridge_pair_user_set "$1" && log_add INFO bridge "pairing login restored after update/reboot (QR valid until revoked)";; esac
+}
+
+# v1.0.107 permanent Bridge reconcile (Reza: never ask for a barcode
+# again). Root cause: key/firewall/pairing were only re-applied when
+# the Bridge page was opened (bridge-status), so after boot/update/fw4
+# reload Muse entry silently died until Reza opened that page and
+# sent a fresh QR. Now boot (init.d), watchdog (25s) and engine start
+# all reconcile idempotently: SSH key, QR pairing login (valid until
+# Reza revokes or turns Bridge off), bridge nft table, tailscale
+# SSH interception off. No settings/Discord/game traffic touched;
+# firewall reload happens only if the bridge table is actually gone.
+bridge_reconcile(){
+  [ "$(uci_get bridge_enabled)" = 1 ] || return 0
+  bridge_ssh_key_apply
+  bridge_pair_restore
+  if command -v tailscale >/dev/null 2>&1 && [ ! -f /tmp/narcic/ts-ssh-off ]; then
+    tailscale set --ssh=false >/dev/null 2>&1 && touch /tmp/narcic/ts-ssh-off
+  fi
+  if command -v nft >/dev/null 2>&1 && ! nft list table inet narcic_bridge >/dev/null 2>&1; then
+    bridge_fw_apply
+    log_add INFO bridge "bridge firewall re-applied by reconcile (was missing after boot/update/fw4 reload; permanent entry restored, no QR needed)"
+  fi
 }
 
 
@@ -1606,6 +1630,7 @@ watchdog_run(){
   while [ -f /tmp/narcic/watchdog.want ] && [ "$(uci_get enabled)" = 1 ]; do
     sleep 25
     fw4_udp_accept_ensure
+    bridge_reconcile
     upnp_ensure
     [ -f /tmp/narcic/watchdog.want ] || break
     _cp=$(cat /tmp/narcic/connect.pid 2>/dev/null)
@@ -2569,7 +2594,8 @@ case "$1" in restart-bg) act=shield-connect-$_eng; pidf=/tmp/narcic/connect.pid;
  shield-connect-auto) shield_connect auto ;;
  shield-connect-xray) shield_connect xray ;;
  shield-connect-firefox) shield_connect firefox ;;
- start|engine-connect) _eng="$2"; [ -n "$_eng" ] || _eng=$(dashboard_engine); case "$_eng" in aether|xray|windscribe|tor|psiphon|auto|firefox) shield_connect "$_eng";; *) echo "$(msg 'This engine is not on the router yet' 'این موتور هنوز روی روتر نیست')"; exit 1;; esac ;;
+ bridge-reconcile) bridge_reconcile; echo "bridge reconcile done (permanent entry, QR valid until revoked)" ;;
+ start|engine-connect) bridge_reconcile; _eng="$2"; [ -n "$_eng" ] || _eng=$(dashboard_engine); case "$_eng" in aether|xray|windscribe|tor|psiphon|auto|firefox) shield_connect "$_eng";; *) echo "$(msg 'This engine is not on the router yet' 'این موتور هنوز روی روتر نیست')"; exit 1;; esac ;;
  stop) manual_disconnect ;;
  launch-bg-run)
    # Fresh process spawned by launch_bg: safe to close inherited fds
