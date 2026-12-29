@@ -258,9 +258,13 @@ bridge_fw_apply(){
   # whose device (tailscale0) did not exist at firewall reload time
   # (boot/update race), leaving LuCI/SSH unreachable via tailnet.
   cat >/tmp/narcic/bridge.nft <<'NFT'
-table inet narcic_bridge { chain input { type filter hook input priority -10; policy accept;
- iifname "tailscale0" tcp dport { 80, 443, 22 } ct state new,established accept
- iifname "tailscale0" ct state established,related accept } }
+table inet narcic_bridge {
+ chain input {
+  type filter hook input priority -10; policy accept;
+  iifname "tailscale0" tcp dport { 80, 443, 22 } ct state new,established accept
+  iifname "tailscale0" ct state established,related accept
+ }
+}
 NFT
   if command -v nft >/dev/null 2>&1; then nft delete table inet narcic_bridge 2>/dev/null; nft -f /tmp/narcic/bridge.nft >/dev/null 2>&1 || log_add WARN bridge "bridge nft input table apply failed"; fi
   # LuCI/SSH must listen on all interfaces; firewall decides access.
@@ -356,7 +360,7 @@ bridge_pair_restore(){
   case "$1" in ????????????) bridge_pair_user_set "$1" && log_add INFO bridge "pairing login restored after update/reboot (QR valid until revoked)";; esac
 }
 
-# v1.0.107 permanent Bridge reconcile (Reza: never ask for a barcode
+# v1.0.108 permanent Bridge reconcile (107 nft syntax bug fixed: bridge table never applied, reconcile would reload fw4 every 25s) (Reza: never ask for a barcode
 # again). Root cause: key/firewall/pairing were only re-applied when
 # the Bridge page was opened (bridge-status), so after boot/update/fw4
 # reload Muse entry silently died until Reza opened that page and
