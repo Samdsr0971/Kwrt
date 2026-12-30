@@ -1,0 +1,20 @@
+name: Lantern probe (GitHub only)
+on: workflow_dispatch
+permissions: {contents: read}
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: {repository: getlantern/radiance, ref: bad89a2d950f2e9ca17f3d2c6e0bdc5146d59003, path: radiance}
+      - uses: actions/setup-go@v5
+        with: {go-version-file: radiance/go.mod, cache-dependency-path: radiance/go.sum}
+      - name: Probe lanternd CLI and config surface
+        working-directory: radiance
+        run: |
+          set +e
+          ls cmd/lanternd cmd/lantern
+          grep -RInE 'flag\.|StringVar|BoolVar|IntVar|novpn|10970|socks|SOCKS|smart|SmartRouting|block.*ads|BlockAds|server.*tag|location' cmd/ --include='*.go' | head -200
+          TAGS="with_gvisor,with_quic,with_dhcp,with_wireguard,with_utls,with_acme"
+          go build -tags "$TAGS" -o /tmp/lanternd ./cmd/lanternd && /tmp/lanternd --help 2>&1 | head -100
+          go build -o /tmp/lantern ./cmd/lantern && /tmp/lantern --help 2>&1 | head -100
