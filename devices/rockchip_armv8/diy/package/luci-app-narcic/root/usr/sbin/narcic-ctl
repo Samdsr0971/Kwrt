@@ -1693,6 +1693,12 @@ watchdog_launch(){
 watchdog_probe(){
   _wp=$(cat /tmp/narcic/active-socks-port 2>/dev/null); case "$_wp" in ''|*[!0-9]*) _wp=1819;; esac
   _c=$(curl -s -o /dev/null --max-time 8 --socks5-hostname 127.0.0.1:$_wp -w '%{http_code}' https://www.youtube.com/generate_204 2>/dev/null)
+  [ "$_c" = 204 ] && return 0
+  # Confirm on a second endpoint before counting a dead tunnel:
+  # one YouTube hiccup through a double chain must not tear down
+  # a working Nord connection (Reza 2026-12-30: Connected, no output).
+  sleep 2
+  _c=$(curl -s -o /dev/null --max-time 8 --socks5-hostname 127.0.0.1:$_wp -w '%{http_code}' https://www.google.com/generate_204 2>/dev/null)
   [ "$_c" = 204 ]
 }
 fw4_udp_accept_ensure(){
@@ -1757,7 +1763,7 @@ voice_direct_ensure(){
   log_add INFO windscribe "Muse voice direct Windscribe (1824) started; call traffic bypasses Aether layer only"
 }
 watchdog_run(){
-  _fails=0; _slow=0; _lastrot=0
+  _fails=0; _slow=0; _lastrot=0; _degraded=0
   log_add INFO watchdog "watchdog started (real-traffic probe every 25s, rotate gateway after 2 fails)"
   while [ -f /tmp/narcic/watchdog.want ] && [ "$(uci_get enabled)" = 1 ]; do
     sleep 25
@@ -1771,8 +1777,13 @@ watchdog_run(){
     if [ $_shield_running = 1 ]; then _fails=0; continue; fi
     if [ -n "$_cp" ] && kill -0 "$_cp" 2>/dev/null; then continue; fi
     if watchdog_probe; then _fails=0
+      if [ "$_degraded" = 1 ]; then _degraded=0; conn_status "ok:100:$(dashboard_engine) connected (watchdog real-traffic probe OK again)"; log_add INFO watchdog "tunnel real-traffic probe OK again; status restored to Connected"; fi
       _pm=$(ping_live 2>/dev/null | sed -n 's/.*"ms":\([0-9]*\).*/\1/p')
-      if [ -n "$_pm" ] && [ "$_pm" -gt 1100 ] 2>/dev/null; then _slow=$((_slow+1)); else _slow=0; fi
+      # Nord chained (OpenVPN inside Aether) ping is naturally high and
+      # variable; quality-reconnecting it cuts working internet every
+      # few minutes. Only a confirmed dead tunnel reconnects Nord.
+      if [ "$(dashboard_engine)" = nordvpn ]; then _slow=0
+      elif [ -n "$_pm" ] && [ "$_pm" -gt 1100 ] 2>/dev/null; then _slow=$((_slow+1)); else _slow=0; fi
       _now=$(date +%s)
       if [ "$_slow" -ge 3 ] && [ $((_now-_lastrot)) -gt 600 ]; then
         _lastrot=$_now; _slow=0
@@ -1781,8 +1792,9 @@ watchdog_run(){
         shield_connect "$(dashboard_engine)" >>/tmp/narcic/connect.out 2>&1 || log_add WARN watchdog "quality reconnect failed; keeping current exit"
       fi
       continue; fi
-    _fails=$((_fails+1))
-    log_add WARN watchdog "tunnel real-traffic probe failed ($_fails/2); gateway may be dead"
+    _fails=$((_fails+1)); _degraded=1
+    conn_status "connecting:خروجی تونل جواب نداد؛ در حال بررسی و وصل‌کردن خودکار…"
+    log_add WARN watchdog "tunnel real-traffic probe failed ($_fails/2, YouTube+Google confirmed); gateway may be dead"
     if [ "$_fails" -ge 2 ]; then
       _cur="$(uci_get aether_server):$(uci_get aether_port)"
       log_add WARN watchdog "gateway $_cur dead; rotating to next gateway and reconnecting (settings preserved)"
@@ -1797,7 +1809,7 @@ watchdog_run(){
       else
         NARCIC_TRIED="$_cur" NARCIC_PEER_RETRY=0 connect_flow >>/tmp/narcic/connect.out 2>&1 || { uci set narcic.main.enabled=1; uci commit narcic; log_add WARN watchdog "reconnect failed; will retry (settings preserved)"; sleep 35; }
       fi
-      _fails=0; _slow=0; _lastrot=0
+      _fails=0; _slow=0; _degraded=0; _lastrot=$(date +%s)
     fi
   done
   log_add INFO watchdog "watchdog stopped"
