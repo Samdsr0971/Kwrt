@@ -862,9 +862,9 @@ jobs:
           mkdir -p /tmp/apks
           for spec in "base uhttpd-" "base uhttpd-mod-ubus-" "packages sing-box-1"; do
             set -- $spec
-            f=$(curl -fsSL "$base/$1/" | grep -o "href=\"$2[^\"]*\.apk\"" | head -1 | cut -d'"' -f2)
+            f=$(curl --http1.1 --retry 8 --retry-all-errors -fsSL "$base/$1/" | grep -o "href=\"$2[^\"]*\.apk\"" | head -1 | cut -d'"' -f2)
             echo "$1 $f"; test -n "$f"
-            curl -fL -o "/tmp/apks/$f" "$base/$1/$f"
+            curl --http1.1 --retry 8 --retry-all-errors -fL -o "/tmp/apks/$f" "$base/$1/$f"
           done
           # OpenWrt 25.12 .apk is ADB v3 format; extract with apk-tools 3
           docker run --rm -v "$PWD/overlay:/overlay" -v /tmp/apks:/apks alpine:edge sh -c '
