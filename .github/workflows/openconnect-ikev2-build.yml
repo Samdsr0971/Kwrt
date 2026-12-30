@@ -44,7 +44,7 @@ jobs:
             apk --version
             # OpenWrt 25.12 apk feeds are ADB indexes: repository must be
             # the direct packages.adb URL, not the feed directory.
-            REPOS="--repository $BASE/base/packages.adb --repository $BASE/packages/packages.adb --repository $BASE/luci/packages.adb --repository $BASE/routing/packages.adb --repository $TGT/packages.adb"
+            REPOS="--repository $BASE/base/packages.adb --repository $BASE/packages/packages.adb --repository $BASE/luci/packages.adb --repository $BASE/routing/packages.adb --repository $TGT/packages.adb --repository $KMODREPO"
             ok=0
             for arch in aarch64_generic aarch64; do
               for pkgs in "$PKGS" "$(echo $PKGS | sed s/vpnc-scripts//)"; do
@@ -59,6 +59,10 @@ jobs:
             done
             [ "$ok" = 1 ]
           '
+          mkdir -p out/apks-official-kmod-not-for-kwrt
+          mv out/apks-official/kmod-*.apk out/apks-official/kernel-*.apk out/apks-official-kmod-not-for-kwrt/ 2>/dev/null || true
+          echo "official kmods separated (official kernel only, do NOT install on Kwrt): $(ls out/apks-official-kmod-not-for-kwrt | wc -l)"
+          ls out/apks-official-kmod-not-for-kwrt
           ls -lh out/apks-official | tee out/apks-official-list.txt
           echo "count: $(ls out/apks-official/*.apk | wc -l)"
 
