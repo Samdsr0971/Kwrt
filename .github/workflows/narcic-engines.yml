@@ -29,19 +29,40 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-unknown-linux-musl
-      - name: Install aarch64 musl cross toolchain
+      - name: Install zig as aarch64 musl cross toolchain (musl.cc unreachable from runner)
         run: |
           set -eu
-          curl -fsSL -o /tmp/musl-cross.tgz https://musl.cc/aarch64-linux-musl-cross.tgz
-          tar xzf /tmp/musl-cross.tgz -C /tmp
-          echo "/tmp/aarch64-linux-musl-cross/bin" >> "$GITHUB_PATH"
-          /tmp/aarch64-linux-musl-cross/bin/aarch64-linux-musl-gcc --version | head -1
+          curl -fsSL -o /tmp/zig.tar.xz https://ziglang.org/download/0.14.0/zig-linux-x86_64-0.14.0.tar.xz
+          tar xJf /tmp/zig.tar.xz -C /tmp
+          mkdir -p /tmp/muslbin
+          cat > /tmp/muslbin/aarch64-linux-musl-gcc <<'EOF'
+          #!/bin/sh
+          exec /tmp/zig-linux-x86_64-0.14.0/zig cc -target aarch64-linux-musl "$@"
+          EOF
+          cat > /tmp/muslbin/aarch64-linux-musl-g++ <<'EOF'
+          #!/bin/sh
+          exec /tmp/zig-linux-x86_64-0.14.0/zig c++ -target aarch64-linux-musl "$@"
+          EOF
+          cat > /tmp/muslbin/aarch64-linux-musl-ar <<'EOF'
+          #!/bin/sh
+          exec /tmp/zig-linux-x86_64-0.14.0/zig ar "$@"
+          EOF
+          cat > /tmp/muslbin/aarch64-linux-musl-ranlib <<'EOF'
+          #!/bin/sh
+          exec /tmp/zig-linux-x86_64-0.14.0/zig ranlib "$@"
+          EOF
+          chmod +x /tmp/muslbin/*
+          echo "/tmp/muslbin" >> "$GITHUB_PATH"
+          aarch64-linux-musl-gcc --version | head -1
       - name: Build geph5-client (static musl, for OpenWrt/Kwrt)
         working-directory: geph5
         env:
           CC_aarch64_unknown_linux_musl: aarch64-linux-musl-gcc
           CXX_aarch64_unknown_linux_musl: aarch64-linux-musl-g++
           AR_aarch64_unknown_linux_musl: aarch64-linux-musl-ar
+          RANLIB_aarch64_unknown_linux_musl: aarch64-linux-musl-ranlib
+          TARGET_CC: aarch64-linux-musl-gcc
+          TARGET_AR: aarch64-linux-musl-ar
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: aarch64-linux-musl-gcc
         run: |
           set -eu
@@ -49,7 +70,7 @@ jobs:
             --target aarch64-unknown-linux-musl
           mkdir -p ../out/geph
           cp target/aarch64-unknown-linux-musl/release/geph5-client ../out/geph/
-          aarch64-linux-musl-strip ../out/geph/geph5-client
+          /tmp/zig-linux-x86_64-0.14.0/zig objcopy --strip-all ../out/geph/geph5-client
           file ../out/geph/geph5-client
           file ../out/geph/geph5-client | grep -qi "ARM aarch64"
           ls -lh ../out/geph/geph5-client
