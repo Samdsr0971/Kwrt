@@ -260,7 +260,7 @@ rep("""  rm -f "$_raw"
   cp "$_out" /etc/narcic/profiles/xray-sub.txt.tmp && mv /etc/narcic/profiles/xray-sub.txt.tmp /etc/narcic/profiles/xray-sub.txt; chmod 600 /etc/narcic/profiles/xray-sub.txt""", 1, "sub hardening")
 rep('(.outbounds[]|select(.tag==\\"aether\\")|.server_port)=\\$route_port',
     '(.outbounds[]|select(.tag==\\"aether\\" and .type==\\"socks\\")|.server_port)=\\$route_port', 1, "routing direct-bind")
-m = re.search(r"\n\s*\*\) echo 'usage: narcic-ctl[^\n]*\n", s)
+m = re.search(r"\n\s*\*\) echo \"usage: narcic-ctl[^\n]*\n", s)
 assert m, "ctl usage line not found"
 new_cmds = """
   engine-config-save) /usr/sbin/narcic-engines save "$2" ;;
