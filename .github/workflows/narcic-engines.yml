@@ -74,7 +74,9 @@ jobs:
             --target aarch64-unknown-linux-musl
           mkdir -p ../out/geph
           cp target/aarch64-unknown-linux-musl/release/geph5-client ../out/geph/
-          /tmp/zig-linux-x86_64-0.14.0/zig objcopy --strip-all ../out/geph/geph5-client
+          /tmp/zig-linux-x86_64-0.14.0/zig objcopy --strip-all ../out/geph/geph5-client ../out/geph/geph5-client.stripped
+          mv ../out/geph/geph5-client.stripped ../out/geph/geph5-client
+          chmod +x ../out/geph/geph5-client
           file ../out/geph/geph5-client
           file ../out/geph/geph5-client | grep -qi "ARM aarch64"
           ls -lh ../out/geph/geph5-client
