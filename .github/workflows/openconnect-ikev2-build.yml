@@ -93,39 +93,37 @@ jobs:
       - name: Check Kwrt feed for kernel-matching IPsec kmods (no official kmods on Kwrt)
         run: |
           set -u
-          # Official kmod-ipsec* .apk files are tied to the official
-          # 25.12.0 kernel vermagic; the modem runs the Kwrt kernel, so
-          # they would be rejected / fail to load. Only kmods from the
-          # Kwrt ImageBuilder feed match. This step is best-effort: it
-          # records what the Kwrt feed offers and fetches matching kmods
-          # if available; failure here does not fail the userspace bundle,
-          # but is reported loudly in out/kwrt-kmod-report.txt.
+          # Kwrt uses opkg (.ipk + Packages.gz), not apk, and its kernel
+          # (6.12.122) differs from official 25.12.0 (6.12.71): only Kwrt
+          # feed kmods match the modem. Repo list comes from the Kwrt
+          # ImageBuilder repositories.conf, with the same list as fallback
+          # if dl.openwrt.ai is unreachable for the ImageBuilder tarball.
           {
-            echo "Kwrt kmod check $(date -u +%FT%TZ)"
-            curl -fL --retry 5 --retry-delay 10 --retry-all-errors -o /tmp/ib.tar.zst \
+            echo "Kwrt feed check $(date -u +%FT%TZ)"
+            curl -fL --retry 8 --retry-delay 15 --retry-all-errors -o /tmp/ib.tar.zst \
               https://dl.openwrt.ai/releases/25.12/targets/rockchip/armv8/kwrt-imagebuilder-rockchip-armv8.Linux-x86_64.tar.zst \
               && echo IB_DOWNLOAD_OK || echo IB_DOWNLOAD_FAIL
-            if [ -f /tmp/ib.tar.zst ]; then
-              mkdir -p ib && tar --zstd -xf /tmp/ib.tar.zst -C ib --strip-components=1 && echo IB_EXTRACT_OK
+            if [ -f /tmp/ib.tar.zst ] && mkdir -p ib && tar --zstd -xf /tmp/ib.tar.zst -C ib --strip-components=1; then
+              echo IB_EXTRACT_OK
               sed -i 's|file://www/wwwroot/dl.openwrt.ai|https://dl.openwrt.ai|g' ib/repositories.conf || true
-              echo "--- repositories.conf ---"; cat ib/repositories.conf || true
+              cat ib/repositories.conf || true
               grep -oE 'https?://[^ ]+' ib/repositories.conf > /tmp/repos.txt || true
-              cat /tmp/repos.txt
-              echo "--- Kwrt feed index probe ---"
-              while read -r u; do
-                for suffix in packages.adb APKINDEX.tar.gz aarch64_generic/APKINDEX.tar.gz Packages.gz Packages index.json; do
-                  code=$(curl -s -o /dev/null -w '%{http_code}' "$u/$suffix" </dev/null || echo ERR)
-                  echo "$code $u/$suffix"
-                done
-              done < /tmp/repos.txt
-              ls ib/packages 2>/dev/null | head; ls ib/*.conf ib/keys 2>/dev/null | head -20
-              grep -iE 'apk|opkg' ib/.config 2>/dev/null | head -10 || true
-              # Kwrt uses opkg (.ipk + Packages.gz), not apk. Resolve and
-              # download .ipk packages (engines + matching-kernel kmods)
-              # directly from the Kwrt feed.
-              mkdir -p out/ipks-kwrt out/ipks-kwrt-kmod
-              REPOS=$(cat /tmp/repos.txt) python3 - <<'PYEOF'
-          import gzip,os,re,sys,urllib.request
+            else
+              echo "IB unavailable; using known Kwrt repo list as fallback"
+              cat > /tmp/repos.txt <<'REPOS'
+          https://dl.openwrt.ai/releases/25.12/targets/rockchip/armv8/6.12.122
+          https://dl.openwrt.ai/releases/25.12/packages/aarch64_generic/base
+          https://dl.openwrt.ai/releases/25.12/packages/aarch64_generic/packages
+          https://dl.openwrt.ai/releases/25.12/packages/aarch64_generic/luci
+          https://dl.openwrt.ai/releases/25.12/packages/aarch64_generic/routing
+          https://dl.openwrt.ai/releases/25.12/packages/aarch64_generic/video
+          https://dl.openwrt.ai/releases/25.12/packages/aarch64_generic/kiddin9
+          REPOS
+            fi
+            cat /tmp/repos.txt
+            mkdir -p out/ipks-kwrt out/ipks-kwrt-kmod
+            REPOS=$(cat /tmp/repos.txt) python3 - <<'PYEOF'
+          import gzip,os,re,urllib.request
           repos=os.environ["REPOS"].split()
           pkgs={}
           for repo in repos:
@@ -162,14 +160,12 @@ jobs:
               seen,missing=resolve(roots)
               print(label,"resolved",len(seen),"missing",sorted(set(missing)))
               for name,d in sorted(seen.items()):
-                  url=d["_repo"]+"/"+d["Filename"]
                   dest=os.path.join(outdir,os.path.basename(d["Filename"]))
-                  urllib.request.urlretrieve(url,dest)
+                  urllib.request.urlretrieve(d["_repo"]+"/"+d["Filename"],dest)
                   print(" ",os.path.basename(dest),d.get("Version",""))
           PYEOF
-              ls out/ipks-kwrt/*.ipk >/dev/null 2>&1 && echo KWRT_IPK_ENGINES_BUNDLED || echo KWRT_IPK_ENGINES_NOT_BUNDLED
-              ls out/ipks-kwrt-kmod/*.ipk >/dev/null 2>&1 && echo KWRT_IPK_KMODS_BUNDLED || echo KWRT_IPK_KMODS_NOT_BUNDLED
-            fi
+            ls out/ipks-kwrt/*.ipk >/dev/null 2>&1 && echo KWRT_IPK_ENGINES_BUNDLED || echo KWRT_IPK_ENGINES_NOT_BUNDLED
+            ls out/ipks-kwrt-kmod/*.ipk >/dev/null 2>&1 && echo KWRT_IPK_KMODS_BUNDLED || echo KWRT_IPK_KMODS_NOT_BUNDLED
           } 2>&1 | tee out/kwrt-kmod-report.txt
           ls out/ipks-kwrt-kmod/*.ipk >/dev/null 2>&1 && echo KWRT_KMODS_BUNDLED || echo "KWRT_KMODS_NOT_BUNDLED (see report; add kmod-ipsec4/6 to next Kwrt image PACKAGES instead)"
 
