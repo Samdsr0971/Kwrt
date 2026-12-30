@@ -286,7 +286,7 @@ case "$1" in
         has_config:false}'
   fi ;;
  servers-json)
-  [ -f "$SRV" ] && cat "$SRV" || echo '[]' ;;
+  [ -f "$SRV" ] && jq -c '[.[]|{id,cc,city,nick,load}]' "$SRV" || echo '[]' ;;
  select)
   uci set "narcic.main.ws_server_id=$2"; uci commit narcic
   logw INFO "server selected id=$2"; echo ok ;;
@@ -412,6 +412,9 @@ case "$1" in
   _id=$2; _sport=${3:-1819}
   _tweaks=$(uci_get ws_tweaks); _wport=$(uci_get ws_wg_port); [ -n "$_wport" ] || _wport=443
   _chain=$(uci_get ws_chain); _carrier=$(uci_get ws_carrier)
+  # WS_DIRECT=1: Muse voice route-2 must be truly direct (no Aether
+  # carrier dialerProxy); large voice UDP dies inside the Aether layer.
+  [ -n "$WS_DIRECT" ] && _chain=0
   if [ "$_id" = imported ] && [ -f "$BASE/imported.json" ]; then
     _priv=$(jq -r .priv "$BASE/imported.json"); _pub=$(jq -r .pub "$BASE/imported.json")
     _psk=$(jq -r .psk "$BASE/imported.json"); _addr=$(jq -r .addr "$BASE/imported.json")
@@ -475,16 +478,18 @@ case "$1" in
          settings:{secretKey:$priv,address:[$addr],mtu:$mtu,noKernelTun:true,
            peers:[({publicKey:$pub,endpoint:$ep,allowedIPs:["0.0.0.0/0","::/0"],keepAlive:25}
                    + (if $psk!="" then {preSharedKey:$psk} else {} end))]}}
-        + (if $dialer!="" then {streamSettings:{sockopt:{dialerProxy:"carrier"}}}
+        + (if $dialer!="" and $tweaks=="1" then {streamSettings:{sockopt:{dialerProxy:"wg-junk"}}}
+           elif $dialer!="" then {streamSettings:{sockopt:{dialerProxy:"carrier"}}}
            elif $tweaks=="1" then {streamSettings:{sockopt:{dialerProxy:"wg-junk"}}}
            else {} end)),
        {tag:"direct",protocol:"freedom"}
      ]
      + (if $dialer!="" then [{tag:"carrier",protocol:"socks",
           settings:{address:"127.0.0.1",port:($dialer|tonumber)}}] else [] end)
-     + (if $dialer=="" and $tweaks=="1" then [{tag:"wg-junk",protocol:"freedom",
+     + (if $tweaks=="1" then [{tag:"wg-junk",protocol:"freedom",
           settings:{noises:[{type:"rand",packet:"40-70",delay:"1-3"}],
-                    domainStrategy:"ForceIPv4"}}] else [] end)),
+                    domainStrategy:"ForceIPv4"}}
+         + (if $dialer!="" then {streamSettings:{sockopt:{dialerProxy:"carrier"}}} else {} end)] else [] end)),
      routing:{domainStrategy:"ForceIPv4"}}'
   ;;
  *) echo 'usage: narcic-ws login|refresh|status-json|servers-json|select|settings|import|ping|ping-all|ping-all-status|gen-config|signout' >&2; exit 1 ;;
