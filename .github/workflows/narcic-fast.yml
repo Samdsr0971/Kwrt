@@ -197,7 +197,7 @@ jobs:
           test ! -e overlay/www/luci-static/resources/view/narcic/dashboard-v125.js
           test ! -e overlay/www/luci-static/resources/view/narcic/dashboard-v126.js
           grep -q 'dashboard-v208' overlay/usr/share/luci/menu.d/luci-app-narcic.json
-          grep -q 'narcic-v208.css' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js && grep -q '?v=1.0.111' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js
+          grep -q 'narcic-v208.css' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js && grep -q '?v=209' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js
           grep -q 'btn-ping-live' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js
           grep -q 'WIDE_PC_LAYOUT_OK\|max-width:min(1180px,100%)' overlay/www/luci-static/resources/narcic/narcic-v208.css && echo WIDE_PC_LAYOUT_OK
           grep -q 'bridge-live' overlay/www/luci-static/resources/narcic/narcic-v208.css && grep -q 'bridge-activity' overlay/usr/sbin/narcic-ctl && grep -q 'data-nav.,.bridge' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js && echo BRIDGE_PAGE_OK
