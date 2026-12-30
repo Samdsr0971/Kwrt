@@ -147,20 +147,68 @@ rep(
     "sed -i '\\#^/etc/narcic/psiphon/$#d; \\#^/etc/narcic/tailscale/$#d;",
     "sysupgrade preserve dedupe psiphon")
 
-# --- 5. AnyTLS: generator + subscription extract + redact ---
+# --- 5. AnyTLS via sing-box (patterniha Xray 26.12.27 has NO anytls
+# outbound: "unknown config id: anytls", proven in workflow run; sing-box
+# 1.13.21 on the modem DOES support anytls outbound, config-checked there).
+# Separate process name sing-box-anytls so routing_up's `killall sing-box`
+# (LAN routing instance) never kills the AnyTLS tunnel instance.
 rep(
-    '''           elif $proto=="trojan" then {address:env.XR_ADDRESS,port:n(env.XR_PORT;443),password:env.XR_USERID}''',
-    '''           elif $proto=="trojan" then {address:env.XR_ADDRESS,port:n(env.XR_PORT;443),password:env.XR_USERID}
-           elif $proto=="anytls" then {address:env.XR_ADDRESS,port:n(env.XR_PORT;443),password:env.XR_USERID}''',
-    "anytls outbound settings")
+    "xray_connect(){",
+    '''anytls_gen_config(){
+  mkdir -p /tmp/narcic
+  export AT_ADDRESS="$(uci_get xray_address)" AT_PORT="$(uci_get xray_port)" AT_PASSWORD="$(uci_get xray_userid)" \
+    AT_SNI="$(uci_get xray_sni)" AT_INSECURE="$(uci_get xray_allow_insecure)" AT_ALPN="$(uci_get xray_alpn)" AT_FP="$(uci_get xray_fingerprint)"
+  jq -n \'{
+    log:{level:"warn",output:"/tmp/narcic/anytls.log",timestamp:true},
+    inbounds:[{type:"socks",tag:"in",listen:"127.0.0.1",listen_port:1819}],
+    outbounds:[{type:"anytls",tag:"proxy",server:env.AT_ADDRESS,
+      server_port:(try (env.AT_PORT|tonumber) catch 443),password:env.AT_PASSWORD,
+      tls:({enabled:true,server_name:(if env.AT_SNI!="" then env.AT_SNI else env.AT_ADDRESS end),
+        insecure:(env.AT_INSECURE=="1"),
+        alpn:(if env.AT_ALPN!="" then (env.AT_ALPN|split(",")) else null end),
+        utls:(if env.AT_FP!="" then {enabled:true,fingerprint:env.AT_FP} else null end)}
+        | with_entries(select(.value!=null)))}],
+    route:{final:"proxy"}} \' > /tmp/narcic/anytls.json 2>/tmp/narcic/xray-gen.log
+}
+xray_connect(){''',
+    "anytls sing-box config generator")
 rep(
-    "security:(if $proto==\"hysteria\" then \"tls\" elif $sec==\"\" then \"none\" else $sec end),",
-    "security:(if $proto==\"hysteria\" or $proto==\"anytls\" then (if $sec==\"\" then \"tls\" else $sec end) elif $sec==\"\" then \"none\" else $sec end),",
-    "anytls tls default")
+    '''  if ! xray_gen_config; then echo "Xray config generation failed: $(tail -n 2 /tmp/narcic/xray-gen.log)"; log_add ERROR xray "config generation failed"; return 1; fi
+  if ! /usr/bin/xray run -test -c /tmp/narcic/xray.json >/tmp/narcic/xray-check.log 2>&1; then
+    echo "Xray config rejected by core: $(grep -v \'(Warning)\' /tmp/narcic/xray-check.log | tail -n 3 | tr \'\\n\' \' \')"
+    log_add ERROR xray "config rejected by patterniha core"
+    return 1
+  fi''',
+    '''  _is_anytls=0; [ "$(uci_get xray_protocol)" = anytls ] && _is_anytls=1
+  if [ $_is_anytls = 1 ]; then
+    [ -x /usr/bin/sing-box ] || { echo "sing-box core missing for AnyTLS"; log_add ERROR xray "AnyTLS connect failed: sing-box missing"; return 1; }
+    if ! anytls_gen_config; then echo "AnyTLS config generation failed"; log_add ERROR xray "AnyTLS config generation failed"; return 1; fi
+    if ! sing-box check -c /tmp/narcic/anytls.json >/tmp/narcic/xray-check.log 2>&1; then
+      echo "AnyTLS config rejected by sing-box: $(tail -n 3 /tmp/narcic/xray-check.log | tr \'\\n\' \' \')"
+      log_add ERROR xray "AnyTLS config rejected by sing-box 1.13.21"
+      return 1
+    fi
+    log_add INFO xray "AnyTLS via sing-box outbound (patterniha Xray 26.12.27 has no anytls outbound)"
+  else
+    if ! xray_gen_config; then echo "Xray config generation failed: $(tail -n 2 /tmp/narcic/xray-gen.log)"; log_add ERROR xray "config generation failed"; return 1; fi
+    if ! /usr/bin/xray run -test -c /tmp/narcic/xray.json >/tmp/narcic/xray-check.log 2>&1; then
+      echo "Xray config rejected by core: $(grep -v \'(Warning)\' /tmp/narcic/xray-check.log | tail -n 3 | tr \'\\n\' \' \')"
+      log_add ERROR xray "config rejected by patterniha core"
+      return 1
+    fi
+  fi''',
+    "anytls connect branch check")
 rep(
-    "tlsSettings:(if $sec==\"tls\" or $proto==\"hysteria\" then",
-    "tlsSettings:(if $sec==\"tls\" or $proto==\"hysteria\" or ($proto==\"anytls\" and $sec!=\"reality\") then",
-    "anytls tlsSettings")
+    '''  /usr/bin/xray run -c /tmp/narcic/xray.json >>/tmp/narcic/xray-run.log 2>&1 &
+  echo $! >/tmp/narcic/xray.pid''',
+    '''  if [ $_is_anytls = 1 ]; then
+    ln -sf /usr/bin/sing-box /tmp/narcic/sing-box-anytls
+    /tmp/narcic/sing-box-anytls run -c /tmp/narcic/anytls.json >>/tmp/narcic/xray-run.log 2>&1 &
+  else
+    /usr/bin/xray run -c /tmp/narcic/xray.json >>/tmp/narcic/xray-run.log 2>&1 &
+  fi
+  echo $! >/tmp/narcic/xray.pid''',
+    "anytls launch separate sing-box name")
 rep(
     "_re='^(vless|vmess|trojan|ss|shadowsocks|socks|socks5|http|hysteria2|hy2)://'",
     "_re='^(vless|vmess|trojan|ss|shadowsocks|socks|socks5|http|hysteria2|hy2|anytls)://'",
