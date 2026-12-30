@@ -1,0 +1,169 @@
+name: Narcic Psiphon + AnyTLS/XHTTP/AmneziaWG check (no release)
+# Reza 2026-12-30: Psiphon per Valid's NarcicGateway source only
+# (PsiphonServerList.kt, AetherCommands.kt, tools/fetch-psiphon-servers.sh);
+# AnyTLS / XHTTP+REALITY / AmneziaWG support check in the exact cores on
+# the modem (patterniha Xray v26.12.27, sing-box 1.13.21); separate binary
+# built ONLY here on GitHub if needed. NO Release step, ever, in this file.
+# Pushes to .github/** do not trigger narcic-fast.yml (paths: diy/**), so
+# this cannot publish a release. Artifact is applied live on the modem
+# first; source merge + Release only after Reza confirms OK.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  check-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25'
+      - name: Fetch + verify signed Psiphon server list (Valid fetch-psiphon-servers.sh)
+        run: |
+          set -e
+          mkdir -p out work
+          URL="https://s3.amazonaws.com//psiphon/web/mjr4-p23r-puwl/server_list_compressed"
+          curl -fsSL --retry 3 --retry-delay 5 --max-time 180 -o work/list "$URL"
+          # SIGNING_KEY verbatim from PsiphonServerList.kt (Valid source).
+          python3 - <<'PY'
+          import base64, hashlib, json, zlib
+          key = ("MIICIDANBgkqhkiG9w0BAQEFAAOCAg0AMIICCAKCAgEAt7Ls+/39r+T6zNW7GiVpJfzq/xvL9SBH"
+                 "5rIFnk0RXYEYavax3WS6HOD35eTAqn8AniOwiH+DOkvgSKF2caqk/y1dfq47Pdymtwzp9ikpB1C5"
+                 "OfAysXzBiwVJlCdajBKvBZDerV1cMvRzCKvKwRmvDmHgphQQ7WfXIGbRbmmk6opMBh3roE42Kcot"
+                 "LFtqp0RRwLtcBRNtCdsrVsjiI1Lqz/lH+T61sGjSjQ3CHMuZYSQJZo/KrvzgQXpkaCTdbObxHqb6"
+                 "/+i1qaVOfEsvjoiyzTxJADvSytVtcTjijhPEV6XskJVHE1Zgl+7rATr/pDQkw6DPCNBS1+Y6fy7G"
+                 "stZALQXwEDN/qhQI9kWkHijT8ns+i1vGg00Mk/6J75arLhqcodWsdeG/M/moWgqQAnlZAGVtJI1O"
+                 "geF5fsPpXu4kctOfuZlGjVZXQNW34aOzm8r8S0eVZitPlbhcPiR4gT/aSMz/wd8lZlzZYsje/Jr8"
+                 "u/YtlwjjreZrGRmG8KMOzukV3lLmMppXFMvl4bxv6YFEmIuTsOhbLTwFgh7KYNjodLj/LsqRVfwz"
+                 "31PgWQFTEPICV7GCvgVlPRxnofqKSjgTWI4mxDhBpVcATvaoBl1L/6WLbFvBsoAUBItWwctO2xal"
+                 "KxF5szhGm8lccoc5MZr8kfE0uxMgsxz4er68iCID+rsCAQM=")
+          package = json.loads(zlib.decompress(open("work/list", "rb").read()))
+          assert base64.b64decode(package["signingPublicKeyDigest"]) == hashlib.sha256(key.encode()).digest(), "list names another key"
+          data = package["data"]
+          entries = [l for l in data.split("\n") if l.strip()]
+          assert len(entries) >= 50, f"only {len(entries)} entries"
+          open("work/data.bin", "wb").write(data.encode())
+          open("work/sig.bin", "wb").write(base64.b64decode(package["signature"]))
+          pem = "-----BEGIN PUBLIC KEY-----\n" + "\n".join(key[i:i+64] for i in range(0, len(key), 64)) + "\n-----END PUBLIC KEY-----\n"
+          open("work/key.pem", "w").write(pem)
+          print(f"PSIPHON_LIST_ENTRIES={len(entries)}")
+          PY
+          openssl dgst -sha256 -verify work/key.pem -signature work/sig.bin work/data.bin
+          cp work/list out/psiphon_servers.dat
+          sha256sum out/psiphon_servers.dat | tee out/psiphon_servers.dat.sha256
+          echo PSIPHON_SIGNED_LIST_OK
+      - name: Build narcic-psiphon-list helper arm64 + test verify/keep-previous
+        run: |
+          set -e
+          cd .github/narcic-psiphon-protocols/psiphon-list
+          go vet ./...
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags='-s -w' -o "$GITHUB_WORKSPACE/out/narcic-psiphon-list" .
+          CGO_ENABLED=0 go build -trimpath -o /tmp/narcic-psiphon-list-amd64 .
+          cd "$GITHUB_WORKSPACE"
+          file out/narcic-psiphon-list | grep -i aarch64
+          mkdir -p /tmp/psi-test
+          ENT=$(/tmp/narcic-psiphon-list-amd64 out/psiphon_servers.dat /tmp/psi-test)
+          test -s "$ENT"; echo "entries=$ENT count=$(grep -c . "$ENT")"
+          cp "$ENT" out/psiphon-servers.txt
+          # corrupt dat: previous healthy entries must stay, never handed corrupt
+          head -c 200 out/psiphon_servers.dat > /tmp/bad.dat
+          touch -d '2030-01-01' /tmp/bad.dat
+          ENT2=$(/tmp/narcic-psiphon-list-amd64 /tmp/bad.dat /tmp/psi-test 2>/tmp/psi-test/err.txt)
+          test "$ENT2" = "$ENT" && cmp "$ENT" out/psiphon-servers.txt
+          cat /tmp/psi-test/err.txt
+          # foreign/tampered signature: flip bytes in a copy, expect keep-previous
+          python3 -c "b=bytearray(open('out/psiphon_servers.dat','rb').read()); b[-30]^=0xff; open('/tmp/tampered.dat','wb').write(b)"
+          touch -d '2031-01-01' /tmp/tampered.dat
+          /tmp/narcic-psiphon-list-amd64 /tmp/tampered.dat /tmp/psi-test 2>/tmp/psi-test/err2.txt || true
+          cmp "$ENT" out/psiphon-servers.txt
+          echo PSIPHON_HELPER_VERIFY_KEEP_PREVIOUS_OK
+      - name: Patch narcic-ctl copy (Psiphon ready/no-cap/entries + AnyTLS)
+        run: |
+          set -e
+          cp devices/rockchip_armv8/diy/package/luci-app-narcic/root/usr/sbin/narcic-ctl out/narcic-ctl.patched
+          python3 .github/narcic-psiphon-protocols/apply-patch.py out/narcic-ctl.patched
+          sh -n out/narcic-ctl.patched
+          grep -q -- '--psiphon-server-entries' out/narcic-ctl.patched
+          grep -q 'psiphon is ready' out/narcic-ctl.patched
+          grep -q 'psiphon_entries_file' out/narcic-ctl.patched
+          ! grep -q '_need=180' out/narcic-ctl.patched
+          grep -q 'anytls' out/narcic-ctl.patched
+          cp .github/narcic-psiphon-protocols/apply-patch.py out/
+          cp .github/narcic-psiphon-protocols/apply-on-modem.sh out/
+          cp .github/narcic-psiphon-protocols/README-fa.md out/
+          echo CTL_PATCH_OK
+      - name: Protocol support in exact modem cores (Xray 26.12.27 / sing-box 1.13.21)
+        run: |
+          set -e
+          mkdir -p /tmp/cores && cd /tmp/cores
+          curl -fL --retry 3 -o xray.zip https://github.com/patterniha/Xray-core/releases/download/v26.12.27/Xray-linux-64.zip
+          python3 -c "import zipfile; zipfile.ZipFile('xray.zip').extractall('xray-x')"
+          chmod +x xray-x/xray; ./xray-x/xray version | head -2
+          curl -fsSL -o sb.tar.gz https://github.com/SagerNet/sing-box/releases/download/v1.13.21/sing-box-1.13.21-linux-amd64.tar.gz
+          tar xzf sb.tar.gz; SB=$(find . -name sing-box -type f | head -1); chmod +x "$SB"; "$SB" version | head -2
+          echo "$SB" > /tmp/cores/sb-path
+          # AnyTLS in Xray
+          cat > anytls-xray.json <<'JSON'
+          {"log":{"loglevel":"warning"},"inbounds":[{"listen":"127.0.0.1","port":18190,"protocol":"socks","settings":{"udp":true}}],
+           "outbounds":[{"tag":"proxy","protocol":"anytls","settings":{"address":"example.com","port":443,"password":"test-password"},
+           "streamSettings":{"network":"tcp","security":"tls","tlsSettings":{"serverName":"example.com","fingerprint":"chrome"}}}]}
+          JSON
+          ./xray-x/xray run -test -c anytls-xray.json && echo XRAY_ANYTLS_SUPPORTED
+          # AnyTLS in sing-box
+          cat > anytls-sb.json <<'JSON'
+          {"log":{"level":"warn"},"inbounds":[{"type":"socks","tag":"in","listen":"127.0.0.1","listen_port":18191}],
+           "outbounds":[{"type":"anytls","tag":"proxy","server":"example.com","server_port":443,"password":"test-password",
+           "tls":{"enabled":true,"server_name":"example.com"}}],"route":{"final":"proxy"}}
+          JSON
+          "$SB" check -c anytls-sb.json && echo SINGBOX_ANYTLS_SUPPORTED
+          # XHTTP + REALITY in Xray (real x25519 key from the core itself)
+          KEYS=$(./xray-x/xray x25519); echo "$KEYS" | sed 's/:.*/: [key]/'
+          PUB=$(echo "$KEYS" | sed -n 's/.*[Pp]ublic[^:]*: *//p' | head -1)
+          test -n "$PUB"
+          cat > xhttp-reality.json <<JSON
+          {"log":{"loglevel":"warning"},"inbounds":[{"listen":"127.0.0.1","port":18192,"protocol":"socks","settings":{"udp":true}}],
+           "outbounds":[{"tag":"proxy","protocol":"vless","settings":{"address":"example.com","port":443,"id":"00000000-0000-4000-8000-000000000001","encryption":"none"},
+           "streamSettings":{"network":"xhttp","security":"reality",
+             "realitySettings":{"serverName":"example.com","fingerprint":"chrome","publicKey":"$PUB","shortId":"abcd"},
+             "xhttpSettings":{"path":"/xhttp","host":"example.com","mode":"auto"}}}]}
+          JSON
+          ./xray-x/xray run -test -c xhttp-reality.json && echo XRAY_XHTTP_REALITY_SUPPORTED
+          # AmneziaWG params: sing-box wireguard endpoint must reject/accept jc etc.
+          cat > awg-sb.json <<'JSON'
+          {"log":{"level":"warn"},"endpoints":[{"type":"wireguard","tag":"wg","address":["10.0.0.2/32"],
+           "private_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","jc":4,"jmin":40,"jmax":70,
+           "peers":[{"address":"example.com","port":51820,"public_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","allowed_ips":["0.0.0.0/0"]}]}],
+           "outbounds":[{"type":"direct","tag":"direct"}],"route":{"final":"direct"}}
+          JSON
+          if "$SB" check -c awg-sb.json 2>awg-sb.err; then echo SINGBOX_AMNEZIAWG_SUPPORTED; else echo SINGBOX_AMNEZIAWG_NOT_SUPPORTED; cat awg-sb.err; fi
+          # Xray wireguard outbound amnezia fields: strings evidence
+          for w in junkPacketCount Jc jmin s1 h1 amnezia; do
+            if strings xray-x/xray | grep -qi "^$w$\|\"$w\""; then echo "xray strings has $w"; else echo "xray strings lacks $w"; fi
+          done
+          strings xray-x/xray | grep -qi anytls && echo XRAY_ANYTLS_STRINGS_OK
+          strings "$SB" | grep -qi anytls && echo SINGBOX_ANYTLS_STRINGS_OK
+      - name: Build AmneziaWG userspace arm64 (separate binary, GitHub only)
+        run: |
+          set -e
+          git clone --depth 1 https://github.com/amnezia-vpn/amneziawg-go /tmp/awg-go
+          cd /tmp/awg-go && git rev-parse HEAD | tee "$GITHUB_WORKSPACE/out/amneziawg-go.commit"
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags='-s -w' -o "$GITHUB_WORKSPACE/out/amneziawg-go" .
+          file "$GITHUB_WORKSPACE/out/amneziawg-go" | grep -i aarch64
+          sudo apt-get update -qq && sudo apt-get install -y -qq gcc-aarch64-linux-gnu >/dev/null
+          git clone --depth 1 https://github.com/amnezia-vpn/amneziawg-tools /tmp/awg-tools
+          cd /tmp/awg-tools && git rev-parse HEAD | tee "$GITHUB_WORKSPACE/out/amneziawg-tools.commit"
+          make -C src CC=aarch64-linux-gnu-gcc PLATFORM=linux WITH_WGQUICK=no WITH_BASHCOMPLETION=no WITH_SYSTEMDUNITS=no LDFLAGS='-static' -j4
+          cp src/wg "$GITHUB_WORKSPACE/out/awg"
+          file "$GITHUB_WORKSPACE/out/awg" | grep -i aarch64
+          ls -lh "$GITHUB_WORKSPACE/out/"
+          echo AMNEZIAWG_ARM64_BUILD_OK
+      - name: Report
+        run: |
+          cd "$GITHUB_WORKSPACE/out" && sha256sum * > SHA256SUMS.txt; cat SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: narcic-psiphon-protocols-r2s
+          path: out/
+          retention-days: 30
