@@ -25,7 +25,7 @@ pin_endpoint(){
   echo "$_ip" >"$TMP/$2.pin"; echo "$_ip"
 }
 unpin_all(){ for _f in "$TMP"/*.pin; do [ -f "$_f" ] || continue; ip route del "$(cat "$_f")/32" 2>/dev/null; rm -f "$_f"; done; }
-valid_engine(){ case "$1" in urnetwork|lantern|nordvpn|amneziawg|anytls|xhttp-reality|geph|proton|outline|openconnect|ikev2) return 0;; *) return 1;; esac; }
+valid_engine(){ case "$1" in urnetwork|lantern|nordvpn|amneziawg|anytls|xhttp-reality|geph|proton|outline|openconnect|ikev2|openvpn) return 0;; *) return 1;; esac; }
 config_save(){
   _e=$1; valid_engine "$_e" || { echo "bad engine"; return 1; }
   _src=/tmp/narcic-engine.txt; [ -s "$_src" ] || { echo "کانفیگ خالی است / config is empty"; return 1; }
@@ -39,7 +39,8 @@ config_save(){
     xhttp-reality) grep -q '^vless://' "$_src" || { echo "XHTTP+REALITY: لینک vless:// لازم است"; return 1; };;
     geph) grep -qE '[0-9]{16,40}' "$_src" || grep -qi 'username' "$_src" || { echo "Geph: secret عددی یا username/password لازم است"; return 1; };;
     openconnect) [ -n "$(field server "$_src")" ] || { echo "OpenConnect: خط server= لازم است"; return 1; };;
-    ikev2) [ -n "$(field server "$_src")" ] || { echo "IKEv2: خط server= لازم است"; return 1; };;
+    ikev2) [ -n "$(field server "$_src")" ] || grep -qiE 'remote_addrs[[:space:]]*=' "$_src" || { echo "IKEv2: خط server= لازم است"; return 1; };;
+    openvpn) grep -qiE '^[[:space:]]*remote[[:space:]]' "$_src" || { echo "OpenVPN: خط remote در کانفیگ نیست"; return 1; };;
     urnetwork) grep -qE '^country=(best|[a-z][a-z])$' "$_src" || { echo "URnetwork: country=best یا کد کشور لازم است"; return 1; };;
     lantern) : ;;
   esac
@@ -247,6 +248,30 @@ start_nord_ovpn(){
   tun_singbox_cfg narcic-ovpn /tmp/narcic/singbox-ovpn.json || return 1
   sing-box check -c /tmp/narcic/singbox-ovpn.json >/dev/null 2>&1 || { echo "NordVPN: sing-box config رد شد" >&2; return 1; }
   log_e INFO "nordvpn openvpn tun narcic-ovpn up"
+  echo "1818 /tmp/narcic/singbox-ovpn.json"
+}
+start_openvpn(){
+  _f=$(cfg_file openvpn); [ -s "$_f" ] || { echo "OpenVPN: اول کانفیگ را ذخیره کنید" >&2; return 1; }
+  command -v openvpn >/dev/null || { echo "OpenVPN package missing in image" >&2; return 1; }
+  _remote=$(sed -n 's/^[[:space:]]*remote[[:space:]][[:space:]]*\([^[:space:]]*\).*/\1/p' "$_f" | head -1)
+  [ -n "$_remote" ] && pin_endpoint "$_remote" openvpn >/dev/null
+  _user=$(field username "$_f"); _pass=$(field password "$_f")
+  mkdir -p "$PROF/openvpn"
+  grep -viE '^[[:space:]]*(username|password)[[:space:]]*[:=]' "$_f" >"$PROF/openvpn/client.ovpn"; chmod 600 "$PROF/openvpn/client.ovpn"
+  _auth=""
+  if [ -n "$_user" ]; then printf '%s\n%s\n' "$_user" "$_pass" >"$PROF/openvpn/auth.txt"; chmod 600 "$PROF/openvpn/auth.txt"; _auth="--auth-user-pass $PROF/openvpn/auth.txt"; fi
+  [ -f "$TMP/openvpn.pid" ] && kill "$(cat "$TMP/openvpn.pid")" 2>/dev/null
+  for _op in $(pidof openvpn 2>/dev/null); do kill "$_op" 2>/dev/null; done; ip link del narcic-ovpn 2>/dev/null; sleep 1; : > /tmp/narcic/openvpn.log
+  openvpn --config "$PROF/openvpn/client.ovpn" --dev narcic-ovpn --dev-type tun --route-nopull \
+    --pull-filter ignore "ping" --ping 10 --ping-restart 60 \
+    --script-security 0 --daemon --writepid "$TMP/openvpn.pid" --log-append /tmp/narcic/openvpn.log $_auth
+  _i=0; while [ $_i -lt 60 ]; do ip addr show narcic-ovpn 2>/dev/null | grep -q 'inet ' && break; grep -q AUTH_FAILED /tmp/narcic/openvpn.log 2>/dev/null && break; sleep 1; _i=$((_i+1)); done
+  if ! ip addr show narcic-ovpn 2>/dev/null | grep -q 'inet '; then
+    if grep -q AUTH_FAILED /tmp/narcic/openvpn.log 2>/dev/null; then echo "OpenVPN: سرور احراز هویت را رد کرد (AUTH_FAILED)؛ نام کاربری/رمز یا سرور را بررسی کنید" >&2; else echo "OpenVPN: تونل بالا نیامد؛ لاگ را ببینید" >&2; fi
+    [ -f "$TMP/openvpn.pid" ] && kill "$(cat "$TMP/openvpn.pid")" 2>/dev/null; return 1; fi
+  tun_singbox_cfg narcic-ovpn /tmp/narcic/singbox-ovpn.json || return 1
+  sing-box check -c /tmp/narcic/singbox-ovpn.json >/dev/null 2>&1 || { echo "OpenVPN: sing-box config رد شد" >&2; return 1; }
+  log_e INFO "openvpn tun narcic-ovpn up"
   echo "1818 /tmp/narcic/singbox-ovpn.json"
 }
 start_ikev2(){
@@ -636,6 +661,9 @@ ur_locations(){
   if [ -s "$(ur_jwt)" ]; then ur_api locations "$_f" || rm -f "$_f"; fi
   if [ ! -s "$_f" ]; then
     curl -fsSL --max-time 25 https://api.bringyour.com/network/provider-locations -o "$_f" 2>/dev/null || rm -f "$_f"
+    if [ ! -s "$_f" ] && port_listening 1819; then
+      curl -fsSL --max-time 25 --socks5-hostname 127.0.0.1:1819 https://api.bringyour.com/network/provider-locations -o "$_f" 2>/dev/null || rm -f "$_f"
+    fi
   fi
   if [ -s "$_f" ]; then
     jq -c '[.locations[]? | select(.location_type=="country")
@@ -755,6 +783,7 @@ case "$1" in
   start-outline) start_outline;;
   start-amneziawg) start_amneziawg;;
   start-openconnect) start_openconnect;;
+  start-openvpn) start_openvpn;;
   start-ikev2) start_ikev2;;
   start-lantern) start_lantern;;
   start-urnetwork) start_urnetwork;;
