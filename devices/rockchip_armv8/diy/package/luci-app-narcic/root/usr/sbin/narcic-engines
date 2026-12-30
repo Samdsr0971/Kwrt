@@ -235,7 +235,10 @@ start_nord_ovpn(){
   if [ -n "$_user" ]; then printf '%s\n%s\n' "$_user" "$_pass" >"$PROF/nordvpn/auth.txt"; chmod 600 "$PROF/nordvpn/auth.txt"; _auth="--auth-user-pass $PROF/nordvpn/auth.txt"; fi
   [ -f "$TMP/openvpn.pid" ] && kill "$(cat "$TMP/openvpn.pid")" 2>/dev/null
   for _op in $(pidof openvpn 2>/dev/null); do kill "$_op" 2>/dev/null; done; ip link del narcic-ovpn 2>/dev/null; sleep 1; : > /tmp/narcic/openvpn.log
+  # Nord pushes ping 60/ping-restart 180: a stalled TCP chain then
+  # looks Connected with no output for minutes. Keepalive faster.
   openvpn --config "$PROF/nordvpn/nord.ovpn" --dev narcic-ovpn --dev-type tun --route-nopull \
+    --pull-filter ignore "ping" --ping 10 --ping-restart 60 \
     --script-security 0 --daemon --writepid "$TMP/openvpn.pid" --log-append /tmp/narcic/openvpn.log $_auth $_socks
   _i=0; while [ $_i -lt 60 ]; do ip addr show narcic-ovpn 2>/dev/null | grep -q 'inet ' && break; grep -q AUTH_FAILED /tmp/narcic/openvpn.log 2>/dev/null && break; sleep 1; _i=$((_i+1)); done
   if ! ip addr show narcic-ovpn 2>/dev/null | grep -q 'inet '; then
