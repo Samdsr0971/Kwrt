@@ -71,7 +71,7 @@ var DESC={
 function esc(x){return String(x==null?'':x).replace(/[&<>"']/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
 function pageHtml(id){
  var d=DESC[id];
- return '<div class="page" id="page-eng-'+id+'" style="display:none">'
+ return '<div class="page" data-page="eng-'+id+'" id="page-eng-'+id+'">'
  +'<div class="card"><div class="card-h">'+esc(d.t)+'</div><div class="card-b">'
  +'<div class="note" id="eng-'+id+'-status">…</div>'
  +'<textarea class="input" id="eng-'+id+'-cfg" rows="9" dir="ltr" placeholder="'+esc(d.ph)+'"></textarea>'
@@ -124,7 +124,7 @@ function wire(id){
   var ta=document.getElementById('eng-'+id+'-cfg');
   var p=(ta&&ta.value.trim())?saveCfg(id):Promise.resolve(true);
   p.then(function(ok){if(!ok)return;
-   try{selectEngineUI(id);}catch(e){}
+   document.querySelectorAll('input[name="nrc-eng"]').forEach(function(r){r.checked=(r.value===id);});
    ctl(['engine-connect-bg',id]).then(function(){pollConnect(id,100);})
     .catch(function(e){msg(id,'شروع اتصال نشد: '+e);});
   });
@@ -134,7 +134,7 @@ function wire(id){
  });
 }
 function ensurePages(){
- var host=document.querySelector('.nrc2')||document.body;
+ var host=document.querySelector('.nrc2 .content')||document.querySelector('.content')||document.querySelector('.nrc2')||document.body;
  Object.keys(DESC).forEach(function(id){
   if(!document.getElementById('page-eng-'+id)){
    var wrap=document.createElement('div');wrap.innerHTML=pageHtml(id);
@@ -148,11 +148,11 @@ window.nrcExtraGear=function(id){
  ensurePages();
  Object.keys(DESC).forEach(function(k){
   var p=document.getElementById('page-eng-'+k);
-  if(p)p.style.display=(k===id)?'':'none';
+  if(p)p.classList.toggle('on',k===id);
  });
- try{go('eng-'+id);}catch(e){}
+ document.querySelectorAll('.page').forEach(function(pg){pg.classList.toggle('on',pg.getAttribute('data-page')==='eng-'+id);});var pt=document.getElementById('page-title');if(pt&&DESC[id])pt.textContent=DESC[id].t;document.querySelectorAll('.nav-btn').forEach(function(b){b.classList.remove('on');});var sb=document.getElementById('sidebar');if(sb)sb.classList.remove('open');
  var p=document.getElementById('page-eng-'+id);
- if(p)p.style.display='';
+ if(p){p.classList.add('on');try{p.scrollIntoView();}catch(e){}}
  refreshStatus(id);
  return true;
 };
@@ -164,12 +164,22 @@ s = s.replace(anchor_bridge, extra + "\n" + anchor_bridge)
 s2 = re.sub(r"NRC_JS_VERSION\s*=\s*'[^']*'", "NRC_JS_VERSION='1.0.111'", s, count=1)
 assert s2 != s or "1.0.111" in s, "NRC_JS_VERSION not bumped"
 s = s2
-s = re.sub(r"narcic-v\d+\.css(\?v=[^'\"]*)?", "narcic-v208.css", s)
-s = s.replace("'?v=208'", "'?v=209'")
-assert "narcic-v208.css') + '?v=209'" in s, "css link not fixed"
+s = re.sub(r"narcic-v\d+\.css(\?v=[^'\"]*)?", "narcic-v210.css", s)
+s = s.replace("'?v=208'", "'?v=211'")
+assert "narcic-v210.css') + '?v=211'" in s, "css link not fixed"
 for i in IDS:
     assert ("'%s'" % i) in s, f"engine {i} missing after patch"
+anchor_psi = "else if(id==='aether'||id==='psiphon'||id==='tor'){var a=document.querySelector('[data-nav=\"aether\"]');if(a)a.click();}"
+assert s.count(anchor_psi) == 1, f"psiphon gear anchor count {s.count(anchor_psi)}"
+s = s.replace(anchor_psi, "else if(id==='aether'||id==='psiphon'||id==='tor'){var a=document.querySelector('[data-nav=\"aether\"]');if(a)a.click();if(id==='psiphon'){var pb=document.getElementById('ae-psiphon-box');if(pb){pb.style.display='block';try{pb.scrollIntoView();}catch(e){}}}}")
 dash.write_text(s, encoding="utf-8")
+# v210 rename (browser-cache bust, live-proven 2026-12-30): menu points to v210
+dash.with_name("dashboard-v210.js").write_text(s, encoding="utf-8")
+css = find("narcic-v208.css")
+css.with_name("narcic-v210.css").write_text(css.read_text(encoding="utf-8"), encoding="utf-8")
+menu = find("luci-app-narcic.json")
+menu.write_text(menu.read_text(encoding="utf-8").replace("dashboard-v208", "dashboard-v210"), encoding="utf-8")
+print("panel v210 rename ok")
 print("patched dashboard:", dash, len(s))
 ws = find("narcic-ws")
 s = ws.read_text(encoding="utf-8")
