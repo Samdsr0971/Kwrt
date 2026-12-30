@@ -81,7 +81,7 @@ jobs:
             --pattern 'narcic-geph-linux-arm64.zip' --pattern 'psiphon.zip'
           echo "7f0ba5a2f3fdad2cd05418cde2ecc511adb6f977c8f889733a4890c661d2cf54  /tmp/engines/narcic-geph-linux-arm64.zip" | sha256sum -c -
           echo "1a3ec3f5983a504518e3a46005c37f5d3c1902678958dd324789cf80b9a689a2  /tmp/engines/psiphon.zip" | sha256sum -c -
-          cd /tmp/engines && unzip -o -q narcic-geph-linux-arm64.zip -d geph-x && unzip -o -q psiphon.zip -d psiphon-x && find . -type f | sort
+          cd /tmp/engines && unzip -o -q narcic-geph-linux-arm64.zip -d geph-x && unzip -o -q psiphon.zip -d psiphon-x && for t in $(find geph-x -name '*.tar.gz'); do tar -xzf "$t" -C geph-x; done && find . -type f | sort
           geph=$(find geph-x -name 'geph5-client' -type f | head -1); test -n "$geph"
           cp "$geph" "$GITHUB_WORKSPACE/overlay/opt/narcic/geph/geph5-client"; chmod +x "$GITHUB_WORKSPACE/overlay/opt/narcic/geph/geph5-client"
           file "$GITHUB_WORKSPACE/overlay/opt/narcic/geph/geph5-client" | grep -i aarch64
