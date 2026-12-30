@@ -109,30 +109,23 @@ jobs:
               mkdir -p ib && tar --zstd -xf /tmp/ib.tar.zst -C ib --strip-components=1 && echo IB_EXTRACT_OK
               sed -i 's|file://www/wwwroot/dl.openwrt.ai|https://dl.openwrt.ai|g' ib/repositories.conf || true
               echo "--- repositories.conf ---"; cat ib/repositories.conf || true
-              echo "--- host apk ---"; ls ib/staging_dir/host/bin/ 2>/dev/null | head -20 || true
-              APK=$(find ib/staging_dir/host -name apk -type f 2>/dev/null | head -1)
-              echo "APK=$APK"
-              if [ -n "$APK" ]; then
-                chmod +x "$APK" || true
-                # repositories.conf lines may carry options; extract URLs only
-                grep -oE 'https?://[^ ]+' ib/repositories.conf > /tmp/repos.txt || true
-                cat /tmp/repos.txt
-                REPOARGS=""; while read -r u; do case "$u" in *.adb) ;; *) u="${u%/}/packages.adb";; esac; REPOARGS="$REPOARGS --repository $u"; done < /tmp/repos.txt
-                echo "REPOARGS=$REPOARGS"
-                for arch in aarch64_generic aarch64; do
-                  echo "kwrt fetch try arch=$arch"
-                  if "$APK" fetch --allow-untrusted --no-cache --repositories-file /dev/null --arch "$arch" $REPOARGS \
-                       --recursive --output out/apks-kwrt-kmod \
-                       kmod-ipsec4 kmod-ipsec6 kmod-crypto-authenc kmod-crypto-echainiv; then
-                    echo "KWRT_KMOD_FETCH_OK arch=$arch"; break
-                  fi
-                done
-                ls -lh out/apks-kwrt-kmod || true
-                # Also record whether Kwrt feed itself carries the engines
-                "$APK" fetch --allow-untrusted --no-cache --repositories-file /dev/null --arch aarch64_generic $REPOARGS \
-                  --output /tmp/kwrt-engines openconnect strongswan-default 2>&1 | tail -5 || echo KWRT_ENGINES_NOT_IN_FEED_OR_FETCH_FAIL
-                ls /tmp/kwrt-engines 2>/dev/null || true
-              fi
+              grep -oE 'https?://[^ ]+' ib/repositories.conf > /tmp/repos.txt || true
+              cat /tmp/repos.txt
+              REPOARGS=""; while read -r u; do case "$u" in *.adb) ;; *) u="${u%/}/packages.adb";; esac; REPOARGS="$REPOARGS --repository $u"; done < /tmp/repos.txt
+              echo "REPOARGS=$REPOARGS"
+              docker run --rm -v "$PWD/out:/out" -e REPOARGS="$REPOARGS" alpine:edge sh -c '
+                set -u
+                apk fetch --allow-untrusted --no-cache --repositories-file /dev/null \
+                  --arch aarch64_generic $REPOARGS --recursive --output /out/apks-kwrt-kmod \
+                  kmod-ipsec4 kmod-ipsec6 kmod-crypto-authenc kmod-crypto-echainiv kmod-tun \
+                  && echo KWRT_KMOD_FETCH_OK || echo KWRT_KMOD_FETCH_FAIL
+                ls -lh /out/apks-kwrt-kmod || true
+                mkdir -p /tmp/kwrt-engines
+                apk fetch --allow-untrusted --no-cache --repositories-file /dev/null \
+                  --arch aarch64_generic $REPOARGS --output /tmp/kwrt-engines \
+                  openconnect strongswan-default && echo KWRT_ENGINES_IN_FEED || echo KWRT_ENGINES_NOT_IN_FEED_OR_FETCH_FAIL
+                ls /tmp/kwrt-engines || true
+              '
             fi
           } 2>&1 | tee out/kwrt-kmod-report.txt
           ls out/apks-kwrt-kmod/*.apk >/dev/null 2>&1 && echo KWRT_KMODS_BUNDLED || echo "KWRT_KMODS_NOT_BUNDLED (see report; add kmod-ipsec4/6 to next Kwrt image PACKAGES instead)"
@@ -215,8 +208,8 @@ jobs:
             نگاشت می‌شود (remote id/auth، eap-mschapv2، proposals).
           EOR
           cd out && find . -type f | sort > MANIFEST.txt && sha256sum $(find . -type f ! -name sha256sums.txt | sort) > sha256sums.txt
-          ls -lhR out | head -80
-          du -sh out
+          ls -lhR . | head -80
+          du -sh .
 
       - name: Upload artifact (no release)
         uses: actions/upload-artifact@v4
