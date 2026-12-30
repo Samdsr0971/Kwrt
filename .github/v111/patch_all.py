@@ -203,44 +203,49 @@ rep("case \"$_p\" in 1819|1822|1823) echo \"$_p\";; *) echo 1819;; esac",
 m = re.search(r"dashboard_engine\(\)\{[^}]*\}", s)
 assert m, "dashboard_engine() not found"
 print("dashboard_engine():", m.group(0)[:300])
-rep("  auto) # Auto: try engines in saved order",
-    """  lantern|geph|outline|amneziawg|openconnect|ikev2)
-    _out=$(/usr/sbin/narcic-engines "start-$_eng" 2>/tmp/narcic/eng-$_eng.log); _rc=$?
-    if [ $_rc != 0 ] || [ -z "$_out" ]; then conn_status "error:$(tail -n 1 /tmp/narcic/eng-$_eng.log)"; log_add ERROR engines "$_eng start failed"; return 1; fi
+rep('dashboard_engine(){ _e=$(uci_get dashboard_engine); case "$_e" in xray|windscribe|tor|psiphon|auto|firefox) echo "$_e";; *) echo aether;; esac; }',
+    'dashboard_engine(){ _e=$(uci_get dashboard_engine); case "$_e" in xray|windscribe|tor|psiphon|auto|firefox|' + NEW + ') echo "$_e";; *) echo aether;; esac; }', 1, "dashboard_engine")
+rep('  _eng="$1"; case "$_eng" in xray|windscribe|tor|psiphon|auto|firefox) ;; *) _eng=aether;; esac',
+    '  _eng="$1"; case "$_eng" in xray|windscribe|tor|psiphon|auto|firefox|' + NEW + ') ;; *) _eng=aether;; esac', 1, "shield whitelist")
+helper = """
+extra_engine_connect(){ # $1 engine; real start + routing, shield verifies
+  _ee="$1"
+  case "$_ee" in
+  lantern|geph|outline|amneziawg|openconnect|ikev2)
+    _out=$(/usr/sbin/narcic-engines "start-$_ee" 2>/tmp/narcic/eng-$_ee.log); _rc=$?
+    if [ $_rc != 0 ] || [ -z "$_out" ]; then log_add ERROR engines "$_ee start failed: $(tail -n 1 /tmp/narcic/eng-$_ee.log)"; return 1; fi
     set -- $_out; _port=$1; _cfg=$2
-    echo "$_eng" >/tmp/narcic/active-engine; echo "$_port" >/tmp/narcic/active-socks-port
-    if [ -n "$_cfg" ]; then ROUTE_CFG="$_cfg" ROUTE_SOCKS="$_port" ROUTE_NAME="$_eng" routing_up
-    else ROUTE_SOCKS="$_port" ROUTE_NAME="$_eng" routing_up; fi
-    _rc=$?; [ $_rc = 0 ] || { conn_status "error:$_eng وصل نشد یا یوتیوب از تونل تأیید نشد"; return 1; }
-    uci set narcic.main.dashboard_engine="$_eng"; uci set narcic.main.enabled=1; uci commit narcic
-    conn_status "ok:$_eng متصل شد"; shield_verify "$_eng"; return $? ;;
+    echo "$_ee" >/tmp/narcic/active-engine; echo "$_port" >/tmp/narcic/active-socks-port
+    if [ -n "$_cfg" ]; then ROUTE_CFG="$_cfg" ROUTE_SOCKS="$_port" ROUTE_NAME="$_ee" routing_up
+    else ROUTE_SOCKS="$_port" ROUTE_NAME="$_ee" routing_up; fi
+    return $? ;;
   proton|nordvpn)
-    if [ "$_eng" = nordvpn ] && [ ! -s /etc/narcic/profiles/nordvpn.conf ]; then
+    if [ "$_ee" = nordvpn ] && [ ! -s /etc/narcic/profiles/nordvpn.conf ]; then
       _out=$(/usr/sbin/narcic-engines start-nord-ovpn 2>/tmp/narcic/eng-nordvpn.log); _rc=$?
-      if [ $_rc != 0 ] || [ -z "$_out" ]; then conn_status "error:$(tail -n 1 /tmp/narcic/eng-nordvpn.log)"; return 1; fi
+      if [ $_rc != 0 ] || [ -z "$_out" ]; then log_add ERROR engines "nordvpn openvpn start failed"; return 1; fi
       set -- $_out; echo nordvpn >/tmp/narcic/active-engine; echo "$1" >/tmp/narcic/active-socks-port
-      ROUTE_CFG="$2" ROUTE_SOCKS="$1" ROUTE_NAME=nordvpn routing_up || { conn_status "error:NordVPN وصل نشد یا یوتیوب تأیید نشد"; return 1; }
-      uci set narcic.main.dashboard_engine=nordvpn; uci set narcic.main.enabled=1; uci commit narcic
-      conn_status "ok:NordVPN متصل شد"; shield_verify nordvpn; return $?
+      ROUTE_CFG="$2" ROUTE_SOCKS="$1" ROUTE_NAME=nordvpn routing_up; return $?
     fi
-    uci set narcic.main.wg_profile="$_eng"; uci set narcic.main.wg_aether_tick=0; uci set narcic.main.wg_provider="$_eng"; uci commit narcic
-    echo "$_eng" >/tmp/narcic/active-engine; echo 1818 >/tmp/narcic/active-socks-port
-    wg_connect || { conn_status "error:$_eng WireGuard وصل نشد؛ لاگ را ببینید"; return 1; }
-    uci set narcic.main.dashboard_engine="$_eng"; uci commit narcic
-    exit_info_refresh; shield_verify "$_eng"; return $? ;;
+    uci set narcic.main.wg_profile="$_ee"; uci set narcic.main.wg_aether_tick=0; uci set narcic.main.wg_provider="$_ee"; uci commit narcic
+    echo "$_ee" >/tmp/narcic/active-engine; echo 1818 >/tmp/narcic/active-socks-port
+    wg_connect; return $? ;;
   anytls|xhttp-reality)
-    echo "$_eng" >/tmp/narcic/active-engine
-    xray_connect || { conn_status "error:$_eng وصل نشد؛ کانفیگ/لاگ را ببینید"; return 1; }
-    uci set narcic.main.dashboard_engine="$_eng"; uci commit narcic
-    shield_verify "$_eng"; return $? ;;
-  auto) # Auto: try engines in saved order""", 1, "shield cases")
+    echo "$_ee" >/tmp/narcic/active-engine
+    xray_connect; return $? ;;
+  esac
+  return 1
+}
+"""
+rep("shield_connect(){ # $1=engine", helper + "shield_connect(){ # $1=engine", 1, "extra helper")
+rep('  else connect_flow; _rc=$?; fi',
+    '  elif [ "$_eng" = lantern ] || [ "$_eng" = nordvpn ] || [ "$_eng" = amneziawg ] || [ "$_eng" = anytls ] || [ "$_eng" = xhttp-reality ] || [ "$_eng" = geph ] || [ "$_eng" = proton ] || [ "$_eng" = outline ] || [ "$_eng" = openconnect ] || [ "$_eng" = ikev2 ]; then extra_engine_connect "$_eng"; _rc=$?;\n  else connect_flow; _rc=$?; fi', 1, "shield elif")
 rep("case \"$_eng\" in aether|xray|windscribe|tor|psiphon|auto|firefox) ;; geph|urnetwork|tunnelbear|outline)",
     "case \"$_eng\" in aether|xray|windscribe|tor|psiphon|auto|firefox|" + NEW + ") ;; urnetwork|tunnelbear)", 1, "bg whitelist")
 rep("case \"$_eng\" in aether|xray|windscribe|tor|psiphon|auto|firefox) shield_connect",
     "case \"$_eng\" in aether|xray|windscribe|tor|psiphon|auto|firefox|" + NEW + ") shield_connect", 1, "fg whitelist")
 for e in IDS:
-    rep("  shield-connect-firefox) shield_connect firefox ;;",
-        "  shield-connect-firefox) shield_connect firefox ;;\n  shield-connect-%s) shield_connect %s ;;" % (e, e), 1, "shield-connect-" + e)
+    rep(" shield-connect-firefox) shield_connect firefox ;;",
+        " shield-connect-firefox) shield_connect firefox ;;\n shield-connect-%s) shield_connect %s ;;" % (e, e), 1, "shield-connect-" + e)
 rep("killall aether psiphon-tunnel-core lyrebird 2>/dev/null; ff_power_off;",
     "killall aether psiphon-tunnel-core lyrebird 2>/dev/null; /usr/sbin/narcic-engines stop-all >/dev/null 2>&1; ff_power_off;", 1, "clean stop")
 rep("""  rm -f "$_raw"
