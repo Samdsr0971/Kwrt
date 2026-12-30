@@ -707,7 +707,7 @@ jobs:
       - name: Preflight sing-box config (1.13 schema)
         run: |
           set -e
-          curl -fsSL -o /tmp/sb.tar.gz https://github.com/SagerNet/sing-box/releases/download/v1.13.21/sing-box-1.13.21-linux-amd64.tar.gz
+          curl --http1.1 --retry 5 --retry-all-errors -fsSL -o /tmp/sb.tar.gz https://github.com/SagerNet/sing-box/releases/download/v1.13.21/sing-box-1.13.21-linux-amd64.tar.gz
           tar xzf /tmp/sb.tar.gz -C /tmp
           /tmp/sing-box-1.13.21-linux-amd64/sing-box check -c overlay/etc/narcic/singbox.json
           for srv in '{"type":"udp","tag":"chain","server":"8.8.8.8","server_port":53,"detour":"aether"}' '{"type":"udp","tag":"chain","server":"1.1.1.1","server_port":53,"detour":"aether"}' '{"type":"https","tag":"chain","server":"cloudflare-dns.com","server_port":443,"path":"/dns-query","detour":"aether","tls":{"enabled":true,"server_name":"cloudflare-dns.com"}}' '{"type":"https","tag":"chain","server":"dns.google","server_port":443,"path":"/dns-query","detour":"aether","tls":{"enabled":true,"server_name":"dns.google"}}' '{"type":"https","tag":"chain","server":"8.8.8.8","server_port":443,"path":"/dns-query","detour":"aether","tls":{"enabled":true,"server_name":"dns.google"}}' '{"type":"tcp","tag":"chain","server":"8.8.8.8","server_port":53,"detour":"aether"}' '{"type":"https","tag":"chain","server":"1.1.1.1","server_port":443,"path":"/dns-query","detour":"aether","tls":{"enabled":true,"server_name":"cloudflare-dns.com"}}'; do
