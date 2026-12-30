@@ -3038,6 +3038,106 @@ XEOF
 
 # v1.0.70 Bridge live activity (prototype 1): real backend record of the
 # current/last narcic-ctl action, shown on the Bridge page. No secrets.
+# --- Encrypted Backup/Restore (Reza 2026-12-30, Settings) ---
+# Everything: Narcic/Kwrt settings, network/DHCP/dongle, engines and
+# selections, accounts/token/seed/config/subscription, Bridge,
+# Discord/route-2 state files. Password is entered by Reza in the
+# panel only, read from a tmp file, deleted at once, never logged.
+BAK_TMP=/tmp/narcic-backup.enc
+BAK_UP=/tmp/narcic-restore-upload.b64
+backup_stage(){ # $1=stage dir ; copy every settings/account path
+  _st="$1"; rm -rf "$_st"; mkdir -p "$_st/etc/config" || return 1
+  for _f in narcic network dhcp firewall wireless system luci uhttpd dropbear rpcd; do
+    [ -f "/etc/config/$_f" ] && cp -a "/etc/config/$_f" "$_st/etc/config/" 2>/dev/null
+  done
+  [ -d /etc/narcic ] && cp -a /etc/narcic "$_st/etc/" 2>/dev/null
+  rm -rf "$_st/etc/narcic/backup" "$_st/etc/narcic/snapshots" 2>/dev/null
+  rm -f "$_st/etc/narcic/narcic.log" "$_st/etc/narcic/geph/cache.db" 2>/dev/null
+  for _f in passwd shadow group narcic-ap.done; do
+    [ -f "/etc/$_f" ] && cp -a "/etc/$_f" "$_st/etc/" 2>/dev/null
+  done
+  [ -d /etc/dropbear ] && cp -a /etc/dropbear "$_st/etc/" 2>/dev/null
+  printf 'narcic-backup v1\nversion=%s\ndate=%s\n' "$(cat /etc/narcic/version 2>/dev/null)" "$(date '+%Y-%m-%d %H:%M:%S')" >"$_st/narcic-backup-manifest.txt"
+  return 0
+}
+backup_pass_read(){ # sets NARCIC_BAK_PASS, deletes the tmp file
+  NARCIC_BAK_PASS=$(head -c 512 /tmp/narcic-backup-pass.txt 2>/dev/null | tr -d '\r\n')
+  rm -f /tmp/narcic-backup-pass.txt
+  [ "${#NARCIC_BAK_PASS}" -ge 8 ] || { echo 'رمز بکاپ باید دست‌کم ۸ حرف باشد'; return 1; }
+  command -v openssl >/dev/null 2>&1 || { echo 'openssl روی مودم نیست؛ بکاپ رمزدار ساخته نمی‌شود'; return 1; }
+  export NARCIC_BAK_PASS
+}
+backup_make(){ # $1=output encrypted file (password already read)
+  _out="$1"; _st=/tmp/narcic-backup-stage
+  backup_stage "$_st" || { echo 'ساخت بکاپ نشد'; return 1; }
+  tar -czf /tmp/narcic-backup.tar.gz -C "$_st" . 2>/dev/null || { rm -rf "$_st"; echo 'ساخت بکاپ نشد'; return 1; }
+  rm -rf "$_st"
+  openssl enc -aes-256-cbc -salt -pbkdf2 -iter 200000 -md sha256 \
+    -pass env:NARCIC_BAK_PASS -in /tmp/narcic-backup.tar.gz -out "$_out" 2>/dev/null \
+    || { rm -f /tmp/narcic-backup.tar.gz; echo 'رمزگذاری بکاپ نشد'; return 1; }
+  rm -f /tmp/narcic-backup.tar.gz
+  chmod 600 "$_out" 2>/dev/null
+  return 0
+}
+backup_create(){
+  backup_pass_read || return 1
+  backup_make "$BAK_TMP" || { unset NARCIC_BAK_PASS; return 1; }
+  unset NARCIC_BAK_PASS
+  _sz=$(wc -c <"$BAK_TMP" | tr -d ' ')
+  _sha=$(sha256sum "$BAK_TMP" 2>/dev/null | cut -d' ' -f1)
+  log_add INFO backup "encrypted backup created size=$_sz (password not logged)"
+  printf '{"ok":true,"size":%s,"sha256":"%s","file":"narcic-backup-%s.narcicbak"}\n' "$_sz" "$_sha" "$(date '+%Y%m%d-%H%M')"
+}
+backup_chunk(){ # $1=offset $2=len -> base64 of that slice
+  case "$1$2" in *[!0-9]*|'') echo 'bad chunk'; return 1;; esac
+  [ -f "$BAK_TMP" ] || { echo 'بکاپی ساخته نشده'; return 1; }
+  dd if="$BAK_TMP" bs=1024 skip=$(($1/1024)) count=$((($2+1023)/1024)) 2>/dev/null \
+    | tail -c +$(($1%1024+1)) | head -c "$2" | base64 | tr -d '\n'
+  echo
+}
+restore_decode_verify(){ # upload.b64 + password -> /tmp/narcic-restore.tar.gz verified
+  [ -s "$BAK_UP" ] || { echo 'فایل بکاپ انتخاب نشده'; return 1; }
+  base64 -d "$BAK_UP" >/tmp/narcic-restore.enc 2>/dev/null || { echo 'فایل بکاپ خراب است'; return 1; }
+  openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -md sha256 \
+    -pass env:NARCIC_BAK_PASS -in /tmp/narcic-restore.enc -out /tmp/narcic-restore.tar.gz 2>/dev/null \
+    || { rm -f /tmp/narcic-restore.enc /tmp/narcic-restore.tar.gz; echo 'رمز اشتباه است یا فایل بکاپ خراب است؛ تنظیمات دست نخورد'; return 1; }
+  rm -f /tmp/narcic-restore.enc
+  tar -tzf /tmp/narcic-restore.tar.gz >/tmp/narcic-restore.list 2>/dev/null \
+    || { rm -f /tmp/narcic-restore.tar.gz; echo 'فایل بکاپ خراب است؛ تنظیمات دست نخورد'; return 1; }
+  if grep -qE '(^/|(^|/)\.\.(/|$))' /tmp/narcic-restore.list; then
+    rm -f /tmp/narcic-restore.tar.gz; echo 'فایل بکاپ معتبر نیست؛ تنظیمات دست نخورد'; return 1
+  fi
+  grep -q 'narcic-backup-manifest.txt' /tmp/narcic-restore.list \
+    || { rm -f /tmp/narcic-restore.tar.gz; echo 'این فایل بکاپ Narcic نیست؛ تنظیمات دست نخورد'; return 1; }
+  if grep -vE '^\./?$|^\./etc/?$|^\./etc/config/?$|^\./etc/config/(narcic|network|dhcp|firewall|wireless|system|luci|uhttpd|dropbear|rpcd)$|^\./etc/narcic(/.*)?$|^\./etc/(passwd|shadow|group|narcic-ap\.done)$|^\./etc/dropbear(/.*)?$|^\./narcic-backup-manifest\.txt$' /tmp/narcic-restore.list | grep -q .; then
+    rm -f /tmp/narcic-restore.tar.gz; echo 'فایل بکاپ معتبر نیست؛ تنظیمات دست نخورد'; return 1
+  fi
+  return 0
+}
+restore_apply(){
+  backup_pass_read || return 1
+  restore_decode_verify || { unset NARCIC_BAK_PASS; return 1; }
+  # automatic backup of the current state first, same password
+  mkdir -p "$BASE/backup"; chmod 700 "$BASE/backup" 2>/dev/null
+  _auto="$BASE/backup/pre-restore-$(date '+%Y%m%d-%H%M%S').narcicbak"
+  backup_make "$_auto" || { unset NARCIC_BAK_PASS; rm -f /tmp/narcic-restore.tar.gz; echo 'بکاپ خودکار وضعیت فعلی نشد؛ بازیابی انجام نشد'; return 1; }
+  unset NARCIC_BAK_PASS
+  rm -rf /tmp/narcic-restore-stage; mkdir -p /tmp/narcic-restore-stage
+  tar -xzf /tmp/narcic-restore.tar.gz -C /tmp/narcic-restore-stage 2>/dev/null \
+    || { rm -rf /tmp/narcic-restore-stage /tmp/narcic-restore.tar.gz; echo 'باز کردن بکاپ نشد؛ تنظیمات دست نخورد'; return 1; }
+  rm -f /tmp/narcic-restore.tar.gz "$BAK_UP"
+  cp -a /tmp/narcic-restore-stage/etc/. /etc/ 2>/dev/null
+  rm -rf /tmp/narcic-restore-stage
+  chmod 600 /etc/shadow 2>/dev/null
+  for _d in profiles windscribe firefox tailscale aether-keys; do
+    [ -d "/etc/narcic/$_d" ] && find "/etc/narcic/$_d" -type f -exec chmod 600 {} + 2>/dev/null
+  done
+  bridge_reconcile 2>/dev/null
+  log_add INFO backup "restore applied; automatic pre-restore backup kept on modem; rebooting"
+  echo 'بازیابی انجام شد؛ بکاپ خودکار وضعیت قبلی روی مودم ماند. مودم ری‌استارت می‌شود…'
+  ( sleep 4; reboot ) >/dev/null 2>&1 &
+}
+
 act_label(){ case "$1" in
  start|connect|dashboard-connect) echo 'در حال قطع و وصل موتور|Restarting engine';;
  stop|disconnect|dashboard-disconnect) echo 'در حال قطع موتور|Disconnecting engine';;
@@ -3640,6 +3740,13 @@ case "$1" in restart-bg) act=shield-connect-$_eng; pidf=/tmp/narcic/connect.pid;
    bridge_ssh_key_remove
    log_add INFO bridge "pairing QR revoked/invalidated; permanent Bridge login removed"
    echo 'QR باطل شد' ;;
+  backup-create) backup_create ;;
+  backup-chunk) backup_chunk "$2" "$3" ;;
+  backup-done) rm -f "$BAK_TMP"; echo ok ;;
+  restore-begin) rm -f "$BAK_UP"; : >"$BAK_UP"; echo ok ;;
+  restore-append) cat /tmp/narcic-restore.txt >>"$BAK_UP" 2>/dev/null; : >/tmp/narcic-restore.txt; _s=$(wc -c <"$BAK_UP" | tr -d ' '); [ "$_s" -gt 67108864 ] && { rm -f "$BAK_UP"; echo 'فایل بکاپ خیلی بزرگ است'; exit 1; }; echo "$_s" ;;
+  restore-verify) backup_pass_read && restore_decode_verify && { rm -f /tmp/narcic-restore.tar.gz; echo 'فایل و رمز درست است'; }; _r=$?; unset NARCIC_BAK_PASS; exit $_r ;;
+  restore-apply) restore_apply ;;
   clipboard-import) clipboard_import ;;
   engine-config-save) /usr/sbin/narcic-engines save "$2" ;;
   engine-config-status) /usr/sbin/narcic-engines status "$2" ;;
