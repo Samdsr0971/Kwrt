@@ -40,20 +40,24 @@ jobs:
           BASE=https://downloads.openwrt.org/releases/25.12.0/packages/aarch64_generic
           TGT=https://downloads.openwrt.org/releases/25.12.0/targets/rockchip/armv8/packages
           docker run --rm -v "$PWD/out:/out" -e PKGS="$PKGS" -e BASE="$BASE" -e TGT="$TGT" alpine:edge sh -c '
-            set -eu
+            set -u
             apk --version
+            # OpenWrt 25.12 apk feeds are ADB indexes: repository must be
+            # the direct packages.adb URL, not the feed directory.
+            REPOS="--repository $BASE/base/packages.adb --repository $BASE/packages/packages.adb --repository $BASE/luci/packages.adb --repository $BASE/routing/packages.adb --repository $TGT/packages.adb"
+            ok=0
             for arch in aarch64_generic aarch64; do
-              echo "trying arch=$arch"
-              if apk fetch --allow-untrusted --no-cache --arch "$arch" \
-                   --repository "$BASE/base" --repository "$BASE/packages" \
-                   --repository "$BASE/luci" --repository "$BASE/routing" \
-                   --repository "$TGT" \
-                   --recursive --output /out/apks-official $PKGS; then
-                echo "FETCH_OK arch=$arch"; break
-              fi
-              rm -f /out/apks-official/*.apk
+              for pkgs in "$PKGS" "$(echo $PKGS | sed s/vpnc-scripts//)"; do
+                echo "trying arch=$arch"
+                rm -f /out/apks-official/*.apk
+                apk fetch --allow-untrusted --no-cache --repositories-file /dev/null \
+                  --arch "$arch" $REPOS --recursive --output /out/apks-official $pkgs
+                n=$(ls /out/apks-official/*.apk 2>/dev/null | wc -l)
+                echo "fetched=$n"
+                if [ "$n" -gt 10 ]; then echo "FETCH_OK arch=$arch"; ok=1; break 2; fi
+              done
             done
-            ls /out/apks-official/*.apk >/dev/null
+            [ "$ok" = 1 ]
           '
           ls -lh out/apks-official | tee out/apks-official-list.txt
           echo "count: $(ls out/apks-official/*.apk | wc -l)"
@@ -106,10 +110,11 @@ jobs:
                 # repositories.conf lines may carry options; extract URLs only
                 grep -oE 'https?://[^ ]+' ib/repositories.conf > /tmp/repos.txt || true
                 cat /tmp/repos.txt
-                REPOARGS=""; while read -r u; do REPOARGS="$REPOARGS --repository $u"; done < /tmp/repos.txt
+                REPOARGS=""; while read -r u; do case "$u" in *.adb) ;; *) u="${u%/}/packages.adb";; esac; REPOARGS="$REPOARGS --repository $u"; done < /tmp/repos.txt
+                echo "REPOARGS=$REPOARGS"
                 for arch in aarch64_generic aarch64; do
                   echo "kwrt fetch try arch=$arch"
-                  if "$APK" fetch --allow-untrusted --no-cache --arch "$arch" $REPOARGS \
+                  if "$APK" fetch --allow-untrusted --no-cache --repositories-file /dev/null --arch "$arch" $REPOARGS \
                        --recursive --output out/apks-kwrt-kmod \
                        kmod-ipsec4 kmod-ipsec6 kmod-crypto-authenc kmod-crypto-echainiv; then
                     echo "KWRT_KMOD_FETCH_OK arch=$arch"; break
@@ -117,7 +122,7 @@ jobs:
                 done
                 ls -lh out/apks-kwrt-kmod || true
                 # Also record whether Kwrt feed itself carries the engines
-                "$APK" fetch --allow-untrusted --no-cache --arch aarch64_generic $REPOARGS \
+                "$APK" fetch --allow-untrusted --no-cache --repositories-file /dev/null --arch aarch64_generic $REPOARGS \
                   --output /tmp/kwrt-engines openconnect strongswan-default 2>&1 | tail -5 || echo KWRT_ENGINES_NOT_IN_FEED_OR_FETCH_FAIL
                 ls /tmp/kwrt-engines 2>/dev/null || true
               fi
@@ -191,6 +196,16 @@ jobs:
             `kwrt-kmod-report.txt` است.
           - OpenConnect از طریق netifd proto و IKEv2 از طریق swanctl/charon کار
             می‌کند؛ اکانت/سرور فقط داخل منوی Narcic روی خود مودم وارد می‌شود.
+          - طبق سورس ولید (NarcicGateway): پروفایل OpenConnect شامل
+            protocol (anyconnect/gp/pulse/nc/f5/fortinet/array)، server،
+            username/password، authgroup، CA و pin گواهی sha256، گواهی کلاینت،
+            token (stoken/totp/hotp/oidc)، SSO، mtu و reconnect است؛ روی مودم
+            همین فیلدها به openconnect CLI/netifd proto نگاشت می‌شوند
+            (--protocol/--authgroup/--servercert/--token-mode).
+          - طبق سورس ولید: پروفایل IKEv2 شامل server، remoteId/localId،
+            auth (eap_mschapv2/certificate/psk)، username/password یا PSK،
+            CA، ikeProposal/espProposal و mtu=1280 است؛ روی مودم به swanctl
+            نگاشت می‌شود (remote id/auth، eap-mschapv2، proposals).
           EOR
           cd out && find . -type f | sort > MANIFEST.txt && sha256sum $(find . -type f ! -name sha256sums.txt | sort) > sha256sums.txt
           ls -lhR out | head -80
