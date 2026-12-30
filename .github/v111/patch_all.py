@@ -182,11 +182,11 @@ rep_ws('+ (if $dialer!="" then {streamSettings:{sockopt:{dialerProxy:"carrier"}}
        '+ (if $dialer!="" and $tweaks=="1" then {streamSettings:{sockopt:{dialerProxy:"wg-junk"}}}\n           elif $dialer!="" then {streamSettings:{sockopt:{dialerProxy:"carrier"}}}', "tweaks-chain")
 rep_ws('+ (if $dialer=="" and $tweaks=="1" then [{tag:"wg-junk",protocol:"freedom",',
        '+ (if $tweaks=="1" then [{tag:"wg-junk",protocol:"freedom",', "wg-junk-cond")
-old = """settings:{noises:[{type:"rand",packet:"40-70",delay:"1-3"}],
-                     domainStrategy:"ForceIPv4"}}] else [] end)),"""
+old = """          settings:{noises:[{type:"rand",packet:"40-70",delay:"1-3"}],
+                    domainStrategy:"ForceIPv4"}}] else [] end)),"""
 assert s.count(old) == 1, f"wg-junk anchor {s.count(old)}"
-s = s.replace(old, """settings:{noises:[{type:"rand",packet:"40-70",delay:"1-3"}],
-                     domainStrategy:"ForceIPv4"}}
+s = s.replace(old, """          settings:{noises:[{type:"rand",packet:"40-70",delay:"1-3"}],
+                    domainStrategy:"ForceIPv4"}}
          + (if $dialer!="" then {streamSettings:{sockopt:{dialerProxy:"carrier"}}} else {} end)] else [] end)),""")
 ws.write_text(s, encoding="utf-8")
 print("patched narcic-ws")
