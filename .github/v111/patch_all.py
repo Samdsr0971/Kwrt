@@ -180,7 +180,7 @@ rep_ws(" servers-json)\n  [ -f \"$SRV\" ] && cat \"$SRV\" || echo '[]' ;;",
        " servers-json)\n  [ -f \"$SRV\" ] && jq -c '[.[]|{id,cc,city,nick,load}]' \"$SRV\" || echo '[]' ;;", "slim")
 rep_ws('+ (if $dialer!="" then {streamSettings:{sockopt:{dialerProxy:"carrier"}}}',
        '+ (if $dialer!="" and $tweaks=="1" then {streamSettings:{sockopt:{dialerProxy:"wg-junk"}}}\n           elif $dialer!="" then {streamSettings:{sockopt:{dialerProxy:"carrier"}}}', "tweaks-chain")
-rep_ws('+ (if $dialer=="" and $tweaks==1 then [{tag:"wg-junk",protocol:"freedom",',
+rep_ws('+ (if $dialer=="" and $tweaks=="1" then [{tag:"wg-junk",protocol:"freedom",',
        '+ (if $tweaks=="1" then [{tag:"wg-junk",protocol:"freedom",', "wg-junk-cond")
 old = """settings:{noises:[{type:"rand",packet:"40-70",delay:"1-3"}],
                      domainStrategy:"ForceIPv4"}}] else [] end)),"""
