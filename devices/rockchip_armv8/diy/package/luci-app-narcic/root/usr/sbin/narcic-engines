@@ -282,7 +282,7 @@ start_lantern(){
     --data-path "$PROF/lantern-data" --log-path /tmp/narcic --log-level warn \
     >>/tmp/narcic/lantern.log 2>&1 &
   echo $! >"$TMP/lantern.pid"
-  _i=0; while [ $_i -lt 60 ]; do "$_cli" status --json >/dev/null 2>&1 && break; sleep 1; _i=$((_i+1)); done
+  _i=0; while [ $_i -lt 180 ]; do "$_cli" status --json >/dev/null 2>&1 && break; sleep 1; _i=$((_i+1)); done
   "$_cli" status --json >/dev/null 2>&1 || { echo "Lantern daemon بالا نیامد؛ لاگ را ببینید" >&2; log_e ERROR "lantern daemon timeout"; return 1; }
   "$_cli" set --smart-routing="$_smart" --proxyless="$_prox" --ad-block="$_ad" >>/tmp/narcic/lantern.log 2>&1
   [ -n "$_country" ] && "$_cli" set --country="$_country" >>/tmp/narcic/lantern.log 2>&1
