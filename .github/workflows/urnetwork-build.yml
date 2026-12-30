@@ -1,0 +1,53 @@
+name: URnetwork core linux-arm64
+# Same pinned sources as NarcicGateway .github/workflows/android-natives.yml
+# (urnetwork job): MLM VPN third_party/urnetwork-core wrapper (GPLv3) over the
+# urnetwork SDK siblings (MPL-2.0). Only the target changes: linux/arm64
+# static (CGO_ENABLED=0) for the NanoPi R2S / OpenWrt, instead of android.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: urnetwork-linux-arm64
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-go@v5
+        with: { go-version: "1.27.4" }
+      - name: URnetwork core (urnetwork SDK) linux/arm64
+        run: |
+          set -eu
+          MLM_COMMIT="fa64b25dd61237a3f6738f1494deb20cf756eee7"
+          WORK="$RUNNER_TEMP/urnetwork-build"
+          mkdir -p "$WORK" out
+          clone_pinned() {
+            git init -q "$3" && ( cd "$3" && git remote add origin "$1" &&
+              git fetch -q --depth 1 origin "$2" && git checkout -q "$2" )
+          }
+          clone_pinned https://github.com/mlmvpn/mlmvpn_android.git "$MLM_COMMIT" "$WORK/mlm"
+          CORE="$WORK/core"
+          cp -r "$WORK/mlm/third_party/urnetwork-core" "$CORE"
+          clone_pinned https://github.com/urnetwork/sdk.git a3048a4e77717748b332e9be2196970ffa82debe "$WORK/sdk"
+          clone_pinned https://github.com/urnetwork/connect.git f4bd8db532b9fd9a48dbba401d65a867b41b6fc0 "$WORK/connect"
+          clone_pinned https://github.com/urnetwork/glog.git e4773a4579a56a710f4a90b68580d2e82263b114 "$WORK/glog"
+          clone_pinned https://github.com/urnetwork/goidenticons.git 31288024c2457a39d37cad58d3749fd8f6df1aa6 "$WORK/goidenticons"
+          clone_pinned https://github.com/urnetwork/gvisor.git 9666f1a857f1042853a0a50da2e5e338832b7136 "$WORK/gvisor"
+          clone_pinned https://github.com/urnetwork/quic-go.git dea870c3e5e6f20e98f0ff2ba38c06d877d1e521 "$WORK/quic-go"
+          clone_pinned https://github.com/urnetwork/proxy.git 44b5d06a1b53fb333a7eb85a09b3302f6e57ac6c "$WORK/proxy"
+          clone_pinned https://github.com/urnetwork/userwireguard.git 342f0aa665469b97e4e3373ff80b167920c015ce "$WORK/userwireguard"
+          printf '%s\n' 'replace github.com/urnetwork/quic-go => ../quic-go' \
+            'replace github.com/urnetwork/proxy => ../proxy' \
+            'replace github.com/urnetwork/userwireguard => ../userwireguard' >> "$CORE/go.mod"
+          export GOFLAGS='-mod=mod'
+          export CGO_ENABLED=0 GOOS=linux GOARCH=arm64
+          ( cd "$CORE" && go build -trimpath -buildvcs=false -ldflags "-s -w -checklinkname=0" -o "$GITHUB_WORKSPACE/out/urnetwork" . )
+          file out/urnetwork
+          ls -lh out
+          cd out && sha256sum urnetwork > sha256sums.txt && cat sha256sums.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: urnetwork-linux-arm64
+          path: out/
+          if-no-files-found: error
