@@ -27,9 +27,12 @@ withShippedList)، `AetherProfile.psiphonBundledList=true` و
 نتیجه تست کانفیگ روی هسته‌های دقیق مودم در لاگ همین run است
 (XRAY_ANYTLS_SUPPORTED / SINGBOX_ANYTLS_SUPPORTED /
 XRAY_XHTTP_REALITY_SUPPORTED / SINGBOX_AMNEZIAWG_*).
-- AnyTLS: در xray_gen_config اضافه شد (protocol=anytls، password=userid، TLS پیش‌فرض)،
-  استخراج اشتراک و redact هم anytls:// را می‌شناسند. پارسر لینک در داشبورد هنوز
-  کار جداگانه است؛ دستی/UCI کار می‌کند.
+- AnyTLS: patterniha Xray 26.12.27 ندارد (`unknown config id: anytls` در تست run)،
+  ولی sing-box 1.13.21 روی مودم دارد (config-check سبز). پس در ctl با outbound
+  sing-box اجرا می‌شود (protocol=anytls، password=userid، SNI/ALPN/uTLS از همان
+  فیلدهای Xray)، با اسم پروسه جدا `sing-box-anytls` تا killall مسیریابی LAN
+  آن را نکشد؛ استخراج اشتراک و redact هم anytls:// را می‌شناسند. پارسر لینک در
+  داشبورد هنوز کار جداگانه است؛ دستی/UCI کار می‌کند. باینری جدا لازم نیست.
 - XHTTP+REALITY: از قبل در ctl قابل ساخت بود (network=xhttp, security=reality) و
   با هسته patterniha 26.12.27 تست شد؛ باینری جدا لازم نیست.
 - AmneziaWG: اگر sing-box/xray پارامترهای junk را ندارند، باینری جدا
