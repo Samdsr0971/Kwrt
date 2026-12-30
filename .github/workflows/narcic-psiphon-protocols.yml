@@ -110,7 +110,8 @@ jobs:
            "outbounds":[{"tag":"proxy","protocol":"anytls","settings":{"address":"example.com","port":443,"password":"test-password"},
            "streamSettings":{"network":"tcp","security":"tls","tlsSettings":{"serverName":"example.com","fingerprint":"chrome"}}}]}
           JSON
-          ./xray-x/xray run -test -c anytls-xray.json && echo XRAY_ANYTLS_SUPPORTED
+          if ./xray-x/xray run -test -c anytls-xray.json >anytls-xray.err 2>&1; then echo XRAY_ANYTLS_SUPPORTED; else echo XRAY_ANYTLS_NOT_SUPPORTED; cat anytls-xray.err; fi
+          grep -q 'sing-box-anytls' "$GITHUB_WORKSPACE/out/narcic-ctl.patched" && echo CTL_ANYTLS_VIA_SINGBOX_OK
           # AnyTLS in sing-box
           cat > anytls-sb.json <<'JSON'
           {"log":{"level":"warn"},"inbounds":[{"type":"socks","tag":"in","listen":"127.0.0.1","listen_port":18191}],
