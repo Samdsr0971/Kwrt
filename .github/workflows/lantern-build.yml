@@ -14,7 +14,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: getlantern/radiance
-          ref: bad89a2
+          ref: bad89a2d950f2e9ca17f3d2c6e0bdc5146d59003
           path: radiance
       - name: Setup Go
         uses: actions/setup-go@v5
