@@ -37,11 +37,21 @@ jobs:
           mkdir -p /tmp/muslbin
           cat > /tmp/muslbin/aarch64-linux-musl-gcc <<'EOF'
           #!/bin/sh
-          exec /tmp/zig-linux-x86_64-0.14.0/zig cc -target aarch64-linux-musl "$@"
+          # cc-rs passes --target=aarch64-unknown-linux-musl which zig rejects; drop it
+          args=""
+          for a in "$@"; do case "$a" in --target=*) ;; *) args="$args
+          $a" ;; esac; done
+          # shellcheck disable=SC2086
+          exec /tmp/zig-linux-x86_64-0.14.0/zig cc -target aarch64-linux-musl $args
           EOF
           cat > /tmp/muslbin/aarch64-linux-musl-g++ <<'EOF'
           #!/bin/sh
-          exec /tmp/zig-linux-x86_64-0.14.0/zig c++ -target aarch64-linux-musl "$@"
+          # cc-rs passes --target=aarch64-unknown-linux-musl which zig rejects; drop it
+          args=""
+          for a in "$@"; do case "$a" in --target=*) ;; *) args="$args
+          $a" ;; esac; done
+          # shellcheck disable=SC2086
+          exec /tmp/zig-linux-x86_64-0.14.0/zig c++ -target aarch64-linux-musl $args
           EOF
           cat > /tmp/muslbin/aarch64-linux-musl-ar <<'EOF'
           #!/bin/sh
