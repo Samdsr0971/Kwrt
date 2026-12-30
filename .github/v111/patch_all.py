@@ -164,8 +164,8 @@ s = s.replace(anchor_bridge, extra + "\n" + anchor_bridge)
 s2 = re.sub(r"NRC_JS_VERSION\s*=\s*'[^']*'", "NRC_JS_VERSION='1.0.111'", s, count=1)
 assert s2 != s or "1.0.111" in s, "NRC_JS_VERSION not bumped"
 s = s2
-s = re.sub(r"narcic-v\d+\.css(\?v=[^'\"]*)?", "narcic-v208.css?v=1.0.111", s)
-assert "narcic-v208.css?v=1.0.111" in s, "css version not bumped"
+s = re.sub(r"narcic-v\d+\.css(\?v=[^'\"]*)?", "narcic-v208.css", s)
+assert "narcic-v208.css" in s, "css version not bumped"
 for i in IDS:
     assert ("'%s'" % i) in s, f"engine {i} missing after patch"
 dash.write_text(s, encoding="utf-8")
