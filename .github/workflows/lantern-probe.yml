@@ -9,30 +9,33 @@ jobs:
         with: {repository: getlantern/radiance, ref: bad89a2d950f2e9ca17f3d2c6e0bdc5146d59003, path: radiance}
       - uses: actions/setup-go@v5
         with: {go-version-file: radiance/go.mod, cache-dependency-path: radiance/go.sum}
-      - name: Probe lanternd/lantern full surface
+      - name: Probe novpn build + runtime connect
         working-directory: radiance
         run: |
           set +e
-          echo "== subcommand help =="
-          TAGS="with_gvisor,with_quic,with_dhcp,with_wireguard,with_utls,with_acme"
-          go build -tags "$TAGS" -o /tmp/lanternd ./cmd/lanternd
-          go build -o /tmp/lantern ./cmd/lantern
-          for c in run install version; do echo "-- lanternd $c --help"; /tmp/lanternd $c --help 2>&1 | head -60; done
-          for c in connect disconnect status servers "servers list" "servers show" set get split-tunnel features account subscription throughput ip update-config clear-cache; do echo "-- lantern $c --help"; /tmp/lantern $c --help 2>&1 | head -60; done
-          echo "== novpn/socks/inbound (whole tree, no tests) =="
-          grep -RInE 'novpn|NoVPN|10970|socks|SOCKS|inbound' --include='*.go' . | grep -v _test.go | head -160
-          echo "== data dir / ipc / env =="
-          grep -RInE 'DataDir|dataDir|configDir|ConfigDir|ipc|socket|\.sock|XDG|UserHomeDir|UserConfigDir|os\.Getenv' --include='*.go' cmd/ internal/ backend/ 2>/dev/null | grep -v _test.go | head -160
-          echo "== linux daemon + settings keys =="
-          sed -n '1,220p' cmd/lanternd/lanternd_linux.go
-          sed -n '1,220p' cmd/lantern/settings.go
-          sed -n '1,220p' cmd/lantern/vpn.go
-          echo "== arm64 build check =="
-          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -tags "$TAGS" -o /tmp/lanternd-arm64 ./cmd/lanternd && file /tmp/lanternd-arm64 && ls -lh /tmp/lanternd /tmp/lantern /tmp/lanternd-arm64
-          echo "== runtime smoke (observe only) =="
-          export HOME=/tmp/lantern-home; mkdir -p "$HOME"
-          timeout 30 /tmp/lanternd run > /tmp/lanternd.log 2>&1 &
-          sleep 10; ss -lntup 2>/dev/null | head -40
-          /tmp/lantern status 2>&1 | head -60; /tmp/lantern get 2>&1 | head -60; /tmp/lantern servers list 2>&1 | head -80
-          find "$HOME" -maxdepth 5 | head -80
-          tail -80 /tmp/lanternd.log; pkill -f lanternd; true
+          sed -n '1,80p' vpn/boxoptions_novpn.go
+          TAGS="novpn,with_gvisor,with_quic,with_dhcp,with_wireguard,with_utls,with_acme"
+          CGO_ENABLED=0 go build -tags "$TAGS" -ldflags="-s -w" -o /tmp/lanternd ./cmd/lanternd && echo BUILD_OK
+          CGO_ENABLED=0 go build -ldflags="-s -w" -o /tmp/lantern ./cmd/lantern && echo CLI_OK
+          ls -lh /tmp/lanternd /tmp/lantern
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -tags "$TAGS" -ldflags="-s -w" -o /tmp/lanternd-arm64 ./cmd/lanternd && file /tmp/lanternd-arm64 && ls -lh /tmp/lanternd-arm64
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags="-s -w" -o /tmp/lantern-arm64 ./cmd/lantern && ls -lh /tmp/lantern-arm64
+          sudo mkdir -p /var/run/lantern /tmp/lantern-data /tmp/lantern-log
+          sudo chown -R "$(id -u)" /var/run/lantern
+          export RADIANCE_SOCKS_ADDRESS=127.0.0.1:10970
+          /tmp/lanternd run --data-path /tmp/lantern-data --log-path /tmp/lantern-log --log-level info > /tmp/lanternd.log 2>&1 &
+          sleep 12
+          ss -lntup 2>/dev/null | grep -E '10970|lantern' | head
+          /tmp/lantern status --json 2>&1 | head -40
+          /tmp/lantern get 2>&1 | head -30
+          /tmp/lantern set --smart-routing=false --proxyless=false --ad-block=true 2>&1 | head -10
+          timeout 120 /tmp/lantern connect --wait 2>&1 | tail -20
+          /tmp/lantern status --json 2>&1 | head -40
+          /tmp/lantern servers list --latency --limit 10 2>&1 | head -30
+          echo "== exit via socks 10970 =="
+          curl -s --max-time 20 --socks5-hostname 127.0.0.1:10970 https://api.ipify.org; echo
+          curl -s -o /dev/null -w 'youtube204=%{http_code}\n' --max-time 20 --socks5-hostname 127.0.0.1:10970 https://www.youtube.com/generate_204
+          /tmp/lantern ip 2>&1 | head -10
+          /tmp/lantern disconnect 2>&1 | head -5
+          tail -40 /tmp/lanternd.log
+          pkill -f lanternd; true
