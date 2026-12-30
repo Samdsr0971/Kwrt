@@ -9,12 +9,30 @@ jobs:
         with: {repository: getlantern/radiance, ref: bad89a2d950f2e9ca17f3d2c6e0bdc5146d59003, path: radiance}
       - uses: actions/setup-go@v5
         with: {go-version-file: radiance/go.mod, cache-dependency-path: radiance/go.sum}
-      - name: Probe lanternd CLI and config surface
+      - name: Probe lanternd/lantern full surface
         working-directory: radiance
         run: |
           set +e
-          ls cmd/lanternd cmd/lantern
-          grep -RInE 'flag\.|StringVar|BoolVar|IntVar|novpn|10970|socks|SOCKS|smart|SmartRouting|block.*ads|BlockAds|server.*tag|location' cmd/ --include='*.go' | head -200
+          echo "== subcommand help =="
           TAGS="with_gvisor,with_quic,with_dhcp,with_wireguard,with_utls,with_acme"
-          go build -tags "$TAGS" -o /tmp/lanternd ./cmd/lanternd && /tmp/lanternd --help 2>&1 | head -100
-          go build -o /tmp/lantern ./cmd/lantern && /tmp/lantern --help 2>&1 | head -100
+          go build -tags "$TAGS" -o /tmp/lanternd ./cmd/lanternd
+          go build -o /tmp/lantern ./cmd/lantern
+          for c in run install version; do echo "-- lanternd $c --help"; /tmp/lanternd $c --help 2>&1 | head -60; done
+          for c in connect disconnect status servers "servers list" "servers show" set get split-tunnel features account subscription throughput ip update-config clear-cache; do echo "-- lantern $c --help"; /tmp/lantern $c --help 2>&1 | head -60; done
+          echo "== novpn/socks/inbound (whole tree, no tests) =="
+          grep -RInE 'novpn|NoVPN|10970|socks|SOCKS|inbound' --include='*.go' . | grep -v _test.go | head -160
+          echo "== data dir / ipc / env =="
+          grep -RInE 'DataDir|dataDir|configDir|ConfigDir|ipc|socket|\.sock|XDG|UserHomeDir|UserConfigDir|os\.Getenv' --include='*.go' cmd/ internal/ backend/ 2>/dev/null | grep -v _test.go | head -160
+          echo "== linux daemon + settings keys =="
+          sed -n '1,220p' cmd/lanternd/lanternd_linux.go
+          sed -n '1,220p' cmd/lantern/settings.go
+          sed -n '1,220p' cmd/lantern/vpn.go
+          echo "== arm64 build check =="
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -tags "$TAGS" -o /tmp/lanternd-arm64 ./cmd/lanternd && file /tmp/lanternd-arm64 && ls -lh /tmp/lanternd /tmp/lantern /tmp/lanternd-arm64
+          echo "== runtime smoke (observe only) =="
+          export HOME=/tmp/lantern-home; mkdir -p "$HOME"
+          timeout 30 /tmp/lanternd run > /tmp/lanternd.log 2>&1 &
+          sleep 10; ss -lntup 2>/dev/null | head -40
+          /tmp/lantern status 2>&1 | head -60; /tmp/lantern get 2>&1 | head -60; /tmp/lantern servers list 2>&1 | head -80
+          find "$HOME" -maxdepth 5 | head -80
+          tail -80 /tmp/lanternd.log; pkill -f lanternd; true
