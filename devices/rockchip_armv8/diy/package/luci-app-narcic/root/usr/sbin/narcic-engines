@@ -25,7 +25,7 @@ pin_endpoint(){
   echo "$_ip" >"$TMP/$2.pin"; echo "$_ip"
 }
 unpin_all(){ for _f in "$TMP"/*.pin; do [ -f "$_f" ] || continue; ip route del "$(cat "$_f")/32" 2>/dev/null; rm -f "$_f"; done; }
-valid_engine(){ case "$1" in lantern|nordvpn|amneziawg|anytls|xhttp-reality|geph|proton|outline|openconnect|ikev2) return 0;; *) return 1;; esac; }
+valid_engine(){ case "$1" in urnetwork|lantern|nordvpn|amneziawg|anytls|xhttp-reality|geph|proton|outline|openconnect|ikev2) return 0;; *) return 1;; esac; }
 config_save(){
   _e=$1; valid_engine "$_e" || { echo "bad engine"; return 1; }
   _src=/tmp/narcic-engine.txt; [ -s "$_src" ] || { echo "کانفیگ خالی است / config is empty"; return 1; }
@@ -34,12 +34,13 @@ config_save(){
     nordvpn) grep -qi '^\[Interface\]' "$_src" || grep -qiE '^[[:space:]]*(client|remote)[[:space:]]' "$_src" || { echo "NordVPN: WireGuard .conf یا OpenVPN .ovpn لازم است"; return 1; };;
     amneziawg) grep -qi '^\[Interface\]' "$_src" && grep -qi '^\[Peer\]' "$_src" || { echo "AmneziaWG: فایل .conf لازم است"; return 1; }
       grep -qiE '^[[:space:]]*Jc[[:space:]]*=' "$_src" || { echo "AmneziaWG: پارامتر Jc در کانفیگ نیست"; return 1; };;
-    outline) grep -q '^ss://' "$_src" || grep -q '^ssconf://' "$_src" || { echo "Outline: کلید ss:// لازم است"; return 1; };;
+    outline) /usr/sbin/narcic-nord outline-validate-file >/dev/null || { echo "Outline: کلید خراب است یا تنظیمات ssconf گرفته نشد؛ کلید کامل ss:// یا ssconf:// را بزنید"; return 1; };;
     anytls) grep -q '^anytls://' "$_src" || { echo "AnyTLS: لینک anytls:// لازم است"; return 1; };;
     xhttp-reality) grep -q '^vless://' "$_src" || { echo "XHTTP+REALITY: لینک vless:// لازم است"; return 1; };;
     geph) grep -qE '[0-9]{16,40}' "$_src" || grep -qi 'username' "$_src" || { echo "Geph: secret عددی یا username/password لازم است"; return 1; };;
     openconnect) [ -n "$(field server "$_src")" ] || { echo "OpenConnect: خط server= لازم است"; return 1; };;
     ikev2) [ -n "$(field server "$_src")" ] || { echo "IKEv2: خط server= لازم است"; return 1; };;
+    urnetwork) grep -qE '^country=(best|[a-z][a-z])$' "$_src" || { echo "URnetwork: country=best یا کد کشور لازم است"; return 1; };;
     lantern) : ;;
   esac
   mkdir -p "$PROF/$_e"; chmod 700 "$PROF/$_e"
@@ -103,27 +104,48 @@ start_geph(){
   echo 10940
 }
 start_outline(){
-  _f=$(cfg_file outline); [ -s "$_f" ] || { echo "Outline: اول کلید ss:// را ذخیره کنید" >&2; return 1; }
+  _f=$(cfg_file outline); [ -s "$_f" ] || { echo "Outline: اول کلید ss:// یا ssconf:// را ذخیره کنید" >&2; return 1; }
   _key=$(head -1 "$_f" | tr -d '\r' | sed 's/^[ \t]*//;s/[ \t]*$//')
   case "$_key" in ssconf://*)
+    # Dynamic key: fetch real settings from its own server on the router.
     _url=$(printf '%s' "$_key" | sed 's|^ssconf://||')
     case "$_url" in http://*|https://*) ;; *) _url="https://$_url";; esac
-    _body=$(curl -fsSL --max-time 20 "$_url" 2>/dev/null | head -c 4096)
-    _key=$(printf '%s' "$_body" | grep -oE 'ss://[^" ]+' | head -1)
-    [ -n "$_key" ] || { echo "Outline: کلید دینامیک ssconf خوانده نشد" >&2; return 1; };;
+    _ok=0
+    curl -fsSL --max-time 20 -o "$TMP/outline-ssconf.json" "$_url" 2>/dev/null && _ok=1
+    if [ $_ok = 0 ]; then
+      for _p in 1822 1819 1823; do
+        curl -fsSL --max-time 20 --socks5-hostname 127.0.0.1:$_p -o "$TMP/outline-ssconf.json" "$_url" 2>/dev/null && { _ok=1; break; }
+      done
+    fi
+    [ $_ok = 1 ] && [ -s "$TMP/outline-ssconf.json" ] || { echo "Outline: تنظیمات ssconf از سرور خودش گرفته نشد؛ کلید یا اینترنت را چک کنید" >&2; return 1; }
+    _ak=$(jq -r '.accessKey // .access_key // empty' "$TMP/outline-ssconf.json" 2>/dev/null)
+    if [ -n "$_ak" ]; then _key="$_ak";
+    else
+      jq -e '.server and .server_port and .password and .method' "$TMP/outline-ssconf.json" >/dev/null 2>&1 \
+        || { rm -f "$TMP/outline-ssconf.json"; echo "Outline: پاسخ ssconf تنظیمات Shadowsocks نداشت" >&2; return 1; }
+      _frag=$(jq -c '{type:"shadowsocks",tag:"outline",server:.server,server_port:.server_port,method:.method,password:.password}' "$TMP/outline-ssconf.json")
+      rm -f "$TMP/outline-ssconf.json"
+    fi
+    ;;
   esac
-  _frag=$(/usr/lib/narcic/ss2singbox.sh "$_key" outline singbox 2>/tmp/narcic/outline-gen.log) || { echo "Outline: کلید پذیرفته نشد؛ لاگ را ببینید" >&2; return 1; }
-  jq -n --argjson ob "$_frag" '{log:{level:"warn"},inbounds:[{type:"socks",tag:"in",listen:"127.0.0.1",listen_port:1819}],outbounds:[$ob,{type:"direct",tag:"direct"}],route:{final:"outline"}}' \
+  if [ -z "${_frag:-}" ]; then
+    _frag=$(/usr/lib/narcic/ss2singbox.sh "$_key" outline singbox 2>/tmp/narcic/outline-gen.log) \
+      || { echo "Outline: کلید ss:// خراب است؛ کلید کامل را از Outline کپی کنید" >&2; return 1; }
+  fi
+  # Own SOCKS port 10950: 1819 is the Aether carrier and must not clash.
+  jq -n --argjson ob "$_frag" '{log:{level:"warn"},inbounds:[{type:"socks",tag:"in",listen:"127.0.0.1",listen_port:10950}],outbounds:[$ob,{type:"direct",tag:"direct"}],route:{final:"outline"}}' \
     >/tmp/narcic/outline.json && chmod 600 /tmp/narcic/outline.json
-  sing-box check -c /tmp/narcic/outline.json >/tmp/narcic/outline-check.log 2>&1 || { echo "Outline: sing-box کانفیگ را رد کرد" >&2; return 1; }
+  sing-box check -c /tmp/narcic/outline.json >/tmp/narcic/outline-check.log 2>&1 \
+    || { echo "Outline: sing-box این کلید را رد کرد؛ روش رمزنگاری/کلید را چک کنید" >&2; return 1; }
   ln -sf "$(command -v sing-box)" /tmp/narcic/sing-box-outline
   [ -f "$TMP/outline.pid" ] && kill "$(cat "$TMP/outline.pid")" 2>/dev/null; sleep 1
   /tmp/narcic/sing-box-outline run -c /tmp/narcic/outline.json >>/tmp/narcic/outline.log 2>&1 &
   echo $! >"$TMP/outline.pid"
-  wait_port 1819 30 || { echo "Outline SOCKS بالا نیامد" >&2; return 1; }
-  log_e INFO "outline socks listening 1819"
-  echo 1819
+  wait_port 10950 30 || { echo "Outline SOCKS بالا نیامد؛ لاگ را ببینید" >&2; return 1; }
+  log_e INFO "outline socks listening 10950"
+  echo 10950
 }
+
 start_amneziawg(){
   _f=$(cfg_file amneziawg); [ -s "$_f" ] || { echo "AmneziaWG: اول .conf را ذخیره کنید" >&2; return 1; }
   [ -x /usr/bin/amneziawg-go ] && [ -x /usr/bin/awg ] || { echo "AmneziaWG binary missing in image" >&2; return 1; }
@@ -181,22 +203,44 @@ start_openconnect(){
   log_e INFO "openconnect tun narcic-oc up proto=$_proto"
   echo "1818 /tmp/narcic/singbox-oc.json"
 }
+nord_udp_fwd(){ # $1 listen_port $2 dst_host $3 dst_port $4 carrier_socks_port
+  [ -f "$TMP/nord-udp-fwd.pid" ] && kill "$(cat "$TMP/nord-udp-fwd.pid")" 2>/dev/null; sleep 1
+  jq -nc --argjson lp "$1" --arg dh "$2" --argjson dp "$3" --argjson cp "$4" \
+    '{log:{level:"warn"},inbounds:[{type:"direct",tag:"in",listen:"127.0.0.1",listen_port:$lp,network:"udp",override_address:$dh,override_port:$dp}],outbounds:[{type:"socks",tag:"carrier",server:"127.0.0.1",server_port:$cp,version:"5"}],route:{final:"carrier"}}' \
+    >"$TMP/nord-udp-fwd.json" && chmod 600 "$TMP/nord-udp-fwd.json" || return 1
+  sing-box check -c "$TMP/nord-udp-fwd.json" >/dev/null 2>&1 || return 1
+  sing-box run -c "$TMP/nord-udp-fwd.json" >>"$TMP/nord-udp-fwd.log" 2>&1 &
+  echo $! >"$TMP/nord-udp-fwd.pid"; sleep 1
+  log_e INFO "nord udp chain forwarder 127.0.0.1:$1 -> $2:$3 via carrier socks $4"
+}
 start_nord_ovpn(){
   _f=$(cfg_file nordvpn); [ -s "$_f" ] || { echo "NordVPN: اول کانفیگ را ذخیره کنید" >&2; return 1; }
   command -v openvpn >/dev/null || { echo "OpenVPN package missing in image" >&2; return 1; }
   _remote=$(sed -n 's/^[[:space:]]*remote[[:space:]][[:space:]]*\([^[:space:]]*\).*/\1/p' "$_f" | head -1)
-  [ -n "$_remote" ] && pin_endpoint "$_remote" nordvpn >/dev/null
+  _rport=$(sed -n 's/^[[:space:]]*remote[[:space:]][[:space:]]*[^[:space:]]*[[:space:]][[:space:]]*\([0-9]*\).*/\1/p' "$_f" | head -1)
+  [ -n "$_rport" ] || _rport=1194
+  _oproto=$(sed -n 's/^[[:space:]]*proto[[:space:]][[:space:]]*\([a-z]*\).*/\1/p' "$_f" | head -1)
+  _socks=""
+  if [ -n "$NORD_SOCKS_PORT" ] && [ "$_oproto" = udp ]; then
+    # Real UDP chain: sing-box direct UDP inbound -> carrier SOCKS5
+    # UDP ASSOCIATE -> Nord server. OpenVPN talks UDP to localhost.
+    nord_udp_fwd 11940 "$_remote" "$_rport" "$NORD_SOCKS_PORT" || { echo "NordVPN: فورواردر UDP زنجیره بالا نیامد" >&2; return 1; }
+    _socks="--remote 127.0.0.1 11940 udp"
+  elif [ -n "$NORD_SOCKS_PORT" ]; then _socks="--socks-proxy 127.0.0.1 $NORD_SOCKS_PORT"
+  elif [ -n "$_remote" ]; then pin_endpoint "$_remote" nordvpn >/dev/null; fi
   _user=$(field username "$_f"); _pass=$(field password "$_f")
   mkdir -p "$PROF/nordvpn"
   grep -viE '^[[:space:]]*(username|password)[[:space:]]*[:=]' "$_f" >"$PROF/nordvpn/nord.ovpn"; chmod 600 "$PROF/nordvpn/nord.ovpn"
   _auth=""
   if [ -n "$_user" ]; then printf '%s\n%s\n' "$_user" "$_pass" >"$PROF/nordvpn/auth.txt"; chmod 600 "$PROF/nordvpn/auth.txt"; _auth="--auth-user-pass $PROF/nordvpn/auth.txt"; fi
   [ -f "$TMP/openvpn.pid" ] && kill "$(cat "$TMP/openvpn.pid")" 2>/dev/null
-  ip link del narcic-ovpn 2>/dev/null; sleep 1
+  for _op in $(pidof openvpn 2>/dev/null); do kill "$_op" 2>/dev/null; done; ip link del narcic-ovpn 2>/dev/null; sleep 1; : > /tmp/narcic/openvpn.log
   openvpn --config "$PROF/nordvpn/nord.ovpn" --dev narcic-ovpn --dev-type tun --route-nopull \
-    --script-security 0 --daemon --writepid "$TMP/openvpn.pid" --log-append /tmp/narcic/openvpn.log $_auth
-  _i=0; while [ $_i -lt 60 ]; do ip addr show narcic-ovpn 2>/dev/null | grep -q 'inet ' && break; sleep 1; _i=$((_i+1)); done
-  ip addr show narcic-ovpn 2>/dev/null | grep -q 'inet ' || { echo "NordVPN OpenVPN: تونل بالا نیامد؛ لاگ را ببینید" >&2; return 1; }
+    --script-security 0 --daemon --writepid "$TMP/openvpn.pid" --log-append /tmp/narcic/openvpn.log $_auth $_socks
+  _i=0; while [ $_i -lt 60 ]; do ip addr show narcic-ovpn 2>/dev/null | grep -q 'inet ' && break; grep -q AUTH_FAILED /tmp/narcic/openvpn.log 2>/dev/null && break; sleep 1; _i=$((_i+1)); done
+  if ! ip addr show narcic-ovpn 2>/dev/null | grep -q 'inet '; then
+    if grep -q AUTH_FAILED /tmp/narcic/openvpn.log 2>/dev/null; then echo "NordVPN OpenVPN: این سرور احراز هویت را رد کرد (AUTH_FAILED)؛ سرور یا کشور دیگری انتخاب کنید" >&2; else echo "NordVPN OpenVPN: تونل بالا نیامد؛ لاگ را ببینید" >&2; fi
+    [ -f "$TMP/openvpn.pid" ] && kill "$(cat "$TMP/openvpn.pid")" 2>/dev/null; return 1; fi
   tun_singbox_cfg narcic-ovpn /tmp/narcic/singbox-ovpn.json || return 1
   sing-box check -c /tmp/narcic/singbox-ovpn.json >/dev/null 2>&1 || { echo "NordVPN: sing-box config رد شد" >&2; return 1; }
   log_e INFO "nordvpn openvpn tun narcic-ovpn up"
@@ -209,7 +253,19 @@ start_ikev2(){
   _psk=$(field psk "$_f"); _rid=$(field remote_id "$_f"); [ -n "$_rid" ] || _rid=$_server
   _lid=$(field local_id "$_f"); [ -n "$_lid" ] || _lid=$_user
   [ -n "$_server" ] || { echo "IKEv2: server نیست" >&2; return 1; }
-  pin_endpoint "$_server" ikev2 >/dev/null || { echo "IKEv2: سرور حل نشد" >&2; return 1; }
+  _remote_addrs="$_server"; _ike_extra=""
+  if [ -n "$NORD_SOCKS_PORT" ]; then
+    # Real IKEv2 chain: IKE/NAT-T UDP 4500 through carrier SOCKS5 UDP.
+    nord_udp_fwd 4500 "$_server" 4500 "$NORD_SOCKS_PORT" || { echo "IKEv2: فورواردر UDP زنجیره بالا نیامد" >&2; return 1; }
+    # charon floats to remote 4500 under NAT-T; keep its local ports
+    # distinct from the forwarder listening on 127.0.0.1:4500.
+    printf 'charon {\n port = 10500\n port_nat_t = 14501\n}\n' > /etc/strongswan.d/nord-chain.conf
+    _remote_addrs="127.0.0.1"; _ike_extra="remote_port = 4500
+        encap = yes"
+  else
+    rm -f /etc/strongswan.d/nord-chain.conf
+    pin_endpoint "$_server" ikev2 >/dev/null || { echo "IKEv2: سرور حل نشد" >&2; return 1; }
+  fi
   mkdir -p "$PROF/ikev2" /etc/swanctl
   if [ -n "$_psk" ]; then _auth="auth = psk"; _secret="secrets { ike-narcic { id = $_lid
         secret = \"$_psk\" } }"
@@ -219,26 +275,25 @@ start_ikev2(){
   cat >"$PROF/ikev2/swanctl.conf" <<EOF
 connections {
     narcic {
-        remote_addrs = $_server
+        remote_addrs = $_remote_addrs
+        $_ike_extra
         vips = 0.0.0.0
-        local { auth = pubkey }
-        remote { auth = pubkey
-            id = $_rid }
-        local-eap {
+        local {
             $_auth
             id = $_lid
         }
+        remote { auth = pubkey
+            id = $_rid }
         children {
             narcic {
                 local_ts = dynamic
                 remote_ts = 0.0.0.0/0
-                if_id_in = 42
-                if_id_out = 42
                 start_action = none
                 dpd_action = restart
             }
         }
         version = 2
+        fragmentation = yes
         mobike = yes
         dpd_delay = 30s
     }
@@ -249,20 +304,35 @@ EOF
   cp "$PROF/ikev2/swanctl.conf" /etc/swanctl/swanctl.conf; chmod 600 /etc/swanctl/swanctl.conf
   _dev=$(wan_dev)
   ip link del narcic-ipsec 2>/dev/null
-  ip link add narcic-ipsec type xfrm dev "$_dev" if_id 42 2>>/tmp/narcic/ikev2.log || { echo "IKEv2: رابط XFRM ساخته نشد" >&2; return 1; }
-  ip link set narcic-ipsec up
-  /etc/init.d/ipsec restart >/dev/null 2>&1; sleep 2
+  _xfrm=1
+  ip link add narcic-ipsec type xfrm dev "$_dev" if_id 42 2>>/tmp/narcic/ikev2.log || _xfrm=0
+  # Kwrt kernel has no XFRM interface: fall back to policy-based IPsec.
+  # sing-box binds the virtual IP, kernel XFRM policy encrypts it.
+  _xfrm=0; ip link del narcic-ipsec 2>/dev/null # policy-based IPsec: sing-box binds virtual IP, kernel encrypts
+  # ipsec init does not restart charon here; restart it directly so
+  # chain-mode local ports (strongswan.d/nord-chain.conf) take effect.
+  killall charon 2>/dev/null; sleep 1; rm -f /var/run/charon.pid
+  /usr/lib/ipsec/charon >>"$TMP/ikev2.log" 2>&1 & sleep 2
   swanctl --load-all >>/tmp/narcic/ikev2.log 2>&1
   swanctl --initiate --child narcic >>/tmp/narcic/ikev2.log 2>&1
   _i=0; _vip=""
   while [ $_i -lt 60 ]; do
     _vip=$(swanctl --list-sas 2>/dev/null | grep -oE 'virtual IP [0-9.]+' | awk '{print $3}' | head -1)
+    [ -n "$_vip" ] || _vip=$(swanctl --list-sas 2>/dev/null | sed -n 's/.*local.*\[\([0-9][0-9.]*\)\].*/\1/p' | head -1)
     [ -n "$_vip" ] && swanctl --list-sas 2>/dev/null | grep -q INSTALLED && break
     sleep 1; _i=$((_i+1))
   done
   [ -n "$_vip" ] || { echo "IKEv2: اتصال برقرار نشد؛ لاگ را ببینید" >&2; log_e ERROR "ikev2 no SA/vip"; return 1; }
-  ip addr add "$_vip/32" dev narcic-ipsec 2>/dev/null
-  tun_singbox_cfg narcic-ipsec /tmp/narcic/singbox-ikev2.json || return 1
+  if [ "$_xfrm" = 1 ]; then
+    ip addr add "$_vip/32" dev narcic-ipsec 2>/dev/null
+    tun_singbox_cfg narcic-ipsec /tmp/narcic/singbox-ikev2.json || return 1
+  else
+    jq --arg vip "$_vip" '
+      .outbounds=[{type:"direct",tag:"aether",inet4_bind_address:$vip},{type:"direct",tag:"direct"}]
+      | .inbounds += [{type:"socks",tag:"probe",listen:"127.0.0.1",listen_port:1818}]
+      | .route.final="aether" | .route.auto_detect_interface=false' \
+      /etc/narcic/singbox.json >/tmp/narcic/singbox-ikev2.json && chmod 600 /tmp/narcic/singbox-ikev2.json || return 1
+  fi
   sing-box check -c /tmp/narcic/singbox-ikev2.json >/dev/null 2>&1 || { echo "IKEv2: sing-box config رد شد" >&2; return 1; }
   log_e INFO "ikev2 SA installed, xfrm narcic-ipsec"
   echo "1818 /tmp/narcic/singbox-ikev2.json"
@@ -293,10 +363,12 @@ start_lantern(){
 }
 lantern_servers(){ /opt/narcic/lantern/lantern servers list --latency --json 2>/dev/null || echo '[]'; }
 stop_all_engines(){
+  ur_stop 2>/dev/null
   [ -f "$TMP/outline.pid" ] && kill "$(cat "$TMP/outline.pid")" 2>/dev/null
   [ -f "$TMP/awg.pid" ] && kill "$(cat "$TMP/awg.pid")" 2>/dev/null
   [ -f "$TMP/openconnect.pid" ] && kill "$(cat "$TMP/openconnect.pid")" 2>/dev/null
   [ -f "$TMP/openvpn.pid" ] && kill "$(cat "$TMP/openvpn.pid")" 2>/dev/null
+  [ -f "$TMP/nord-udp-fwd.pid" ] && kill "$(cat "$TMP/nord-udp-fwd.pid")" 2>/dev/null
   /opt/narcic/lantern/lantern disconnect >/dev/null 2>&1
   [ -f "$TMP/lantern.pid" ] && kill "$(cat "$TMP/lantern.pid")" 2>/dev/null
   /etc/init.d/narcic-geph stop >/dev/null 2>&1
@@ -442,6 +514,237 @@ xray_ping_all_status(){
   _res=$(awk '{printf "%s\"%s\":%s", (NR>1?",":""), $1, $2}' "$TMP/xray-ping.results" 2>/dev/null)
   printf '{"running":%s,"total":%s,"done":%s,"results":{%s}}\n' "$_run" "$_total" "$_done" "$_res"
 }
+# --- URnetwork (Valid NarcicGateway UrnetworkController/UrnetworkSupport) ---
+# Standalone core /opt/narcic/urnetwork/urnetwork (MLM wrapper over the
+# urnetwork SDK, built linux/arm64 on GitHub Actions). Instant account:
+# -create writes the JWT to account/jwt and prints the recovery seed;
+# both live only on the router under profiles/urnetwork (600, preserved
+# across sysupgrade). Run: -socks 127.0.0.1:10930 -memory 48 -control
+# [-location <sdk.ConnectLocation JSON>] [-blocker]. Connected only
+# after a provider joins the SDK window AND real traffic passes SOCKS5.
+UR_BIN=/opt/narcic/urnetwork/urnetwork
+[ -x "$UR_BIN" ] || UR_BIN=/usr/bin/urnetwork
+ur_dir(){ echo "$PROF/urnetwork"; }
+ur_jwt(){ echo "$PROF/urnetwork/account/jwt"; }
+ur_seed_file(){ echo "$PROF/urnetwork/account/seed"; }
+ur_dirs(){ mkdir -p "$PROF/urnetwork/account" "$PROF/urnetwork/api" "$PROF/urnetwork/run" "$TMP"
+  chmod 700 "$PROF/urnetwork" "$PROF/urnetwork/account" "$PROF/urnetwork/api" "$PROF/urnetwork/run" 2>/dev/null; }
+ur_dns(){
+  _d=$(cat /tmp/resolv.conf.d/resolv.conf.auto /etc/resolv.conf 2>/dev/null \
+    | awk '$1=="nameserver"{print $2}' \
+    | grep -vE '^(127\.|100\.100\.100\.100|::1|fd|fe80)' \
+    | awk '!seen[$0]++' | head -3 | tr '\n' ',' | sed 's/,$//')
+  [ -n "$_d" ] || _d="8.8.8.8,1.1.1.1"
+  echo "$_d"
+}
+ur_cfg(){ field "$1" "$(cfg_file urnetwork)"; }
+ur_account_name(){
+  [ -s "$(ur_jwt)" ] || return 0
+  _p=$(cut -d. -f2 "$(ur_jwt)" 2>/dev/null | tr '_-' '/+')
+  _m=$(( ${#_p} % 4 )); [ $_m -eq 2 ] && _p="${_p}=="; [ $_m -eq 3 ] && _p="${_p}="
+  printf '%s' "$_p" | base64 -d 2>/dev/null | jq -r '.network_name // empty' 2>/dev/null
+}
+ur_err_text(){ # last [ur] error line of a once-run output file, seed-safe
+  grep '^\[ur\] error ' "$1" 2>/dev/null | tail -1 | sed 's/^\[ur\] error //' | cut -c1-200
+}
+ur_run_once(){ # $@ = core job args; stdin from $UR_STDIN_FILE if set
+  ur_dirs
+  _out="$TMP/urnetwork-once.out"; : >"$_out"; chmod 600 "$_out"
+  if [ -n "${UR_STDIN_FILE:-}" ] && [ -f "$UR_STDIN_FILE" ]; then
+    timeout 100 env HOME="$PROF/urnetwork/api" TMPDIR="$TMP" "$UR_BIN" \
+      -state "$PROF/urnetwork/api" -account "$(ur_jwt)" \
+      -dns "$(ur_dns)" -country "" "$@" <"$UR_STDIN_FILE" >"$_out" 2>&1
+  else
+    timeout 100 env HOME="$PROF/urnetwork/api" TMPDIR="$TMP" "$UR_BIN" \
+      -state "$PROF/urnetwork/api" -account "$(ur_jwt)" \
+      -dns "$(ur_dns)" -country "" "$@" </dev/null >"$_out" 2>&1
+  fi
+  echo $?
+}
+ur_create(){
+  [ -x "$UR_BIN" ] || { echo "URnetwork core missing / هسته URnetwork نیست"; return 1; }
+  if [ -s "$(ur_jwt)" ]; then echo "حساب URnetwork از قبل روی مودم هست / account already on router"; return 0; fi
+  _rc=$(ur_run_once -create)
+  if [ ! -s "$(ur_jwt)" ]; then
+    _e=$(ur_err_text "$TMP/urnetwork-once.out"); rm -f "$TMP/urnetwork-once.out"
+    log_e ERROR "urnetwork account create failed rc=$_rc"
+    echo "حساب ساخته نشد${_e:+: $_e}"; return 1
+  fi
+  chmod 600 "$(ur_jwt)"
+  _seed=$(sed -n 's/^\[ur\] seed //p' "$TMP/urnetwork-once.out" | tail -1)
+  rm -f "$TMP/urnetwork-once.out"
+  if [ -n "$_seed" ]; then printf '%s' "$_seed" >"$(ur_seed_file)"; chmod 600 "$(ur_seed_file)"; fi
+  log_e INFO "urnetwork instant account created on router (token/seed not logged)"
+  echo "حساب رایگان URnetwork روی مودم ساخته شد (۳۰ گیگ روزانه)؛ عبارت بازیابی فقط روی مودم ذخیره شد"
+}
+ur_restore(){
+  [ -x "$UR_BIN" ] || { echo "URnetwork core missing / هسته URnetwork نیست"; return 1; }
+  _src=/tmp/narcic-urnetwork-seed.txt
+  [ -s "$_src" ] || { echo "عبارت بازیابی خالی است"; return 1; }
+  tr -s ' \t\r\n' ' ' <"$_src" | sed 's/^ //;s/ $//' >"$TMP/urnetwork-seed-in.txt"
+  chmod 600 "$TMP/urnetwork-seed-in.txt"; rm -f "$_src"
+  export UR_STDIN_FILE="$TMP/urnetwork-seed-in.txt"; _rc=$(ur_run_once -restore); unset UR_STDIN_FILE
+  _e=$(ur_err_text "$TMP/urnetwork-once.out"); rm -f "$TMP/urnetwork-once.out"
+  if [ "$_rc" != 0 ] || [ ! -s "$(ur_jwt)" ] || [ -n "$_e" ]; then
+    rm -f "$TMP/urnetwork-seed-in.txt"
+    log_e ERROR "urnetwork restore rejected rc=$_rc"
+    echo "عبارت بازیابی پذیرفته نشد${_e:+: $_e}"; return 1
+  fi
+  chmod 600 "$(ur_jwt)"
+  cp "$TMP/urnetwork-seed-in.txt" "$(ur_seed_file)"; chmod 600 "$(ur_seed_file)"
+  rm -f "$TMP/urnetwork-seed-in.txt"
+  log_e INFO "urnetwork signed in with recovery phrase (phrase not logged)"
+  echo "ورود با عبارت بازیابی انجام شد؛ حساب روی مودم ذخیره شد"
+}
+ur_api(){ # $1=balance|locations $2=out file ; reauth once on exit 4
+  [ -s "$(ur_jwt)" ] || return 4
+  _rc=$(ur_run_once -api "$1" -out "$2")
+  if [ "$_rc" = 4 ] && [ -s "$(ur_seed_file)" ]; then
+    cp "$(ur_seed_file)" "$TMP/urnetwork-seed-in.txt"; chmod 600 "$TMP/urnetwork-seed-in.txt"
+    export UR_STDIN_FILE="$TMP/urnetwork-seed-in.txt"; ur_run_once -restore >/dev/null; unset UR_STDIN_FILE
+    rm -f "$TMP/urnetwork-seed-in.txt" "$TMP/urnetwork-once.out"
+    [ -s "$(ur_jwt)" ] && chmod 600 "$(ur_jwt)"
+    _rc=$(ur_run_once -api "$1" -out "$2")
+  fi
+  rm -f "$TMP/urnetwork-once.out"
+  [ "$_rc" = 0 ] && [ -s "$2" ]
+}
+ur_balance(){
+  ur_dirs
+  if [ ! -s "$(ur_jwt)" ]; then echo '{"account":0}'; return 0; fi
+  _f="$TMP/urnetwork-balance.json"; rm -f "$_f"
+  if ur_api balance "$_f"; then
+    jq -c '{account:1,
+      total:(.start_balance_byte_count//0),
+      remaining:(.balance_byte_count//0),
+      pending:(.open_transfer_byte_count//0),
+      used:([(.start_balance_byte_count//0)-(.balance_byte_count//0)-(.open_transfer_byte_count//0),0]|max),
+      reset:([.active_transfer_balances[]?.end_time]|map(select(.!=null))|sort|first//"")}' "$_f" 2>/dev/null \
+      || echo '{"account":1,"error":"balance parse failed"}'
+    rm -f "$_f"
+  else
+    echo '{"account":1,"error":"URnetwork balance did not answer"}'
+  fi
+}
+ur_locations(){
+  ur_dirs
+  _f="$TMP/urnetwork-locations-raw.json"; _cache="$PROF/urnetwork/locations.json"
+  rm -f "$_f"
+  if [ -s "$(ur_jwt)" ]; then ur_api locations "$_f" || rm -f "$_f"; fi
+  if [ ! -s "$_f" ]; then
+    curl -fsSL --max-time 25 https://api.bringyour.com/network/provider-locations -o "$_f" 2>/dev/null || rm -f "$_f"
+  fi
+  if [ -s "$_f" ]; then
+    jq -c '[.locations[]? | select(.location_type=="country")
+      | select((.provider_count//0)>0)
+      | {id:.location_id, code:(.country_code|ascii_downcase),
+         name:(.name//(.country_code|ascii_upcase)), providers:.provider_count}
+      | select(.id!=null and (.code|length)==2)]
+      | unique_by(.id) | sort_by(-.providers)' "$_f" >"$_cache.tmp" 2>/dev/null \
+      && [ -s "$_cache.tmp" ] && mv "$_cache.tmp" "$_cache" && chmod 600 "$_cache"
+    rm -f "$_f" "$_cache.tmp"
+  fi
+  if [ -s "$_cache" ]; then cat "$_cache"; echo; else echo '[]'; fi
+}
+ur_providers(){
+  _log="$TMP/urnetwork.log"; [ -f "$_log" ] || { echo 0; return; }
+  _n=$(grep '"t":"providers"' "$_log" 2>/dev/null | tail -1 | grep -o '"n":[0-9]*' | head -1 | cut -d: -f2)
+  [ -n "$_n" ] || _n=$(grep '"t":"window"' "$_log" 2>/dev/null | tail -1 | grep -o '"added":[0-9]*' | head -1 | cut -d: -f2)
+  echo "${_n:-0}"
+}
+ur_status(){
+  ur_dirs
+  _acc=0; [ -s "$(ur_jwt)" ] && _acc=1
+  _seed=0; [ -s "$(ur_seed_file)" ] && _seed=1
+  _run=0; [ -f "$TMP/urnetwork.pid" ] && kill -0 "$(cat "$TMP/urnetwork.pid")" 2>/dev/null && _run=1
+  _country=$(ur_cfg country); [ -n "$_country" ] || _country=best
+  _blocker=$(ur_cfg blocker); [ "$_blocker" = 1 ] || _blocker=0
+  jq -nc --argjson account "$_acc" --argjson seed "$_seed" --argjson running "$_run" \
+    --arg name "$(ur_account_name)" --arg country "$_country" \
+    --argjson blocker "$_blocker" --argjson providers "$(ur_providers)" \
+    '{account:$account,seed_saved:$seed,running:$running,account_name:$name,
+      country:$country,blocker:$blocker,providers:$providers,socks:10930}'
+}
+ur_seed_show(){
+  if [ -s "$(ur_seed_file)" ]; then cat "$(ur_seed_file)"; echo
+  else echo "عبارت بازیابی روی مودم ذخیره نشده است"; return 1; fi
+}
+ur_stop(){
+  [ -f "$TMP/urnetwork.pid" ] && kill "$(cat "$TMP/urnetwork.pid")" 2>/dev/null
+  [ -f "$TMP/urnetwork-ctlholder.pid" ] && kill "$(cat "$TMP/urnetwork-ctlholder.pid")" 2>/dev/null
+  sleep 1
+  [ -f "$TMP/urnetwork.pid" ] && kill -9 "$(cat "$TMP/urnetwork.pid")" 2>/dev/null
+  rm -f "$TMP/urnetwork.pid" "$TMP/urnetwork-ctlholder.pid" "$TMP/urnetwork.ctl"
+}
+start_urnetwork(){
+  [ -x "$UR_BIN" ] || { echo "URnetwork binary missing in image" >&2; return 1; }
+  [ -s "$(ur_jwt)" ] || { echo "URnetwork: اول در تنظیمات موتور حساب رایگان بسازید (قبول قوانین + ساخت حساب)" >&2; return 1; }
+  ur_dirs; ur_stop
+  _country=$(ur_cfg country); _lid=$(ur_cfg location_id); _lname=$(ur_cfg country_name)
+  _blocker=$(ur_cfg blocker)
+  _log="$TMP/urnetwork.log"; : >"$_log"
+  rm -f "$TMP/urnetwork.ctl"; mkfifo "$TMP/urnetwork.ctl"
+  sleep 86400 >"$TMP/urnetwork.ctl" & echo $! >"$TMP/urnetwork-ctlholder.pid"
+  set -- "$UR_BIN" -state "$PROF/urnetwork/run" -account "$(ur_jwt)" \
+    -socks 127.0.0.1:10930 -memory 48 -desc "NarcicGetway R2S" \
+    -dns "$(ur_dns)" -country "" -control
+  if [ -n "$_lid" ] && [ -n "$_country" ] && [ "$_country" != best ]; then
+    _loc=$(jq -nc --arg id "$_lid" --arg cc "$(printf '%s' "$_country" | tr 'A-Z' 'a-z')" \
+      --arg name "${_lname:-$_country}" \
+      '{connect_location_id:{location_id:$id},location_type:"country",
+        country_code:$cc,country_location_id:$id,name:$name}')
+    set -- "$@" -location "$_loc"
+  fi
+  [ "$_blocker" = 1 ] && set -- "$@" -blocker
+  ( cd "$PROF/urnetwork/run" && export HOME="$PROF/urnetwork/run" TMPDIR="$TMP" && \
+      exec "$@" <"$TMP/urnetwork.ctl" >>"$_log" 2>&1 ) &
+  echo $! >"$TMP/urnetwork.pid"
+  _pid=$(cat "$TMP/urnetwork.pid")
+  log_e INFO "urnetwork core started socks=10930 country=${_country:-best} blocker=${_blocker:-0}"
+  wait_port 10930 25 || { echo "URnetwork SOCKS 10930 بالا نیامد؛ لاگ را ببینید" >&2; ur_stop; return 1; }
+  kill -0 "$_pid" 2>/dev/null || { echo "URnetwork core exited early; see log" >&2; ur_stop; return 1; }
+  # Provider window first (Valid: 45s + probe at 15s; router/Iran: 90s).
+  _i=0; _prov=0
+  while [ $_i -lt 90 ]; do
+    kill -0 "$_pid" 2>/dev/null || break
+    grep -q '"insufficient":true\|"noPermission":true' "$_log" 2>/dev/null && break
+    grep -q '"t":"refused"\|"t":"logout"' "$_log" 2>/dev/null && break
+    _prov=$(ur_providers); [ "${_prov:-0}" -gt 0 ] 2>/dev/null && break
+    [ $_i -eq 15 ] && echo probe >"$TMP/urnetwork.ctl" 2>/dev/null
+    sleep 1; _i=$((_i+1))
+  done
+  if [ "${_prov:-0}" -le 0 ] 2>/dev/null; then
+    _why="provider join نشد"
+    grep -q '"insufficient":true\|"noPermission":true' "$_log" 2>/dev/null && _why="موجودی داده حساب تمام شده است"
+    grep -q '"t":"limit"' "$_log" 2>/dev/null && _why="سقف دستگاه‌های هم‌زمان حساب پر است"
+    grep -q '"t":"refused"' "$_log" 2>/dev/null && _why="حساب رد شد؛ با عبارت بازیابی دوباره وارد شوید"
+    echo "URnetwork: $_why" >&2; log_e ERROR "urnetwork no provider after ${_i}s"
+    ur_stop; return 1
+  fi
+  log_e INFO "urnetwork provider joined providers=$_prov after ${_i}s; verifying real SOCKS traffic"
+  # Real data path through SOCKS5 before any Connected claim.
+  _i=0; _yt=""; _ex=""
+  while [ $_i -lt 12 ]; do
+    kill -0 "$_pid" 2>/dev/null || break
+    _yt=$(curl -s -o /dev/null --max-time 10 --socks5-hostname 127.0.0.1:10930 \
+      -w '%{http_code}' https://www.youtube.com/generate_204 2>/dev/null)
+    _ex=$(curl -4 -s --max-time 10 --socks5-hostname 127.0.0.1:10930 https://api4.ipify.org 2>/dev/null)
+    case "$_ex" in *.*) ;; *) _ex=$(curl -4 -s --max-time 10 --socks5-hostname 127.0.0.1:10930 https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null | sed -n 's/^ip=//p');; esac
+    case "$_ex" in *.*) ;; *) _ex=$(curl -4 -s --max-time 10 --socks5-hostname 127.0.0.1:10930 https://ipinfo.io/ip 2>/dev/null);; esac
+    case "$_yt" in 200|204|301|302) [ -n "$_ex" ] && break;; esac
+    [ $_i -eq 5 ] && echo probe >"$TMP/urnetwork.ctl" 2>/dev/null
+    sleep 4; _i=$((_i+1))
+  done
+  case "$_yt" in 200|204|301|302) ;; *) _yt="";; esac
+  if [ -z "$_yt" ] || [ -z "$_ex" ]; then
+    echo "URnetwork: provider وصل شد ولی ترافیک واقعی رد نشد (YouTube=${_yt:-none})" >&2
+    log_e ERROR "urnetwork data path failed youtube=${_yt:-none} providers=$_prov"
+    ur_stop; return 1
+  fi
+  log_e INFO "urnetwork data path OK providers=$_prov youtube=$_yt socks=10930"
+  echo 10930
+}
+
 case "$1" in
   save) config_save "$2";;
   status) config_status "$2";;
@@ -451,6 +754,14 @@ case "$1" in
   start-openconnect) start_openconnect;;
   start-ikev2) start_ikev2;;
   start-lantern) start_lantern;;
+  start-urnetwork) start_urnetwork;;
+  stop-urnetwork) ur_stop; echo stopped;;
+  urnetwork-create) ur_create;;
+  urnetwork-restore) ur_restore;;
+  urnetwork-status) ur_status;;
+  urnetwork-balance) ur_balance;;
+  urnetwork-locations) ur_locations;;
+  urnetwork-seed) ur_seed_show;;
   lantern-servers) lantern_servers;;
   start-nord-ovpn) start_nord_ovpn;;
   stop-all) stop_all_engines; echo stopped;;
