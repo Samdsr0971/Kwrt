@@ -154,7 +154,7 @@ jobs:
           rm -f overlay/www/luci-static/resources/view/narcic/dashboard-v126.js overlay/www/luci-static/resources/narcic/narcic-v126.css overlay/www/luci-static/resources/view/narcic/dashboard-v127.js overlay/www/luci-static/resources/narcic/narcic-v127.css overlay/www/luci-static/resources/view/narcic/dashboard-v128.js overlay/www/luci-static/resources/narcic/narcic-v128.css overlay/www/luci-static/resources/view/narcic/dashboard-v129.js overlay/www/luci-static/resources/view/narcic/dashboard-v130.js overlay/www/luci-static/resources/narcic/narcic-v130.css overlay/www/luci-static/resources/narcic/narcic-v129.css
           grep -q 'voice_direct_ensure' overlay/usr/sbin/narcic-ctl && grep -q 'ws-direct' overlay/usr/sbin/narcic-ctl && grep -q 'turn.cloudflare.com' overlay/usr/sbin/narcic-ctl && grep -q '3478,5349' overlay/usr/sbin/narcic-ctl && grep -q 'mtu:1000' overlay/usr/sbin/narcic-ctl && test -f overlay/etc/narcic/voice-direct-ws && echo MUSE_VOICE_ROUTE2_OK
           grep -qx '1.0.111' overlay/etc/narcic/version && grep -q 'bridge_reconcile' overlay/usr/sbin/narcic-ctl && grep -q 'bridge-reconcile' overlay/etc/init.d/narcic && echo BRIDGE_PERMANENT_RECONCILE_OK
-          grep -q 'Control Desk (Reza sample 2)' overlay/www/luci-static/resources/narcic/narcic-v208.css && grep -q 'dashboard-v208' overlay/usr/share/luci/menu.d/luci-app-narcic.json && echo CONTROL_DESK_NARCIC_ONLY_OK
+          grep -q 'Control Desk (Reza sample 2)' overlay/www/luci-static/resources/narcic/narcic-v208.css && grep -q 'dashboard-v210' overlay/usr/share/luci/menu.d/luci-app-narcic.json && echo CONTROL_DESK_NARCIC_ONLY_OK
           grep -q 'NordVPN design language' overlay/www/luci-static/resources/narcic/narcic-v208.css && grep -q 'nrc-sheet' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js && grep -q 'nrc-ripple' overlay/www/luci-static/resources/narcic/narcic-v208.css && echo ANDROID_NORD_BUTTONS_DRAWERS_OK
           ! grep -rq '1.0.29' overlay/etc/narcic/version overlay/www/luci-static/resources/view/narcic/dashboard-v208.js overlay/etc/uci-defaults/96-narcic-v118 overlay/usr/share/luci/menu.d/luci-app-narcic.json && echo VERSION_SINGLE_SOURCE_OK
           test -x overlay/usr/sbin/narcic-ws && sh -n overlay/usr/sbin/narcic-ws && sh -n overlay/usr/sbin/narcic-ctl && echo WS_BACKEND_OK
@@ -196,8 +196,8 @@ jobs:
                     test ! -e overlay/www/luci-static/resources/view/narcic/dashboard.js
           test ! -e overlay/www/luci-static/resources/view/narcic/dashboard-v125.js
           test ! -e overlay/www/luci-static/resources/view/narcic/dashboard-v126.js
-          grep -q 'dashboard-v208' overlay/usr/share/luci/menu.d/luci-app-narcic.json
-          grep -q 'narcic-v208.css' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js && grep -q '?v=209' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js
+          grep -q 'dashboard-v210' overlay/usr/share/luci/menu.d/luci-app-narcic.json
+          grep -q 'narcic-v210.css' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js && grep -q '?v=211' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js
           grep -q 'btn-ping-live' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js
           grep -q 'WIDE_PC_LAYOUT_OK\|max-width:min(1180px,100%)' overlay/www/luci-static/resources/narcic/narcic-v208.css && echo WIDE_PC_LAYOUT_OK
           grep -q 'bridge-live' overlay/www/luci-static/resources/narcic/narcic-v208.css && grep -q 'bridge-activity' overlay/usr/sbin/narcic-ctl && grep -q 'data-nav.,.bridge' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js && echo BRIDGE_PAGE_OK
