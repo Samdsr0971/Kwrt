@@ -45,12 +45,12 @@ print("dashboard ping commands found:", found)
 for name in found:
     if name in ("ping", "ping-live", "ws-ping", "ping-all", "ping-all-status"):
         continue
-    if "xray" in name and "all" in name and "status" in name:
+    if "xray" in name and "status" in name:
         s = s.replace("'%s'" % name, "'xray-ping-all-status'").replace('"%s"' % name, '"xray-ping-all-status"')
-    elif "xray" in name and "all" in name:
-        s = s.replace("'%s'" % name, "'xray-ping-all'").replace('"%s"' % name, '"xray-ping-all"')
     elif "xray" in name and "stop" in name:
         s = s.replace("'%s'" % name, "'xray-ping-stop'").replace('"%s"' % name, '"xray-ping-stop"')
+    elif "xray" in name and "all" in name:
+        s = s.replace("'%s'" % name, "'xray-ping-all'").replace('"%s"' % name, '"xray-ping-all"')
     elif "xray" in name:
         s = s.replace("'%s'" % name, "'xray-ping'").replace('"%s"' % name, '"xray-ping"')
 extra = r"""
@@ -176,8 +176,8 @@ def rep_ws(old, new, label):
     global s
     assert s.count(old) == 1, f"ws {label}: {s.count(old)}"
     s = s.replace(old, new)
-rep_ws(" servers-json)\n   [ -f \"$SRV\" ] && cat \"$SRV\" || echo '[]' ;;",
-       " servers-json)\n   [ -f \"$SRV\" ] && jq -c '[.[]|{id,cc,city,nick,load}]' \"$SRV\" || echo '[]' ;;", "slim")
+rep_ws(" servers-json)\n  [ -f \"$SRV\" ] && cat \"$SRV\" || echo '[]' ;;",
+       " servers-json)\n  [ -f \"$SRV\" ] && jq -c '[.[]|{id,cc,city,nick,load}]' \"$SRV\" || echo '[]' ;;", "slim")
 rep_ws('+ (if $dialer!="" then {streamSettings:{sockopt:{dialerProxy:"carrier"}}}',
        '+ (if $dialer!="" and $tweaks=="1" then {streamSettings:{sockopt:{dialerProxy:"wg-junk"}}}\n           elif $dialer!="" then {streamSettings:{sockopt:{dialerProxy:"carrier"}}}', "tweaks-chain")
 rep_ws('+ (if $dialer=="" and $tweaks==1 then [{tag:"wg-junk",protocol:"freedom",',
