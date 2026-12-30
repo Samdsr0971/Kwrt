@@ -198,8 +198,8 @@ def rep(old, new, cnt=1, label=""):
     assert n == cnt, f"ctl {label}: anchor count {n} != {cnt}: {old[:140]!r}"
     s = s.replace(old, new)
 NEW = "lantern|nordvpn|amneziawg|anytls|xhttp-reality|geph|proton|outline|openconnect|ikev2"
-rep("case \"$_p\" in 1819|1822|1823) ;; *) _p=1819;; esac",
-    "case \"$_p\" in 1818|1819|1822|1823|10940|10970) ;; *) _p=1819;; esac", 1, "active-socks")
+rep("case \"$_p\" in 1819|1822|1823) echo \"$_p\";; *) echo 1819;; esac",
+    "case \"$_p\" in 1818|1819|1822|1823|10940|10970) echo \"$_p\";; *) echo 1819;; esac", 1, "active-socks")
 m = re.search(r"dashboard_engine\(\)\{[^}]*\}", s)
 assert m, "dashboard_engine() not found"
 print("dashboard_engine():", m.group(0)[:300])
