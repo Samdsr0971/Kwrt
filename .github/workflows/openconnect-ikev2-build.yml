@@ -111,6 +111,15 @@ jobs:
               echo "--- repositories.conf ---"; cat ib/repositories.conf || true
               grep -oE 'https?://[^ ]+' ib/repositories.conf > /tmp/repos.txt || true
               cat /tmp/repos.txt
+              echo "--- Kwrt feed index probe ---"
+              while read -r u; do
+                for suffix in packages.adb APKINDEX.tar.gz aarch64_generic/APKINDEX.tar.gz Packages.gz Packages index.json; do
+                  code=$(curl -s -o /dev/null -w '%{http_code}' -I "$u/$suffix" || echo ERR)
+                  echo "$code $u/$suffix"
+                done
+              done < /tmp/repos.txt
+              ls ib/packages 2>/dev/null | head; ls ib/*.conf ib/keys 2>/dev/null | head -20
+              grep -iE 'apk|opkg' ib/.config 2>/dev/null | head -10 || true
               REPOARGS=""; while read -r u; do case "$u" in *.adb) ;; *) u="${u%/}/packages.adb";; esac; REPOARGS="$REPOARGS --repository $u"; done < /tmp/repos.txt
               echo "REPOARGS=$REPOARGS"
               docker run --rm -v "$PWD/out:/out" -e REPOARGS="$REPOARGS" alpine:edge sh -c '
