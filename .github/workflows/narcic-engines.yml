@@ -1,0 +1,154 @@
+name: Narcic engines Geph Outline Proton Nord (arm64)
+# Separate workflow: builds Geph binary + validates Outline/Proton/Nord config
+# generators. No release, no firmware rebuild, manual dispatch only.
+# Engine patterns follow Valid's NarcicGateway source (see narcic-engines/README-fa.md).
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: narcic-engines
+  cancel-in-progress: true
+jobs:
+  geph:
+    name: Geph5 client linux/arm64 musl static
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout Kwrt (templates/scripts)
+        uses: actions/checkout@v4
+        with:
+          path: kwrt
+      - name: Checkout Geph5 official source (pinned)
+        uses: actions/checkout@v4
+        with:
+          repository: geph-official/geph5
+          ref: 36d4053f051e3a3d9f462e387f8d879ced88cb2a
+          path: geph5
+      - name: Install Rust stable + aarch64 musl target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-musl
+      - name: Install aarch64 musl cross toolchain
+        run: |
+          set -eu
+          curl -fsSL -o /tmp/musl-cross.tgz https://musl.cc/aarch64-linux-musl-cross.tgz
+          tar xzf /tmp/musl-cross.tgz -C /tmp
+          echo "/tmp/aarch64-linux-musl-cross/bin" >> "$GITHUB_PATH"
+          /tmp/aarch64-linux-musl-cross/bin/aarch64-linux-musl-gcc --version | head -1
+      - name: Build geph5-client (static musl, for OpenWrt/Kwrt)
+        working-directory: geph5
+        env:
+          CC_aarch64_unknown_linux_musl: aarch64-linux-musl-gcc
+          CXX_aarch64_unknown_linux_musl: aarch64-linux-musl-g++
+          AR_aarch64_unknown_linux_musl: aarch64-linux-musl-ar
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: aarch64-linux-musl-gcc
+        run: |
+          set -eu
+          cargo build --release --locked -p geph5-client --bin geph5-client \
+            --target aarch64-unknown-linux-musl
+          mkdir -p ../out/geph
+          cp target/aarch64-unknown-linux-musl/release/geph5-client ../out/geph/
+          aarch64-linux-musl-strip ../out/geph/geph5-client
+          file ../out/geph/geph5-client
+          file ../out/geph/geph5-client | grep -qi "ARM aarch64"
+          ls -lh ../out/geph/geph5-client
+      - name: Package Geph artifact (no credentials inside)
+        run: |
+          set -eu
+          cp kwrt/narcic-engines/geph/geph-config.json.template out/geph/
+          cp kwrt/narcic-engines/geph/install-geph.sh out/geph/
+          cp kwrt/narcic-engines/geph/narcic-geph.init out/geph/
+          cp kwrt/narcic-engines/README-fa.md out/geph/
+          python3 -c "import json; json.load(open('out/geph/geph-config.json.template')); print('GEPH_CONFIG_JSON_OK')"
+          grep -q "PUT_GEPH_SECRET_FROM_PANEL" out/geph/geph-config.json.template
+          (cd out/geph && sha256sum geph5-client > sha256sums.txt && cat sha256sums.txt)
+          tar czf out/narcic-geph-arm64.tar.gz -C out geph
+          ls -lh out/
+      - name: Upload Geph artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: narcic-geph-linux-arm64
+          path: |
+            out/narcic-geph-arm64.tar.gz
+            out/geph/sha256sums.txt
+          if-no-files-found: error
+
+  configs:
+    name: Outline Proton Nord config generators + sing-box check
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout Kwrt
+        uses: actions/checkout@v4
+      - name: Generate dummy Outline/Proton/Nord configs and validate
+        run: |
+          set -eu
+          mkdir -p out/configs
+          cp narcic-engines/outline/ss2singbox.sh out/configs/
+          cp narcic-engines/wireguard/wg2singbox.sh out/configs/
+          cp narcic-engines/README-fa.md out/configs/
+          # Dummy values only (example hosts/passwords, zero keys) - no real account.
+          UI=$(printf 'chacha20-ietf-poly1305:example-password' | base64 | tr -d '=')
+          sh narcic-engines/outline/ss2singbox.sh "ss://$UI@outline.example.com:8388/?outline=1#demo" outline singbox > out/configs/outline-singbox-outbound.json
+          sh narcic-engines/outline/ss2singbox.sh "ss://$UI@outline.example.com:8388/?outline=1#demo" outline xray > out/configs/outline-xray-outbound.json
+          cat > /tmp/proton-dummy.conf <<'EOF'
+          [Interface]
+          PrivateKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+          Address = 10.2.0.2/32
+          DNS = 10.2.0.1
+          [Peer]
+          PublicKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+          Endpoint = de.example.com:51820
+          AllowedIPs = 0.0.0.0/0, ::/0
+          EOF
+          sh narcic-engines/wireguard/wg2singbox.sh /tmp/proton-dummy.conf proton singbox > out/configs/proton-singbox-endpoint.json
+          sh narcic-engines/wireguard/wg2singbox.sh /tmp/proton-dummy.conf proton xray > out/configs/proton-xray-outbound.json
+          # Nord: same WireGuard .conf path if the user gets one; dummy only.
+          sh narcic-engines/wireguard/wg2singbox.sh /tmp/proton-dummy.conf nord singbox > out/configs/nord-singbox-endpoint.json
+          cat out/configs/*.json
+          python3 - <<'PY'
+          import json, glob
+          for f in sorted(glob.glob('out/configs/*.json')):
+              json.load(open(f)); print('JSON_OK', f)
+          # Wrap sing-box fragments into full configs for `sing-box check`.
+          outline = json.load(open('out/configs/outline-singbox-outbound.json'))
+          json.dump({"log":{"level":"info"},
+            "inbounds":[{"type":"socks","tag":"in","listen":"127.0.0.1","listen_port":11080}],
+            "outbounds":[outline,{"type":"direct","tag":"direct"}],
+            "route":{"final":"outline"}}, open('/tmp/sb-outline.json','w'))
+          for name in ('proton','nord'):
+              ep = json.load(open(f'out/configs/{name}-singbox-endpoint.json'))
+              json.dump({"log":{"level":"info"},
+                "inbounds":[{"type":"socks","tag":"in","listen":"127.0.0.1","listen_port":11081}],
+                "outbounds":[{"type":"direct","tag":"direct"}],
+                "endpoints":[ep],
+                "route":{"final":name}}, open(f'/tmp/sb-{name}.json','w'))
+          # Geph SOCKS chain fragment (Valid LocalPorts GEPH_SOCKS=10940)
+          json.dump({"type":"socks","tag":"geph","server":"127.0.0.1","server_port":10940,"version":"5"},
+                    open('out/configs/geph-singbox-socks-outbound.json','w'))
+          print('WRAP_OK')
+          PY
+      - name: sing-box check (same version as on the modem)
+        run: |
+          set -eu
+          curl -fsSL -o /tmp/sb.tar.gz https://github.com/SagerNet/sing-box/releases/download/v1.13.21/sing-box-1.13.21-linux-amd64.tar.gz
+          tar xzf /tmp/sb.tar.gz -C /tmp
+          SB=/tmp/sing-box-1.13.21-linux-amd64/sing-box
+          for f in /tmp/sb-outline.json /tmp/sb-proton.json /tmp/sb-nord.json; do
+            "$SB" check -c "$f" && echo "SINGBOX_CHECK_OK $f"
+          done
+      - name: Check OpenVPN package exists in OpenWrt 25.12 aarch64 feed (Nord .ovpn path)
+        run: |
+          set -eu
+          base=https://downloads.openwrt.org/releases/25.12.0/packages/aarch64_generic
+          for feed in packages base; do
+            echo "== $feed"
+            curl -fsSL "$base/$feed/" | grep -o 'href="openvpn[^"]*\.apk"' | head -5 || true
+          done
+      - name: Upload config generators artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: narcic-outline-proton-nord-configs
+          path: out/configs/
+          if-no-files-found: error
