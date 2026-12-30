@@ -1,0 +1,462 @@
+#!/bin/sh
+# Narcic extra engines backend (v1.0.111): Lantern, Geph, Outline,
+# AmneziaWG, OpenConnect, IKEv2, NordVPN(OpenVPN path), Xray config ping.
+# Configs live only on the router under /etc/narcic/profiles/<engine>/
+# (chmod 600, sysupgrade-preserved). Contents are never logged.
+# Every start exposes a real SOCKS5 port for narcic-ctl routing_up;
+# Connected is claimed only by narcic-ctl after exit+YouTube verify.
+BASE=/etc/narcic
+PROF=$BASE/profiles
+TMP=/tmp/narcic
+mkdir -p "$TMP" "$PROF"
+log_e(){ /usr/sbin/narcic-ctl log-add "$1" engines "$2" >/dev/null 2>&1 || true; }
+cfg_file(){ echo "$PROF/$1/config.txt"; }
+field(){ sed -n "s/^[[:space:]]*$1[[:space:]]*[:=][[:space:]]*//p" "$2" 2>/dev/null | head -1 | tr -d '\r'; }
+wg_field(){ sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" "$2" 2>/dev/null | head -1 | tr -d '\r'; }
+port_listening(){ netstat -lnt 2>/dev/null | grep -q "127.0.0.1:$1" || ss -lnt 2>/dev/null | grep -q ":$1"; }
+wait_port(){ _i=0; while [ $_i -lt "${2:-60}" ]; do port_listening "$1" && return 0; sleep 1; _i=$((_i+1)); done; return 1; }
+wan_dev(){ ip route show default 2>/dev/null | awk '{print $5; exit}'; }
+wan_gw(){ ip route show default 2>/dev/null | awk '{print $3; exit}'; }
+resolve_ip(){ case "$1" in *[!0-9.]*) nslookup "$1" 2>/dev/null | awk '/^Address: /{print $2} /^Address [0-9]+: /{print $3}' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' | head -1;; *) echo "$1";; esac; }
+pin_endpoint(){
+  _ip=$(resolve_ip "$1"); [ -n "$_ip" ] || return 1
+  _gw=$(wan_gw); _dev=$(wan_dev); [ -n "$_gw" ] && [ -n "$_dev" ] || return 1
+  ip route replace "$_ip/32" via "$_gw" dev "$_dev" 2>/dev/null
+  echo "$_ip" >"$TMP/$2.pin"; echo "$_ip"
+}
+unpin_all(){ for _f in "$TMP"/*.pin; do [ -f "$_f" ] || continue; ip route del "$(cat "$_f")/32" 2>/dev/null; rm -f "$_f"; done; }
+valid_engine(){ case "$1" in lantern|nordvpn|amneziawg|anytls|xhttp-reality|geph|proton|outline|openconnect|ikev2) return 0;; *) return 1;; esac; }
+config_save(){
+  _e=$1; valid_engine "$_e" || { echo "bad engine"; return 1; }
+  _src=/tmp/narcic-engine.txt; [ -s "$_src" ] || { echo "کانفیگ خالی است / config is empty"; return 1; }
+  case "$_e" in
+    proton) grep -qi '^\[Interface\]' "$_src" && grep -qi '^\[Peer\]' "$_src" || { echo "Proton: فایل WireGuard .conf لازم است"; return 1; };;
+    nordvpn) grep -qi '^\[Interface\]' "$_src" || grep -qiE '^[[:space:]]*(client|remote)[[:space:]]' "$_src" || { echo "NordVPN: WireGuard .conf یا OpenVPN .ovpn لازم است"; return 1; };;
+    amneziawg) grep -qi '^\[Interface\]' "$_src" && grep -qi '^\[Peer\]' "$_src" || { echo "AmneziaWG: فایل .conf لازم است"; return 1; }
+      grep -qiE '^[[:space:]]*Jc[[:space:]]*=' "$_src" || { echo "AmneziaWG: پارامتر Jc در کانفیگ نیست"; return 1; };;
+    outline) grep -q '^ss://' "$_src" || grep -q '^ssconf://' "$_src" || { echo "Outline: کلید ss:// لازم است"; return 1; };;
+    anytls) grep -q '^anytls://' "$_src" || { echo "AnyTLS: لینک anytls:// لازم است"; return 1; };;
+    xhttp-reality) grep -q '^vless://' "$_src" || { echo "XHTTP+REALITY: لینک vless:// لازم است"; return 1; };;
+    geph) grep -qE '[0-9]{16,40}' "$_src" || grep -qi 'username' "$_src" || { echo "Geph: secret عددی یا username/password لازم است"; return 1; };;
+    openconnect) [ -n "$(field server "$_src")" ] || { echo "OpenConnect: خط server= لازم است"; return 1; };;
+    ikev2) [ -n "$(field server "$_src")" ] || { echo "IKEv2: خط server= لازم است"; return 1; };;
+    lantern) : ;;
+  esac
+  mkdir -p "$PROF/$_e"; chmod 700 "$PROF/$_e"
+  cp "$_src" "$(cfg_file "$_e")"; chmod 600 "$(cfg_file "$_e")"; rm -f "$_src"
+  case "$_e" in proton) cp "$(cfg_file "$_e")" "$PROF/proton.conf"; chmod 600 "$PROF/proton.conf";;
+    nordvpn) if grep -qi '^\[Interface\]' "$(cfg_file "$_e")"; then cp "$(cfg_file "$_e")" "$PROF/nordvpn.conf"; chmod 600 "$PROF/nordvpn.conf"; else rm -f "$PROF/nordvpn.conf"; fi;;
+  esac
+  case "$_e" in anytls|xhttp-reality)
+    _link=$(head -1 "$(cfg_file "$_e")" | tr -d '\r' | sed 's/^[ \t]*//;s/[ \t]*$//')
+    _rest=${_link#*://}; _rest=${_rest%%#*}; _query=""
+    case "$_rest" in *'?'*) _query=${_rest#*'?'}; _rest=${_rest%%'?'*};; esac
+    _ui=${_rest%@*}; _hp=${_rest##*@}; _host=${_hp%:*}; _hport=${_hp##*:}
+    qp(){ printf '%s' "$_query" | tr '&' '\n' | sed -n "s/^$1=//p" | head -1; }
+    if [ "$_e" = anytls ]; then _proto=anytls; _net=tcp; _sec=tls; else _proto=vless; _net=xhttp; _sec=reality; fi
+    uci set narcic.main.xray_link="$_link"; uci set narcic.main.xray_protocol="$_proto"
+    uci set narcic.main.xray_address="$_host"; uci set narcic.main.xray_port="$_hport"
+    uci set narcic.main.xray_userid="$_ui"; uci set narcic.main.xray_network="$_net"
+    uci set narcic.main.xray_security="$_sec"; uci set narcic.main.xray_sni="$(qp sni)"
+    uci set narcic.main.xray_fingerprint="$(qp fp)"; uci set narcic.main.xray_public_key="$(qp pbk)"
+    uci set narcic.main.xray_short_id="$(qp sid)"; uci set narcic.main.xray_path="$(qp path)"
+    uci set narcic.main.xray_host="$(qp host)"; uci set narcic.main.xray_mode="$(qp mode)"
+    uci set narcic.main.xray_encryption="none"; uci set narcic.main.xray_flow="$(qp flow)"
+    uci commit narcic ;;
+  esac
+  log_e INFO "engine config saved engine=$_e (contents not logged)"
+  echo "کانفیگ $_e روی مودم ذخیره شد / saved on router"
+}
+config_status(){ _e=$1; valid_engine "$_e" || { echo '{"configured":0}'; return 1; }
+  _f=$(cfg_file "$_e"); _c=0; _b=0; [ -s "$_f" ] && { _c=1; _b=$(wc -c <"$_f" | tr -d ' '); }
+  _run=0; [ -f "$TMP/active-engine" ] && [ "$(cat "$TMP/active-engine")" = "$_e" ] && _run=1
+  printf '{"engine":"%s","configured":%s,"bytes":%s,"running":%s}\n' "$_e" "$_c" "$_b" "$_run"
+}
+tun_singbox_cfg(){
+  jq --arg iface "$1" '
+    .outbounds=[{type:"direct",tag:"aether",bind_interface:$iface},{type:"direct",tag:"direct"}]
+    | .inbounds += [{type:"socks",tag:"probe",listen:"127.0.0.1",listen_port:1818}]
+    | .route.final="aether" | .route.auto_detect_interface=false' \
+    /etc/narcic/singbox.json >"$2" && chmod 600 "$2"
+}
+start_geph(){
+  _f=$(cfg_file geph); [ -s "$_f" ] || { echo "Geph: اول secret را ذخیره کنید" >&2; return 1; }
+  _bin=/opt/narcic/geph/geph5-client; [ -x "$_bin" ] || { echo "Geph binary missing in image" >&2; return 1; }
+  _secret=$(grep -oE '[0-9]{16,40}' "$_f" | head -1)
+  _user=$(field username "$_f"); _pass=$(field password "$_f")
+  _exit=$(field exit "$_f"); [ -n "$_exit" ] || _exit=auto
+  _tmpl=/usr/share/narcic/geph-config.json.template
+  [ -f "$_tmpl" ] || { echo "Geph template missing in image" >&2; return 1; }
+  mkdir -p "$PROF/geph" /etc/narcic/geph
+  if [ -n "$_secret" ]; then _cred=$(jq -nc --arg s "$_secret" '{secret:$s}');
+  elif [ -n "$_user" ]; then _cred=$(jq -nc --arg u "$_user" --arg p "$_pass" '{legacy_username_password:{username:$u,password:$p}}');
+  else echo "Geph: secret پیدا نشد" >&2; return 1; fi
+  case "$_exit" in auto) _ec='"auto"';; [A-Z][A-Z]) _ec=$(jq -nc --arg c "$_exit" '{country:$c}');; *) _ec='"auto"';; esac
+  jq --argjson cred "$_cred" --argjson ec "$_ec" --arg cache "/etc/narcic/geph/cache.db" \
+    '.credentials=$cred | .exit_constraint=$ec | .socks5_listen="127.0.0.1:10940" | .control_listen="127.0.0.1:10941" | .cache=$cache | .allow_lan=false | .allow_direct=false | .sess_metadata.filter.ads=true' \
+    "$_tmpl" >"/etc/narcic/geph/config.json" || { echo "Geph config generation failed" >&2; return 1; }
+  chmod 600 /etc/narcic/geph/config.json
+  /etc/init.d/narcic-geph stop >/dev/null 2>&1; sleep 1
+  /etc/init.d/narcic-geph start >/dev/null 2>&1
+  wait_port 10940 90 || { echo "Geph SOCKS 10940 بالا نیامد؛ لاگ را ببینید" >&2; log_e ERROR "geph socks timeout"; return 1; }
+  log_e INFO "geph socks listening 10940"
+  echo 10940
+}
+start_outline(){
+  _f=$(cfg_file outline); [ -s "$_f" ] || { echo "Outline: اول کلید ss:// را ذخیره کنید" >&2; return 1; }
+  _key=$(head -1 "$_f" | tr -d '\r' | sed 's/^[ \t]*//;s/[ \t]*$//')
+  case "$_key" in ssconf://*)
+    _url=$(printf '%s' "$_key" | sed 's|^ssconf://||')
+    case "$_url" in http://*|https://*) ;; *) _url="https://$_url";; esac
+    _body=$(curl -fsSL --max-time 20 "$_url" 2>/dev/null | head -c 4096)
+    _key=$(printf '%s' "$_body" | grep -oE 'ss://[^" ]+' | head -1)
+    [ -n "$_key" ] || { echo "Outline: کلید دینامیک ssconf خوانده نشد" >&2; return 1; };;
+  esac
+  _frag=$(/usr/lib/narcic/ss2singbox.sh "$_key" outline singbox 2>/tmp/narcic/outline-gen.log) || { echo "Outline: کلید پذیرفته نشد؛ لاگ را ببینید" >&2; return 1; }
+  jq -n --argjson ob "$_frag" '{log:{level:"warn"},inbounds:[{type:"socks",tag:"in",listen:"127.0.0.1",listen_port:1819}],outbounds:[$ob,{type:"direct",tag:"direct"}],route:{final:"outline"}}' \
+    >/tmp/narcic/outline.json && chmod 600 /tmp/narcic/outline.json
+  sing-box check -c /tmp/narcic/outline.json >/tmp/narcic/outline-check.log 2>&1 || { echo "Outline: sing-box کانفیگ را رد کرد" >&2; return 1; }
+  ln -sf "$(command -v sing-box)" /tmp/narcic/sing-box-outline
+  [ -f "$TMP/outline.pid" ] && kill "$(cat "$TMP/outline.pid")" 2>/dev/null; sleep 1
+  /tmp/narcic/sing-box-outline run -c /tmp/narcic/outline.json >>/tmp/narcic/outline.log 2>&1 &
+  echo $! >"$TMP/outline.pid"
+  wait_port 1819 30 || { echo "Outline SOCKS بالا نیامد" >&2; return 1; }
+  log_e INFO "outline socks listening 1819"
+  echo 1819
+}
+start_amneziawg(){
+  _f=$(cfg_file amneziawg); [ -s "$_f" ] || { echo "AmneziaWG: اول .conf را ذخیره کنید" >&2; return 1; }
+  [ -x /usr/bin/amneziawg-go ] && [ -x /usr/bin/awg ] || { echo "AmneziaWG binary missing in image" >&2; return 1; }
+  _addr=$(wg_field Address "$_f" | cut -d, -f1 | tr -d ' '); _mtu=$(wg_field MTU "$_f"); case "$_mtu" in ''|*[!0-9]*) _mtu=1280;; esac
+  _ep=$(wg_field Endpoint "$_f"); _ephost=${_ep%:*}
+  [ -n "$_addr" ] && [ -n "$_ephost" ] || { echo "AmneziaWG: Address/Endpoint نیست" >&2; return 1; }
+  pin_endpoint "$_ephost" amneziawg >/dev/null || { echo "AmneziaWG: endpoint حل نشد" >&2; return 1; }
+  grep -viE '^[[:space:]]*(Address|DNS|MTU|Table|PreUp|PostUp|PreDown|PostDown|SaveConfig)[[:space:]]*=' "$_f" >"$PROF/amneziawg/setconf.conf"
+  chmod 600 "$PROF/amneziawg/setconf.conf"
+  [ -f "$TMP/awg.pid" ] && kill "$(cat "$TMP/awg.pid")" 2>/dev/null
+  ip link del narcic-awg 2>/dev/null; sleep 1
+  /usr/bin/amneziawg-go -f narcic-awg >>/tmp/narcic/awg.log 2>&1 &
+  echo $! >"$TMP/awg.pid"
+  _i=0; while [ $_i -lt 15 ]; do ip link show narcic-awg >/dev/null 2>&1 && break; sleep 1; _i=$((_i+1)); done
+  ip link show narcic-awg >/dev/null 2>&1 || { echo "AmneziaWG: رابط TUN ساخته نشد" >&2; return 1; }
+  /usr/bin/awg setconf narcic-awg "$PROF/amneziawg/setconf.conf" 2>>/tmp/narcic/awg.log || { echo "AmneziaWG: setconf رد شد؛ لاگ را ببینید" >&2; return 1; }
+  ip addr add "$_addr" dev narcic-awg 2>/dev/null
+  ip link set narcic-awg mtu "$_mtu" up
+  _i=0; _hs=0
+  while [ $_i -lt 45 ]; do
+    _hs=$(/usr/bin/awg show narcic-awg latest-handshakes 2>/dev/null | awk '{print $2}' | head -1)
+    case "${_hs:-0}" in ''|0) ;; *) break;; esac
+    sleep 1; _i=$((_i+1))
+  done
+  case "${_hs:-0}" in ''|0) echo "AmneziaWG: handshake نشد" >&2; log_e ERROR "amneziawg no handshake"; return 1;; esac
+  tun_singbox_cfg narcic-awg /tmp/narcic/singbox-awg.json || return 1
+  sing-box check -c /tmp/narcic/singbox-awg.json >/dev/null 2>&1 || { echo "AmneziaWG: sing-box config رد شد" >&2; return 1; }
+  log_e INFO "amneziawg handshake ok, tun narcic-awg"
+  echo "1818 /tmp/narcic/singbox-awg.json"
+}
+start_openconnect(){
+  _f=$(cfg_file openconnect); [ -s "$_f" ] || { echo "OpenConnect: اول کانفیگ را ذخیره کنید" >&2; return 1; }
+  command -v openconnect >/dev/null || { echo "OpenConnect package missing in image" >&2; return 1; }
+  _server=$(field server "$_f"); _user=$(field username "$_f"); _pass=$(field password "$_f")
+  _proto=$(field protocol "$_f"); [ -n "$_proto" ] || _proto=anyconnect
+  _group=$(field authgroup "$_f"); _pin=$(field servercert "$_f"); _mtu=$(field mtu "$_f")
+  [ -n "$_server" ] || { echo "OpenConnect: server نیست" >&2; return 1; }
+  _host=$(printf '%s' "$_server" | sed -E 's|^https?://||;s|/.*$||;s|:[0-9]+$||')
+  pin_endpoint "$_host" openconnect >/dev/null || { echo "OpenConnect: سرور حل نشد" >&2; return 1; }
+  mkdir -p "$PROF/openconnect"
+  { echo "protocol=$_proto"; [ -n "$_user" ] && echo "user=$_user"
+    [ -n "$_group" ] && echo "authgroup=$_group"
+    [ -n "$_pin" ] && echo "servercert=$_pin"
+    [ -n "$_mtu" ] && echo "mtu=$_mtu"
+    echo "interface=narcic-oc"; echo "script=/usr/lib/narcic/oc-script"; echo "background"; echo "pid-file=$TMP/openconnect.pid"
+  } >"$PROF/openconnect/oc.conf"; chmod 600 "$PROF/openconnect/oc.conf"
+  [ -f "$TMP/openconnect.pid" ] && kill "$(cat "$TMP/openconnect.pid")" 2>/dev/null
+  ip link del narcic-oc 2>/dev/null; sleep 1
+  if [ -n "$_pass" ]; then printf '%s\n' "$_pass" | openconnect --config="$PROF/openconnect/oc.conf" --passwd-on-stdin "$_server" >>/tmp/narcic/openconnect.log 2>&1
+  else openconnect --config="$PROF/openconnect/oc.conf" "$_server" >>/tmp/narcic/openconnect.log 2>&1; fi
+  _i=0; while [ $_i -lt 60 ]; do ip addr show narcic-oc 2>/dev/null | grep -q 'inet ' && break; sleep 1; _i=$((_i+1)); done
+  ip addr show narcic-oc 2>/dev/null | grep -q 'inet ' || { echo "OpenConnect: تونل بالا نیامد؛ لاگ را ببینید" >&2; log_e ERROR "openconnect tun timeout"; return 1; }
+  tun_singbox_cfg narcic-oc /tmp/narcic/singbox-oc.json || return 1
+  sing-box check -c /tmp/narcic/singbox-oc.json >/dev/null 2>&1 || { echo "OpenConnect: sing-box config رد شد" >&2; return 1; }
+  log_e INFO "openconnect tun narcic-oc up proto=$_proto"
+  echo "1818 /tmp/narcic/singbox-oc.json"
+}
+start_nord_ovpn(){
+  _f=$(cfg_file nordvpn); [ -s "$_f" ] || { echo "NordVPN: اول کانفیگ را ذخیره کنید" >&2; return 1; }
+  command -v openvpn >/dev/null || { echo "OpenVPN package missing in image" >&2; return 1; }
+  _remote=$(sed -n 's/^[[:space:]]*remote[[:space:]][[:space:]]*\([^[:space:]]*\).*/\1/p' "$_f" | head -1)
+  [ -n "$_remote" ] && pin_endpoint "$_remote" nordvpn >/dev/null
+  _user=$(field username "$_f"); _pass=$(field password "$_f")
+  mkdir -p "$PROF/nordvpn"
+  grep -viE '^[[:space:]]*(username|password)[[:space:]]*[:=]' "$_f" >"$PROF/nordvpn/nord.ovpn"; chmod 600 "$PROF/nordvpn/nord.ovpn"
+  _auth=""
+  if [ -n "$_user" ]; then printf '%s\n%s\n' "$_user" "$_pass" >"$PROF/nordvpn/auth.txt"; chmod 600 "$PROF/nordvpn/auth.txt"; _auth="--auth-user-pass $PROF/nordvpn/auth.txt"; fi
+  [ -f "$TMP/openvpn.pid" ] && kill "$(cat "$TMP/openvpn.pid")" 2>/dev/null
+  ip link del narcic-ovpn 2>/dev/null; sleep 1
+  openvpn --config "$PROF/nordvpn/nord.ovpn" --dev narcic-ovpn --dev-type tun --route-nopull \
+    --script-security 0 --daemon --writepid "$TMP/openvpn.pid" --log-append /tmp/narcic/openvpn.log $_auth
+  _i=0; while [ $_i -lt 60 ]; do ip addr show narcic-ovpn 2>/dev/null | grep -q 'inet ' && break; sleep 1; _i=$((_i+1)); done
+  ip addr show narcic-ovpn 2>/dev/null | grep -q 'inet ' || { echo "NordVPN OpenVPN: تونل بالا نیامد؛ لاگ را ببینید" >&2; return 1; }
+  tun_singbox_cfg narcic-ovpn /tmp/narcic/singbox-ovpn.json || return 1
+  sing-box check -c /tmp/narcic/singbox-ovpn.json >/dev/null 2>&1 || { echo "NordVPN: sing-box config رد شد" >&2; return 1; }
+  log_e INFO "nordvpn openvpn tun narcic-ovpn up"
+  echo "1818 /tmp/narcic/singbox-ovpn.json"
+}
+start_ikev2(){
+  _f=$(cfg_file ikev2); [ -s "$_f" ] || { echo "IKEv2: اول کانفیگ را ذخیره کنید" >&2; return 1; }
+  command -v swanctl >/dev/null || { echo "strongSwan package missing in image" >&2; return 1; }
+  _server=$(field server "$_f"); _user=$(field username "$_f"); _pass=$(field password "$_f")
+  _psk=$(field psk "$_f"); _rid=$(field remote_id "$_f"); [ -n "$_rid" ] || _rid=$_server
+  _lid=$(field local_id "$_f"); [ -n "$_lid" ] || _lid=$_user
+  [ -n "$_server" ] || { echo "IKEv2: server نیست" >&2; return 1; }
+  pin_endpoint "$_server" ikev2 >/dev/null || { echo "IKEv2: سرور حل نشد" >&2; return 1; }
+  mkdir -p "$PROF/ikev2" /etc/swanctl
+  if [ -n "$_psk" ]; then _auth="auth = psk"; _secret="secrets { ike-narcic { id = $_lid
+        secret = \"$_psk\" } }"
+  else _auth="auth = eap-mschapv2
+            eap_id = $_user"; _secret="secrets { eap-narcic { id = $_user
+        secret = \"$_pass\" } }"; fi
+  cat >"$PROF/ikev2/swanctl.conf" <<EOF
+connections {
+    narcic {
+        remote_addrs = $_server
+        vips = 0.0.0.0
+        local { auth = pubkey }
+        remote { auth = pubkey
+            id = $_rid }
+        local-eap {
+            $_auth
+            id = $_lid
+        }
+        children {
+            narcic {
+                local_ts = dynamic
+                remote_ts = 0.0.0.0/0
+                if_id_in = 42
+                if_id_out = 42
+                start_action = none
+                dpd_action = restart
+            }
+        }
+        version = 2
+        mobike = yes
+        dpd_delay = 30s
+    }
+}
+$_secret
+EOF
+  chmod 600 "$PROF/ikev2/swanctl.conf"
+  cp "$PROF/ikev2/swanctl.conf" /etc/swanctl/swanctl.conf; chmod 600 /etc/swanctl/swanctl.conf
+  _dev=$(wan_dev)
+  ip link del narcic-ipsec 2>/dev/null
+  ip link add narcic-ipsec type xfrm dev "$_dev" if_id 42 2>>/tmp/narcic/ikev2.log || { echo "IKEv2: رابط XFRM ساخته نشد" >&2; return 1; }
+  ip link set narcic-ipsec up
+  /etc/init.d/ipsec restart >/dev/null 2>&1; sleep 2
+  swanctl --load-all >>/tmp/narcic/ikev2.log 2>&1
+  swanctl --initiate --child narcic >>/tmp/narcic/ikev2.log 2>&1
+  _i=0; _vip=""
+  while [ $_i -lt 60 ]; do
+    _vip=$(swanctl --list-sas 2>/dev/null | grep -oE 'virtual IP [0-9.]+' | awk '{print $3}' | head -1)
+    [ -n "$_vip" ] && swanctl --list-sas 2>/dev/null | grep -q INSTALLED && break
+    sleep 1; _i=$((_i+1))
+  done
+  [ -n "$_vip" ] || { echo "IKEv2: اتصال برقرار نشد؛ لاگ را ببینید" >&2; log_e ERROR "ikev2 no SA/vip"; return 1; }
+  ip addr add "$_vip/32" dev narcic-ipsec 2>/dev/null
+  tun_singbox_cfg narcic-ipsec /tmp/narcic/singbox-ikev2.json || return 1
+  sing-box check -c /tmp/narcic/singbox-ikev2.json >/dev/null 2>&1 || { echo "IKEv2: sing-box config رد شد" >&2; return 1; }
+  log_e INFO "ikev2 SA installed, xfrm narcic-ipsec"
+  echo "1818 /tmp/narcic/singbox-ikev2.json"
+}
+start_lantern(){
+  _bin=/opt/narcic/lantern/lanternd; _cli=/opt/narcic/lantern/lantern
+  [ -x "$_bin" ] && [ -x "$_cli" ] || { echo "Lantern binary missing in image" >&2; return 1; }
+  _f=$(cfg_file lantern)
+  _server=$(field server "$_f"); [ -n "$_server" ] || _server=auto
+  _smart=$(field smart_routing "$_f"); [ "$_smart" = 1 ] && _smart=true || _smart=false
+  _prox=$(field proxyless "$_f"); [ "$_prox" = 1 ] && _prox=true || _prox=false
+  _ad=$(field ad_block "$_f"); [ "$_ad" = 0 ] && _ad=false || _ad=true
+  _country=$(field country "$_f")
+  mkdir -p /var/run/lantern "$PROF/lantern-data"; chmod 700 "$PROF/lantern-data"
+  [ -f "$TMP/lantern.pid" ] && kill "$(cat "$TMP/lantern.pid")" 2>/dev/null; sleep 1
+  RADIANCE_SOCKS_ADDRESS=127.0.0.1:10970 "$_bin" run \
+    --data-path "$PROF/lantern-data" --log-path /tmp/narcic --log-level warn \
+    >>/tmp/narcic/lantern.log 2>&1 &
+  echo $! >"$TMP/lantern.pid"
+  _i=0; while [ $_i -lt 60 ]; do "$_cli" status --json >/dev/null 2>&1 && break; sleep 1; _i=$((_i+1)); done
+  "$_cli" status --json >/dev/null 2>&1 || { echo "Lantern daemon بالا نیامد؛ لاگ را ببینید" >&2; log_e ERROR "lantern daemon timeout"; return 1; }
+  "$_cli" set --smart-routing="$_smart" --proxyless="$_prox" --ad-block="$_ad" >>/tmp/narcic/lantern.log 2>&1
+  [ -n "$_country" ] && "$_cli" set --country="$_country" >>/tmp/narcic/lantern.log 2>&1
+  timeout 240 "$_cli" connect --name "$_server" --wait >>/tmp/narcic/lantern.log 2>&1
+  wait_port 10970 60 || { echo "Lantern SOCKS 10970 بالا نیامد؛ لاگ را ببینید" >&2; log_e ERROR "lantern socks timeout"; return 1; }
+  log_e INFO "lantern connected server=$_server smart=$_smart ad_block=$_ad socks 10970"
+  echo 10970
+}
+lantern_servers(){ /opt/narcic/lantern/lantern servers list --latency --json 2>/dev/null || echo '[]'; }
+stop_all_engines(){
+  [ -f "$TMP/outline.pid" ] && kill "$(cat "$TMP/outline.pid")" 2>/dev/null
+  [ -f "$TMP/awg.pid" ] && kill "$(cat "$TMP/awg.pid")" 2>/dev/null
+  [ -f "$TMP/openconnect.pid" ] && kill "$(cat "$TMP/openconnect.pid")" 2>/dev/null
+  [ -f "$TMP/openvpn.pid" ] && kill "$(cat "$TMP/openvpn.pid")" 2>/dev/null
+  /opt/narcic/lantern/lantern disconnect >/dev/null 2>&1
+  [ -f "$TMP/lantern.pid" ] && kill "$(cat "$TMP/lantern.pid")" 2>/dev/null
+  /etc/init.d/narcic-geph stop >/dev/null 2>&1
+  swanctl --terminate --ike narcic >/dev/null 2>&1
+  sleep 1
+  ip link del narcic-awg 2>/dev/null; ip link del narcic-oc 2>/dev/null
+  ip link del narcic-ovpn 2>/dev/null; ip link del narcic-ipsec 2>/dev/null
+  unpin_all
+  rm -f "$TMP/outline.pid" "$TMP/awg.pid" "$TMP/openconnect.pid" "$TMP/openvpn.pid" "$TMP/lantern.pid" "$TMP/active-engine"
+}
+urldec(){ printf '%s' "$1" | sed 's/+/ /g;s/%/\\x/g' | xargs -0 printf '%b' 2>/dev/null || printf '%s' "$1"; }
+qparam(){ printf '%s' "$1" | tr '&' '\n' | sed -n "s/^$2=//p" | head -1; }
+link_to_xray(){
+  _link=$1; _port=$2; _out=$3; rm -f "$_out.singbox"
+  _scheme=${_link%%://*}; _rest=${_link#*://}; _rest=${_rest%%#*}
+  _query=""; case "$_rest" in *'?'*) _query=${_rest#*'?'}; _rest=${_rest%%'?'*};; esac
+  _userinfo=""; _hostport=$_rest
+  case "$_rest" in *@*) _userinfo=${_rest%@*}; _hostport=${_rest##*@};; esac
+  _host=${_hostport%:*}; _hport=${_hostport##*:}
+  _host=$(printf '%s' "$_host" | sed 's/^\[//;s/\]$//')
+  _type=$(qparam "$_query" type); [ -n "$_type" ] || _type=tcp
+  _sec=$(qparam "$_query" security); _sni=$(urldec "$(qparam "$_query" sni)")
+  [ -n "$_sni" ] || _sni=$_host
+  _fp=$(qparam "$_query" fp); [ -n "$_fp" ] || _fp=chrome
+  _path=$(urldec "$(qparam "$_query" path)"); _wshost=$(urldec "$(qparam "$_query" host)")
+  case "$_scheme" in
+  vless)
+    _uuid=$_userinfo; _flow=$(qparam "$_query" flow); _enc=$(qparam "$_query" encryption); [ -n "$_enc" ] || _enc=none
+    _pbk=$(qparam "$_query" pbk); _sid=$(qparam "$_query" sid); _mode=$(qparam "$_query" mode)
+    jq -n --argjson port "$_port" --arg uuid "$_uuid" --arg host "$_host" --argjson hport "$_hport" \
+      --arg flow "$_flow" --arg enc "$_enc" --arg type "$_type" --arg sec "$_sec" --arg sni "$_sni" \
+      --arg fp "$_fp" --arg pbk "$_pbk" --arg sid "$_sid" --arg path "$_path" --arg wshost "$_wshost" --arg mode "$_mode" '
+      {log:{loglevel:"warning"},inbounds:[{listen:"127.0.0.1",port:$port,protocol:"socks",settings:{udp:true}}],
+       outbounds:[{tag:"proxy",protocol:"vless",
+         settings:{vnext:[{address:$host,port:$hport,users:[{id:$uuid,encryption:$enc}
+           + (if $flow!="" then {flow:$flow} else {} end)]}]},
+         streamSettings:({network:$type}
+           + (if $sec=="reality" then {security:"reality",realitySettings:{serverName:$sni,fingerprint:$fp,publicKey:$pbk,shortId:$sid}}
+              elif $sec=="tls" then {security:"tls",tlsSettings:{serverName:$sni,fingerprint:$fp}}
+              else {} end)
+           + (if $type=="ws" then {wsSettings:{path:(if $path=="" then "/" else $path end),headers:(if $wshost!="" then {Host:$wshost} else {} end)}}
+              elif $type=="grpc" then {grpcSettings:{serviceName:$path}}
+              elif $type=="xhttp" then {xhttpSettings:{path:(if $path=="" then "/" else $path end),host:$wshost,mode:(if $mode=="" then "auto" else $mode end)}}
+              elif $type=="httpupgrade" then {httpupgradeSettings:{path:(if $path=="" then "/" else $path end),host:$wshost}}
+              else {} end))},
+        {tag:"direct",protocol:"freedom"}]}' >"$_out" ;;
+  trojan)
+    _pass=$(urldec "$_userinfo")
+    jq -n --argjson port "$_port" --arg pass "$_pass" --arg host "$_host" --argjson hport "$_hport" \
+      --arg type "$_type" --arg sni "$_sni" --arg fp "$_fp" --arg path "$_path" --arg wshost "$_wshost" '
+      {log:{loglevel:"warning"},inbounds:[{listen:"127.0.0.1",port:$port,protocol:"socks",settings:{udp:true}}],
+       outbounds:[{tag:"proxy",protocol:"trojan",
+         settings:{servers:[{address:$host,port:$hport,password:$pass}]},
+         streamSettings:({network:$type,security:"tls",tlsSettings:{serverName:$sni,fingerprint:$fp}}
+           + (if $type=="ws" then {wsSettings:{path:(if $path=="" then "/" else $path end),headers:(if $wshost!="" then {Host:$wshost} else {} end)}}
+              elif $type=="grpc" then {grpcSettings:{serviceName:$path}} else {} end))},
+        {tag:"direct",protocol:"freedom"}]}' >"$_out" ;;
+  vmess)
+    _json=$(printf '%s' "$_rest" | tr '_-' '/+' | awk '{s=$0;while(length(s)%4)s=s"=";print s}' | base64 -d 2>/dev/null)
+    [ -n "$_json" ] || { echo "bad vmess" >&2; return 1; }
+    printf '%s' "$_json" | jq --argjson port "$_port" '
+      {log:{loglevel:"warning"},inbounds:[{listen:"127.0.0.1",port:$port,protocol:"socks",settings:{udp:true}}],
+       outbounds:[{tag:"proxy",protocol:"vmess",
+         settings:{vnext:[{address:.add,port:(.port|tonumber),users:[{id:.id,alterId:(.aid//0|tonumber),security:(.scy//"auto")}]}]},
+         streamSettings:({network:(.net//"tcp")}
+           + (if .tls=="tls" then {security:"tls",tlsSettings:{serverName:(.sni//.add)}} else {} end)
+           + (if .net=="ws" then {wsSettings:{path:(.path//"/"),headers:(if .host then {Host:.host} else {} end)}}
+              elif .net=="grpc" then {grpcSettings:{serviceName:(.path//"")}} else {} end))},
+        {tag:"direct",protocol:"freedom"}]}' >"$_out" ;;
+  ss)
+    _frag=$(/usr/lib/narcic/ss2singbox.sh "$_link" proxy xray) || return 1
+    jq -n --argjson port "$_port" --argjson ob "$_frag" '
+      {log:{loglevel:"warning"},inbounds:[{listen:"127.0.0.1",port:$port,protocol:"socks",settings:{udp:true}}],
+       outbounds:[$ob,{tag:"direct",protocol:"freedom"}]}' >"$_out" ;;
+  hy2|hysteria2)
+    _pass=$(urldec "$_userinfo"); _insecure=$(qparam "$_query" insecure)
+    jq -n --argjson port "$_port" --arg pass "$_pass" --arg host "$_host" --argjson hport "$_hport" \
+      --arg sni "$_sni" --arg insecure "$_insecure" '
+      {log:{loglevel:"warning"},inbounds:[{listen:"127.0.0.1",port:$port,protocol:"socks",settings:{udp:true}}],
+       outbounds:[{tag:"proxy",protocol:"hysteria",
+         settings:{version:2,address:$host,port:$hport},
+         streamSettings:{network:"hysteria",security:"tls",
+           tlsSettings:{serverName:$sni,allowInsecure:($insecure=="1")},
+           hysteriaSettings:{version:2,auth:$pass}}},
+        {tag:"direct",protocol:"freedom"}]}' >"$_out" ;;
+  anytls)
+    _pass=$(urldec "$_userinfo")
+    jq -n --argjson port "$_port" --arg pass "$_pass" --arg host "$_host" --argjson hport "$_hport" --arg sni "$_sni" '
+      {log:{level:"warn"},inbounds:[{type:"socks",tag:"in",listen:"127.0.0.1",listen_port:$port}],
+       outbounds:[{type:"anytls",tag:"proxy",server:$host,server_port:$hport,password:$pass,
+         tls:{enabled:true,server_name:$sni,utls:{enabled:true,fingerprint:"chrome"}}},
+        {type:"direct",tag:"direct"}],route:{final:"proxy"}}' >"$_out"
+    touch "$_out.singbox" ;;
+  *) echo "unsupported scheme $_scheme" >&2; return 1;;
+  esac
+  chmod 600 "$_out"
+}
+xray_ping_one(){
+  _arg=$1; _link=""
+  case "$_arg" in
+    vless://*|vmess://*|trojan://*|ss://*|hy2://*|hysteria2://*|anytls://*) _link=$_arg;;
+    ''|*[!0-9]*) echo "ping_ms=-1 error=bad-index"; return 1;;
+    *) _link=$(sed -n "${_arg}p" /etc/narcic/profiles/xray-sub.txt 2>/dev/null);;
+  esac
+  [ -n "$_link" ] || { echo "ping_ms=-1 error=no-config"; return 1; }
+  _port=1831; _cfg=/tmp/narcic/xray-ping.json
+  link_to_xray "$_link" $_port $_cfg 2>/tmp/narcic/xray-ping-gen.log || { echo "ping_ms=-1 error=$(tail -n1 /tmp/narcic/xray-ping-gen.log | tr ' ' '_' | cut -c1-60)"; return 1; }
+  if [ -f "$_cfg.singbox" ]; then
+    sing-box check -c $_cfg >/dev/null 2>&1 || { echo "ping_ms=-1 error=core-rejected"; return 1; }
+    ln -sf "$(command -v sing-box)" /tmp/narcic/sing-box-ping
+    /tmp/narcic/sing-box-ping run -c $_cfg >/tmp/narcic/xray-ping-core.log 2>&1 &
+  else
+    xray run -test -c $_cfg >/dev/null 2>&1 || { echo "ping_ms=-1 error=core-rejected"; return 1; }
+    xray run -c $_cfg >/tmp/narcic/xray-ping-core.log 2>&1 &
+  fi
+  _pid=$!
+  wait_port $_port 10
+  _ms=$(curl -s -o /dev/null --max-time 12 --socks5-hostname 127.0.0.1:$_port -w '%{time_total}' https://www.youtube.com/generate_204 2>/dev/null)
+  kill $_pid 2>/dev/null
+  case "$_ms" in ''|0|0.000) echo "ping_ms=-1 error=no-answer"; return 1;; esac
+  awk -v t="$_ms" 'BEGIN{printf "ping_ms=%d\n", t*1000}'
+}
+xray_ping_all(){
+  [ -s /etc/narcic/profiles/xray-sub.txt ] || { echo "no subscription configs"; return 1; }
+  rm -f "$TMP/xray-ping-stop"; : >"$TMP/xray-ping.results"; echo 0 >"$TMP/xray-ping.done"
+  grep -c . /etc/narcic/profiles/xray-sub.txt >"$TMP/xray-ping.total"
+  ( _i=0
+    while IFS= read -r _l; do
+      [ -f "$TMP/xray-ping-stop" ] && break
+      _i=$((_i+1))
+      _r=$(xray_ping_one "$_i" 2>/dev/null)
+      _ms=$(printf '%s' "$_r" | sed -n 's/.*ping_ms=\(-*[0-9]*\).*/\1/p'); [ -n "$_ms" ] || _ms=-1
+      echo "$_i $_ms" >>"$TMP/xray-ping.results"; echo "$_i" >"$TMP/xray-ping.done"
+    done </etc/narcic/profiles/xray-sub.txt
+  ) >/dev/null 2>&1 &
+  echo $! >"$TMP/xray-ping.pid"
+  echo "ping-all started total=$(cat "$TMP/xray-ping.total")"
+}
+xray_ping_all_status(){
+  _total=$(cat "$TMP/xray-ping.total" 2>/dev/null || echo 0)
+  _done=$(cat "$TMP/xray-ping.done" 2>/dev/null || echo 0)
+  _run=false; [ -f "$TMP/xray-ping.pid" ] && kill -0 "$(cat "$TMP/xray-ping.pid")" 2>/dev/null && _run=true
+  _res=$(awk '{printf "%s\"%s\":%s", (NR>1?",":""), $1, $2}' "$TMP/xray-ping.results" 2>/dev/null)
+  printf '{"running":%s,"total":%s,"done":%s,"results":{%s}}\n' "$_run" "$_total" "$_done" "$_res"
+}
+case "$1" in
+  save) config_save "$2";;
+  status) config_status "$2";;
+  start-geph) start_geph;;
+  start-outline) start_outline;;
+  start-amneziawg) start_amneziawg;;
+  start-openconnect) start_openconnect;;
+  start-ikev2) start_ikev2;;
+  start-lantern) start_lantern;;
+  lantern-servers) lantern_servers;;
+  start-nord-ovpn) start_nord_ovpn;;
+  stop-all) stop_all_engines; echo stopped;;
+  xray-ping) xray_ping_one "$2";;
+  xray-ping-all) xray_ping_all;;
+  xray-ping-all-status) xray_ping_all_status;;
+  xray-ping-stop) touch "$TMP/xray-ping-stop"; [ -f "$TMP/xray-ping.pid" ] && kill "$(cat "$TMP/xray-ping.pid")" 2>/dev/null; echo stopped;;
+  *) echo "usage: narcic-engines save|status|start-*|stop-all|xray-ping*" >&2; exit 1;;
+esac

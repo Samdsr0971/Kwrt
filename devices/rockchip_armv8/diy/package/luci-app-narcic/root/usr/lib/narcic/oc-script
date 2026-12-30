@@ -1,0 +1,15 @@
+#!/bin/sh
+# OpenConnect vpnc-script replacement for Narcic: set tun address/MTU only.
+# No default route, no DNS takeover: sing-box owns LAN routing/DNS.
+case "$reason" in
+  connect)
+    [ -n "$TUNDEV" ] || exit 0
+    ip link set "$TUNDEV" up
+    [ -n "$INTERNAL_IP4_ADDRESS" ] && ip addr add "$INTERNAL_IP4_ADDRESS/32" dev "$TUNDEV" 2>/dev/null
+    [ -n "$INTERNAL_IP4_MTU" ] && ip link set "$TUNDEV" mtu "$INTERNAL_IP4_MTU" 2>/dev/null
+    ;;
+  disconnect)
+    [ -n "$TUNDEV" ] && ip link set "$TUNDEV" down 2>/dev/null
+    ;;
+esac
+exit 0
