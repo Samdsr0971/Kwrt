@@ -114,7 +114,7 @@ jobs:
               echo "--- Kwrt feed index probe ---"
               while read -r u; do
                 for suffix in packages.adb APKINDEX.tar.gz aarch64_generic/APKINDEX.tar.gz Packages.gz Packages index.json; do
-                  code=$(curl -s -o /dev/null -w '%{http_code}' -I "$u/$suffix" || echo ERR)
+                  code=$(curl -s -o /dev/null -w '%{http_code}' "$u/$suffix" </dev/null || echo ERR)
                   echo "$code $u/$suffix"
                 done
               done < /tmp/repos.txt
