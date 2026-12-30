@@ -129,7 +129,7 @@ jobs:
           for repo in repos:
               try:
                   req=urllib.request.Request(repo+"/Packages.gz",headers={"User-Agent":"curl/8.0"})
-                raw=gzip.decompress(urllib.request.urlopen(req,timeout=60).read()).decode(errors="replace")
+                  raw=gzip.decompress(urllib.request.urlopen(req,timeout=60).read()).decode(errors="replace")
               except Exception as e:
                   print("repo fail",repo,e); continue
               for stanza in raw.split("\n\n"):
@@ -163,7 +163,7 @@ jobs:
               for name,d in sorted(seen.items()):
                   dest=os.path.join(outdir,os.path.basename(d["Filename"]))
                   req=urllib.request.Request(d["_repo"]+"/"+d["Filename"],headers={"User-Agent":"curl/8.0"})
-                open(dest,"wb").write(urllib.request.urlopen(req,timeout=60).read())
+                  open(dest,"wb").write(urllib.request.urlopen(req,timeout=60).read())
                   print(" ",os.path.basename(dest),d.get("Version",""))
           PYEOF
             ls out/ipks-kwrt/*.ipk >/dev/null 2>&1 && echo KWRT_IPK_ENGINES_BUNDLED || echo KWRT_IPK_ENGINES_NOT_BUNDLED
