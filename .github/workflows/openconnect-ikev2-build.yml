@@ -39,7 +39,10 @@ jobs:
           echo "PKGS=$PKGS" | tee out/packages-requested.txt
           BASE=https://downloads.openwrt.org/releases/25.12.0/packages/aarch64_generic
           TGT=https://downloads.openwrt.org/releases/25.12.0/targets/rockchip/armv8/packages
-          docker run --rm -v "$PWD/out:/out" -e PKGS="$PKGS" -e BASE="$BASE" -e TGT="$TGT" alpine:edge sh -c '
+          KMODDIR=$(curl -fsSL https://downloads.openwrt.org/releases/25.12.0/targets/rockchip/armv8/kmods/ | grep -oE 'href="[^"/]+/"' | head -1 | cut -d'"' -f2 | tr -d /)
+          echo "KMODDIR=$KMODDIR"; test -n "$KMODDIR"
+          KMODREPO="https://downloads.openwrt.org/releases/25.12.0/targets/rockchip/armv8/kmods/$KMODDIR/packages.adb"
+          docker run --rm -v "$PWD/out:/out" -e PKGS="$PKGS" -e BASE="$BASE" -e TGT="$TGT" -e KMODREPO="$KMODREPO" alpine:edge sh -c '
             set -u
             apk --version
             # OpenWrt 25.12 apk feeds are ADB indexes: repository must be
