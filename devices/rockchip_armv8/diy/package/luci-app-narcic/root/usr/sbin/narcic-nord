@@ -1,0 +1,510 @@
+#!/bin/sh
+# Narcic NordVPN full settings backend + Outline key check.
+# Token/credentials/configs live only on the router (chmod 600),
+# never in chat/source/logs. Nord public API: countries +
+# recommendations; account API with the user's own access token:
+# GET /v1/users/services/credentials (basic auth token:<token>)
+# returns service username/password + nordlynx_private_key.
+BASE=/etc/narcic
+PROF=$BASE/profiles
+ND=$PROF/nordvpn
+TMP=/tmp/narcic
+mkdir -p "$TMP" "$ND"; chmod 700 "$ND" 2>/dev/null
+API=https://api.nordvpn.com/v1
+log_e(){ /usr/sbin/narcic-ctl log-add "$1" nordvpn "$2" >/dev/null 2>&1 || true; }
+uget(){ uci -q get "narcic.main.$1" 2>/dev/null; }
+nord_curl(){ # $1 url $2 outfile [$3 curl-config]
+  _cfg=""; [ -n "$3" ] && _cfg="-K $3"
+  # v218: tunnel SOCKS first (only ports actually listening), direct last.
+  # Direct api.nordvpn.com is filtered and used to burn a 10s timeout on
+  # every Nord menu call, which made the whole menu feel slow.
+  for _p in 1818 1822 1819 1823 1824; do
+    _hex=$(printf '%04X' "$_p")
+    grep -qi ":$_hex " /proc/net/tcp 2>/dev/null || continue
+    curl -fsSL -A "Mozilla/5.0" --connect-timeout 5 --max-time 25 $_cfg --socks5-hostname 127.0.0.1:$_p -o "$2" "$1" 2>/dev/null && [ -s "$2" ] && return 0
+  done
+  curl -fsSL -A "Mozilla/5.0" --connect-timeout 4 --max-time 20 $_cfg -o "$2" "$1" 2>/dev/null && [ -s "$2" ] && return 0
+  return 1
+}
+nord_fresh(){ # $1 file $2 max-age-seconds
+  [ -s "$1" ] || return 1
+  _age=$(( $(date +%s) - $(date -r "$1" +%s 2>/dev/null || echo 0) ))
+  [ "$_age" -lt "$2" ]
+}
+nord_protocol(){ _p=$(uget nord_protocol); case "$_p" in nordlynx|openvpn_udp|openvpn_tcp|ikev2) echo "$_p";; *) echo nordlynx;; esac; }
+nord_tech(){ case "$(nord_protocol)" in nordlynx) echo wireguard_udp;; openvpn_udp) echo openvpn_udp;; openvpn_tcp) echo openvpn_tcp;; ikev2) echo ikev2;; esac; }
+nord_dns(){ _d=$(uget nord_dns); case "$_d" in ''|*[!0-9.]*) echo 103.86.96.100;; *) echo "$_d";; esac; }
+
+nord_scale_save(){ # $1 percent 70..160, stored on router, stays fixed
+  case "$1" in ''|*[!0-9]*) echo "Scale درست نیست"; return 1;; esac
+  _v="$1"; [ "$_v" -lt 70 ] && _v=70; [ "$_v" -gt 160 ] && _v=160
+  uci set narcic.main.nord_scale="$_v"; uci commit narcic
+  echo "اندازه منوی Nord روی $_v٪ ثابت شد"
+}
+nord_width_save(){ # $1 percent of page width 40..100
+  case "$1" in ''|*[!0-9]*) echo "عرض درست نیست"; return 1;; esac
+  _v="$1"; [ "$_v" -lt 40 ] && _v=40; [ "$_v" -gt 220 ] && _v=220
+  uci set narcic.main.nord_width="$_v"; uci commit narcic
+  echo "عرض منوی Nord روی $_v٪ صفحه ثابت شد"
+}
+nord_pos_save(){ # $1 x $2 y px offset, stored on router
+  case "$1" in ''|*[!0-9-]*) echo "موقعیت درست نیست"; return 1;; esac
+  case "$2" in ''|*[!0-9-]*) echo "موقعیت درست نیست"; return 1;; esac
+  uci set narcic.main.nord_pos_x="$1"; uci set narcic.main.nord_pos_y="$2"; uci commit narcic
+  echo "موقعیت منوی Nord روی مودم ثابت شد"
+}
+nord_account(){
+  _tok=0; [ -s "$ND/token.txt" ] && _tok=1
+  _cred=0; [ -s "$ND/credentials.json" ] && _cred=1
+  _exp=""; [ -s "$ND/account.json" ] && _exp=$(jq -r '.expiry // empty' "$ND/account.json" 2>/dev/null)
+  _wg=0; [ -s "$PROF/nordvpn.conf" ] && _wg=1
+  _ov=0; grep -qiE '^[[:space:]]*remote[[:space:]]' "$PROF/nordvpn/config.txt" 2>/dev/null && _ov=1
+  jq -nc --argjson tok $_tok --argjson cred $_cred --arg exp "$_exp" \
+    --arg proto "$(nord_protocol)" --arg dns "$(nord_dns)" \
+    --argjson auto "$(uget nord_auto | grep -q '^1$' && echo 1 || echo 0)" \
+    --argjson kill "$(uget kill_switch | grep -q '^1$' && echo 1 || echo 0)" \
+    --arg cid "$(uget nord_country_id)" --arg cc "$(uget nord_country_code)" \
+    --arg country "$(uget nord_country_name)" --arg city "$(uget nord_city)" \
+    --arg host "$(uget nord_hostname)" --arg sname "$(uget nord_server_name)" \
+    --argjson wg $_wg --argjson ov $_ov \
+    --argjson chain "$(uget nord_chain | grep -q '^1$' && echo 1 || echo 0)" \
+    --arg carrier "$(uget nord_carrier)" --arg scale "$(uget nord_scale)" --arg width "$(uget nord_width)" --arg posx "$(uget nord_pos_x)" --arg posy "$(uget nord_pos_y)" \
+    '{has_token:($tok==1),has_credentials:($cred==1),expiry:$exp,protocol:$proto,dns:$dns,
+      auto_connect:($auto==1),kill_switch:($kill==1),country_id:$cid,country_code:$cc,
+      country:$country,city:$city,hostname:$host,server_name:$sname,
+      configured_wg:($wg==1),configured_ovpn:($ov==1),chain:($chain==1),carrier:(if $carrier=="firefox" then "firefox" else "aether" end),scale:($scale|tonumber? // 100),width:($width|tonumber? // 0),pos_x:($posx|tonumber? // 0),pos_y:($posy|tonumber? // 0)}'
+}
+
+nord_token_save(){
+  _src=/tmp/narcic-nord-token.txt
+  _tok=$(tr -d ' \r\n\t' <"$_src" 2>/dev/null); rm -f "$_src"
+  [ ${#_tok} -ge 32 ] || { echo "توکن Nord درست نیست؛ Access Token را از Nord Account ← NordVPN ← Advanced settings ← Set up NordVPN manually بگیرید و فقط همین‌جا روی روتر بزنید"; return 1; }
+  _cfg=$TMP/nord-curl.cfg; printf 'user = "token:%s"\n' "$_tok" >"$_cfg"; chmod 600 "$_cfg"
+  if ! nord_curl "$API/users/services/credentials" "$TMP/nord-cred.json" "$_cfg"; then
+    rm -f "$TMP/nord-curl.cfg" "$TMP/nord-cred.json"
+    echo "Nord با این توکن جواب نداد؛ توکن را بررسی کنید یا اینترنت/موتور فعلی را چک کنید"; return 1
+  fi
+  _key=$(jq -r '.nordlynx_private_key // empty' "$TMP/nord-cred.json" 2>/dev/null)
+  _user=$(jq -r '.username // empty' "$TMP/nord-cred.json" 2>/dev/null)
+  if [ -z "$_key" ] && [ -z "$_user" ]; then
+    rm -f "$TMP/nord-curl.cfg" "$TMP/nord-cred.json"
+    echo "پاسخ Nord اعتبارنامه نداشت؛ اشتراک فعال است؟ توکن را دوباره بسازید"; return 1
+  fi
+  printf '%s' "$_tok" >"$ND/token.txt"; chmod 600 "$ND/token.txt"
+  jq '{username,password,nordlynx_private_key}' "$TMP/nord-cred.json" >"$ND/credentials.json"
+  chmod 600 "$ND/credentials.json"; rm -f "$TMP/nord-cred.json"
+  # Subscription expiry, tolerant parse; absence is shown honestly.
+  _exp=""
+  if nord_curl "$API/users/services" "$TMP/nord-svc.json" "$_cfg"; then
+    _exp=$(jq -r 'if type=="array" then (.[0].expires_at // .[0].expiry // .[0].service.expires_at // empty) else (.expires_at // .expiry // empty) end' "$TMP/nord-svc.json" 2>/dev/null)
+    rm -f "$TMP/nord-svc.json"
+  fi
+  rm -f "$TMP/nord-curl.cfg"
+  jq -nc --arg exp "$_exp" '{expiry:$exp}' >"$ND/account.json"; chmod 600 "$ND/account.json"
+  log_e INFO "nord account credentials saved on router (values not logged) expiry_known=$([ -n "$_exp" ] && echo 1 || echo 0)"
+  if [ -n "$_exp" ]; then echo "حساب Nord وصل شد ✓ پایان اشتراک: $_exp";
+  else echo "حساب Nord وصل شد ✓ اعتبارنامه NordLynx و OpenVPN روی روتر ذخیره شد"; fi
+}
+
+nord_countries(){ # $1 = force
+  if [ "$1" != "force" ] && nord_fresh "$ND/countries.json" 86400; then
+    cat "$ND/countries.json"; echo; return 0
+  fi
+  if nord_curl "$API/servers/countries" "$TMP/nord-countries-raw.json"; then
+    jq -c '[.[]|{id,name,code,serverCount,cities:[.cities[]?|{id,name,serverCount}]}]' \
+      "$TMP/nord-countries-raw.json" >"$TMP/nord-countries-new.json" 2>/dev/null
+    # Authoritative list in main modem memory: new countries are added,
+    # deleted countries are removed. A failed fetch keeps the old list.
+    if [ "$(jq 'length' "$TMP/nord-countries-new.json" 2>/dev/null || echo 0)" -gt 50 ]; then
+      jq -c 'sort_by(.name)' "$TMP/nord-countries-new.json" >"$ND/countries.json.tmp" 2>/dev/null
+    fi
+    rm -f "$TMP/nord-countries-new.json"
+    [ -s "$ND/countries.json.tmp" ] \
+      && mv "$ND/countries.json.tmp" "$ND/countries.json" && chmod 644 "$ND/countries.json"
+    rm -f "$TMP/nord-countries-raw.json"
+  fi
+  [ -s "$ND/countries.json" ] || { echo '{"error":"کشورهای Nord گرفته نشد؛ اینترنت را چک کنید"}'; return 1; }
+  cat "$ND/countries.json"; echo
+}
+
+nord_servers(){ # $1 country_id (may be empty = recommended) $2 = force
+  _cid="$1"; case "$_cid" in ''|*[!0-9]*) _cid="";; esac
+  _cache="$ND/servers-${_cid:-auto}-$(nord_tech).json"
+  if [ "$2" != "force" ] && nord_fresh "$_cache" 86400; then
+    cp "$_cache" "$ND/servers.json"; chmod 600 "$ND/servers.json"
+    jq -c 'map({name,hostname,load,city,code,ping:(.ping // null)})' "$_cache"; echo; return 0
+  fi
+  _tech=$(nord_tech)
+  _url="$API/servers/recommendations?filters%5Bservers_technologies%5D%5Bidentifier%5D=$_tech&limit=300"
+  [ -n "$_cid" ] && _url="$_url&filters%5Bcountry_id%5D=$_cid"
+  if nord_curl "$_url" "$TMP/nord-servers-raw.json"; then
+    jq -c --argjson cid "${_cid:-0}" '[.[]|{name,hostname,station,load,
+      city:(.locations[0].country.city.name // ""),
+      country:(.locations[0].country.name // ""),
+      code:(.locations[0].country.code // ""),
+      country_id:(.locations[0].country.id // 0),
+      public_key:([.technologies[]?|select(.identifier=="wireguard_udp")|.metadata[]?|select(.name=="public_key")|.value][0] // "")}
+      | select($cid==0 or .country_id==$cid)] | sort_by(.load)' \
+      "$TMP/nord-servers-raw.json" >"$TMP/nord-servers-new.json" 2>/dev/null
+    rm -f "$TMP/nord-servers-raw.json"
+    # Never overwrite a good list with an empty/wrong-country answer.
+    if [ -s "$TMP/nord-servers-new.json" ] && [ "$(jq 'length' "$TMP/nord-servers-new.json" 2>/dev/null || echo 0)" -gt 0 ]; then
+      # Refresh merges into the saved cache (new row wins); a failed or
+      # partial refresh never deletes previously fetched servers.
+      if [ -s "$_cache" ]; then
+        # New servers added, deleted servers removed, ping of survivors kept.
+        jq -sc '(.[0]|map({key:.hostname,value:.ping})|from_entries) as $p
+          | .[1] | map(.ping=(.ping // $p[.hostname] // null)) | sort_by(.load)' \
+          "$_cache" "$TMP/nord-servers-new.json" >"$TMP/nord-servers-merged.json" 2>/dev/null \
+          && mv "$TMP/nord-servers-merged.json" "$TMP/nord-servers-new.json"
+      fi
+      mv "$TMP/nord-servers-new.json" "$_cache"; chmod 600 "$_cache"
+      cp "$_cache" "$ND/servers.json"; chmod 600 "$ND/servers.json"
+      jq -c 'map({name,hostname,load,city,code,ping:(.ping // null)})' "$_cache"; echo; return 0
+    fi
+    rm -f "$TMP/nord-servers-new.json"
+  fi
+  if [ -s "$_cache" ]; then
+    cp "$_cache" "$ND/servers.json"; chmod 600 "$ND/servers.json"
+    jq -c 'map({name,hostname,load,city,code,ping:(.ping // null)})' "$_cache"; echo; return 0
+  fi
+  echo '{"error":"سرورهای این کشور گرفته نشد؛ اول یک موتور/زنجیره را وصل کنید و دوباره روی کشور بزنید"}'
+  return 1
+}
+
+nord_row(){ # $1 hostname -> row json, fast path first (main-memory lists)
+  _cid=$(uget nord_country_id)
+  for _f in "$ND/servers-$_cid-$(nord_tech).json" "$ND/servers-$_cid-wireguard_udp.json" "$ND/servers.json"; do
+    [ -s "$_f" ] || continue
+    _r=$(jq -c --arg h "$1" '.[]|select(.hostname==$h)' "$_f" 2>/dev/null | head -1)
+    [ -n "$_r" ] && { printf '%s' "$_r"; return 0; }
+  done
+  _r="" 
+  if [ -z "$_r" ]; then
+    for _f in "$ND"/servers-*.json; do
+      [ -s "$_f" ] || continue
+      _r=$(jq -c --arg h "$1" '.[]|select(.hostname==$h)' "$_f" 2>/dev/null | head -1)
+      [ -n "$_r" ] && break
+    done
+  fi
+  printf '%s' "$_r"
+}
+
+nord_fetch_all_servers(){ # ALL protocols, persistent main modem memory (/etc/narcic/profiles/nordvpn on overlay SD)
+  _grand=0; _oktech=""; _failtech=""
+  for _tech in wireguard_udp openvpn_udp openvpn_tcp ikev2; do
+    _url="$API/servers?filters%5Bservers_technologies%5D%5Bidentifier%5D=$_tech&limit=10000"
+    if ! nord_curl "$_url" "$TMP/nord-all-raw.json"; then _failtech="$_failtech $_tech"; continue; fi
+    jq -c '[.[]|{name,hostname,station,load,
+      city:(.locations[0].country.city.name // ""),
+      country:(.locations[0].country.name // ""),
+      code:(.locations[0].country.code // ""),
+      country_id:(.locations[0].country.id // 0),
+      public_key:([.technologies[]?|select(.identifier=="wireguard_udp")|.metadata[]?|select(.name=="public_key")|.value][0] // "")}]' \
+      "$TMP/nord-all-raw.json" >"$TMP/nord-all-slim.json" 2>/dev/null
+    rm -f "$TMP/nord-all-raw.json"
+    _total=$(jq 'length' "$TMP/nord-all-slim.json" 2>/dev/null || echo 0)
+    if [ "$_total" -le 0 ]; then rm -f "$TMP/nord-all-slim.json"; _failtech="$_failtech $_tech"; continue; fi
+    _seen=""
+    for _cid in $(jq -r '[.[].country_id]|unique[]' "$TMP/nord-all-slim.json"); do
+      _cache="$ND/servers-$_cid-$_tech.json"; _seen="$_seen $_cid"
+      jq -c --argjson cid "$_cid" '[.[]|select(.country_id==$cid)]|sort_by(.load)' "$TMP/nord-all-slim.json" >"$TMP/nord-one.json"
+      if [ -s "$_cache" ]; then
+        # Update only: new servers added, deleted servers removed,
+        # saved ping of surviving servers kept in main memory.
+        jq -sc '(.[0]|map({key:.hostname,value:.ping})|from_entries) as $p
+          | .[1] | map(.ping=(.ping // $p[.hostname] // null)) | sort_by(.load)' \
+          "$_cache" "$TMP/nord-one.json" >"$TMP/nord-merged.json" 2>/dev/null \
+          && mv "$TMP/nord-merged.json" "$TMP/nord-one.json"
+      fi
+      mv "$TMP/nord-one.json" "$_cache"; chmod 600 "$_cache"
+    done
+    # Countries that no longer have this protocol: remove their list file.
+    for _f in "$ND"/servers-*-"$_tech".json; do
+      [ -e "$_f" ] || continue
+      _base=$(basename "$_f"); _cid=$(printf '%s' "$_base" | sed -e 's/^servers-//' -e "s/-$_tech\\.json$//")
+      case " $_seen " in *" $_cid "*) ;; *) rm -f "$_f";; esac
+    done
+    rm -f "$TMP/nord-all-slim.json"
+    _grand=$((_grand+_total)); _oktech="$_oktech $_tech:$_total"
+    log_e INFO "nord servers stored in main memory tech=$_tech total=$_total"
+  done
+  sync
+  _countries=$(ls "$ND"/servers-*-wireguard_udp.json 2>/dev/null | wc -l)
+  if [ -n "$_oktech" ]; then
+    jq -nc --argjson total "$_grand" --argjson countries "$_countries" --arg ok "$_oktech" --arg fail "$_failtech" \
+      '{ok:1,total:$total,countries:$countries,protocols:$ok,failed:$fail}'
+  else
+    echo '{"error":"همه سرورها گرفته نشد؛ لیست قبلی در حافظه اصلی حفظ شد"}'; return 1
+  fi
+}
+nord_ping_all(){ # $1 country_id -> real parallel ping, saved into cache, sorted fastest first
+  _cid="$1"; case "$_cid" in ''|*[!0-9]*) _cid="";; esac
+  _cache="$ND/servers-${_cid:-auto}-$(nord_tech).json"
+  [ -s "$_cache" ] || { echo '{"error":"اول لیست سرورهای این کشور را بگیرید"}'; return 1; }
+  jq -r '.[]|"\(.hostname) \(.station)"' "$_cache" >"$TMP/nord-ping-list.txt"
+  : >"$TMP/nord-ping-out.txt"
+  _n=0
+  while read -r _h _st; do
+    ( _ms=$(ping -c 1 -W 2 "$_st" 2>/dev/null | sed -n 's/.*time[=<]\([0-9.]*\) ms.*/\1/p' | head -1)
+      [ -n "$_ms" ] && echo "$_h $_ms" >>"$TMP/nord-ping-out.txt" ) &
+    _n=$((_n+1)); [ $((_n % 24)) -eq 0 ] && wait
+  done <"$TMP/nord-ping-list.txt"
+  wait
+  _pings=$(jq -Rsc 'split("\n")|map(select(length>0)|split(" ")|{key:.[0],value:(.[1]|tonumber)})|from_entries' "$TMP/nord-ping-out.txt")
+  jq -c --argjson p "$_pings" 'map(.ping=($p[.hostname] // .ping // null))
+    | sort_by(if .ping==null then 999999 else .ping end)' "$_cache" >"$TMP/nord-ping-merged.json" \
+    && mv "$TMP/nord-ping-merged.json" "$_cache" && chmod 600 "$_cache"
+  cp "$_cache" "$ND/servers.json"; chmod 600 "$ND/servers.json"
+  jq -c 'map({name,hostname,load,city,code,ping:(.ping // null)})' "$_cache"; echo
+}
+nord_ping(){ # $1 hostname -> real ICMP ping to its station IP
+  _st=$(nord_row "$1" | jq -r '.station // empty' 2>/dev/null)
+  [ -n "$_st" ] || { echo '{"ok":0,"error":"سرور در لیست نیست؛ اول لیست را تازه کنید"}'; return 1; }
+  _out=$(ping -c 2 -W 2 "$_st" 2>/dev/null)
+  _ms=$(printf '%s' "$_out" | sed -n 's/.*time[=<]\([0-9.]*\) ms.*/\1/p' | head -1)
+  if [ -n "$_ms" ]; then jq -nc --arg h "$1" --argjson ms "$_ms" '{ok:1,hostname:$h,ms:$ms}';
+  else jq -nc --arg h "$1" '{ok:0,hostname:$h,error:"ping جواب نداد"}'; fi
+}
+
+nord_generate(){ # uses UCI selection + protocol; writes real config
+  _host=$(uget nord_hostname); [ -n "$_host" ] || { echo "اول یک سرور Nord انتخاب کنید"; return 1; }
+  [ -s "$ND/credentials.json" ] || { echo "اول Access Token حساب Nord را روی روتر بزنید تا اعتبارنامه گرفته شود"; return 1; }
+  _row=$(nord_row "$_host")
+  [ -n "$_row" ] || { echo "سرور انتخابی در لیست تازه نیست؛ لیست سرورها را تازه کنید و دوباره انتخاب کنید"; return 1; }
+  _station=$(printf '%s' "$_row" | jq -r .station)
+  _proto=$(nord_protocol); _dns=$(nord_dns)
+  mkdir -p "$ND"; chmod 700 "$ND"
+  if [ "$_proto" = nordlynx ]; then
+    _priv=$(jq -r '.nordlynx_private_key // empty' "$ND/credentials.json")
+    _pub=$(printf '%s' "$_row" | jq -r '.public_key // empty')
+    [ -n "$_priv" ] && [ -n "$_pub" ] || { echo "کلید NordLynx این سرور/حساب پیدا نشد"; return 1; }
+    { echo "[Interface]"; echo "PrivateKey = $_priv"; echo "Address = 10.5.0.2/32"
+      echo "DNS = $_dns"; echo "MTU = 1280"; echo ""
+      echo "[Peer]"; echo "PublicKey = $_pub"
+      echo "Endpoint = $_station:51820"
+      echo "AllowedIPs = 0.0.0.0/0, ::/0"; echo "PersistentKeepalive = 25"
+    } >"$PROF/nordvpn.conf.tmp"
+    chmod 600 "$PROF/nordvpn.conf.tmp"; mv "$PROF/nordvpn.conf.tmp" "$PROF/nordvpn.conf"
+    cp "$PROF/nordvpn.conf" "$ND/config.txt"; chmod 600 "$ND/config.txt"
+    log_e INFO "nordlynx config generated for selected server (keys not logged)"
+    echo "کانفیگ NordLynx برای $_host ساخته و روی روتر ذخیره شد"
+  elif [ "$_proto" = ikev2 ]; then
+    _user=$(jq -r '.username // empty' "$ND/credentials.json")
+    _pass=$(jq -r '.password // empty' "$ND/credentials.json")
+    [ -n "$_user" ] && [ -n "$_pass" ] || { echo "نام کاربری/رمز سرویس Nord در اعتبارنامه نیست"; return 1; }
+    mkdir -p "$PROF/ikev2" /etc/swanctl/x509ca
+    # Router DNS may return a fake-IP for the hostname; IKE needs the real station IP.
+    _station=""
+    if nord_curl "https://api.nordvpn.com/v1/servers?filters%5Bhostname%5D=$_host&limit=1" "$TMP/nord-station.json"; then
+      _station=$(jq -r '.[0].station // empty' "$TMP/nord-station.json" 2>/dev/null)
+    fi
+    case "$_station" in ''|*[!0-9.]*) _station="$_host";; esac
+    if [ ! -s /etc/swanctl/x509ca/nord-root.der ]; then
+      nord_curl "https://downloads.nordcdn.com/certificates/root.der" /etc/swanctl/x509ca/nord-root.der \
+        || { echo "گواهی ریشه Nord برای IKEv2 گرفته نشد؛ موتور فعلی را وصل نگه دارید و دوباره بزنید"; return 1; }
+    fi
+    { echo "server=$_station"; echo "username=$_user"; echo "password=$_pass"; echo "remote_id=$_host"; } >"$PROF/ikev2/config.txt.tmp"
+    chmod 600 "$PROF/ikev2/config.txt.tmp"; mv "$PROF/ikev2/config.txt.tmp" "$PROF/ikev2/config.txt"
+    cp "$PROF/ikev2/config.txt" "$ND/config.txt"; chmod 600 "$ND/config.txt"
+    rm -f "$PROF/nordvpn.conf"
+    log_e INFO "nord ikev2 config saved for selected server (credentials not logged)"
+    echo "کانفیگ IKEv2 برای $_host روی روتر ذخیره شد"
+  else
+    _kind=udp; [ "$_proto" = openvpn_tcp ] && _kind=tcp
+    _url="https://downloads.nordcdn.com/configs/files/ovpn_$_kind/servers/$_host.${_kind}_2.6.ovpn"
+    if ! nord_curl "$_url" "$TMP/nord.ovpn" || ! grep -qiE '^[[:space:]]*remote[[:space:]]' "$TMP/nord.ovpn"; then
+      _url="https://downloads.nordcdn.com/configs/files/ovpn_$_kind/servers/$_host.$_kind.ovpn"
+      nord_curl "$_url" "$TMP/nord.ovpn" && grep -qiE '^[[:space:]]*remote[[:space:]]' "$TMP/nord.ovpn" \
+        || { rm -f "$TMP/nord.ovpn"; echo "فایل OpenVPN این سرور از Nord گرفته نشد؛ موتور فعلی را وصل نگه دارید و دوباره بزنید"; return 1; }
+    fi
+    _user=$(jq -r '.username // empty' "$ND/credentials.json")
+    _pass=$(jq -r '.password // empty' "$ND/credentials.json")
+    [ -n "$_user" ] && [ -n "$_pass" ] || { rm -f "$TMP/nord.ovpn"; echo "نام کاربری/رمز سرویس Nord در اعتبارنامه نیست"; return 1; }
+    grep -viE '^[[:space:]]*auth-user-pass' "$TMP/nord.ovpn" >"$ND/config.txt.tmp"
+    { echo "username=$_user"; echo "password=$_pass"; } >>"$ND/config.txt.tmp"
+    chmod 600 "$ND/config.txt.tmp"; mv "$ND/config.txt.tmp" "$ND/config.txt"
+    rm -f "$TMP/nord.ovpn" "$PROF/nordvpn.conf"
+    log_e INFO "nord openvpn $_kind config fetched+saved for selected server (credentials not logged)"
+    echo "کانفیگ OpenVPN ($_kind) برای $_host گرفته و روی روتر ذخیره شد"
+  fi
+}
+
+nord_generate_fast(){ # save must be instant; config download runs in background
+  if [ "$(nord_protocol)" = nordlynx ]; then nord_generate; return $?; fi
+  ( nord_generate >/tmp/narcic/nord-gen-bg.log 2>&1 ) &
+  echo "در حافظه اصلی مودم ذخیره شد ✓ کانفیگ پروتکل در پس‌زمینه آماده می‌شود"
+}
+nord_select(){ # $1 hostname
+  _row=$(nord_row "$1")
+  [ -n "$_row" ] || { echo "این سرور در لیست نیست؛ لیست را تازه کنید"; return 1; }
+  uci set narcic.main.nord_hostname="$(printf '%s' "$_row"|jq -r .hostname)"
+  uci set narcic.main.nord_server_name="$(printf '%s' "$_row"|jq -r .name)"
+  uci set narcic.main.nord_city="$(printf '%s' "$_row"|jq -r .city)"
+  uci set narcic.main.nord_country_name="$(printf '%s' "$_row"|jq -r .country)"
+  uci set narcic.main.nord_country_code="$(printf '%s' "$_row"|jq -r .code)"
+  uci set narcic.main.nord_country_id="$(printf '%s' "$_row"|jq -r .country_id)"
+  uci commit narcic; sync
+  nord_generate_fast
+}
+
+nord_settings_save(){
+  _src=/tmp/narcic-nord.txt; [ -s "$_src" ] || { echo "تنظیم خالی است"; return 1; }
+  _proto=$(sed -n 's/^protocol=//p' "$_src"|head -1|tr -d '\r ')
+  _dns=$(sed -n 's/^dns=//p' "$_src"|head -1|tr -d '\r ')
+  _auto=$(sed -n 's/^auto=//p' "$_src"|head -1|tr -d '\r ')
+  _kill=$(sed -n 's/^kill=//p' "$_src"|head -1|tr -d '\r ')
+  _cid=$(sed -n 's/^country_id=//p' "$_src"|head -1|tr -d '\r ')
+  _chain=$(sed -n 's/^chain=//p' "$_src"|head -1|tr -d '\r ')
+  _carrier=$(sed -n 's/^carrier=//p' "$_src"|head -1|tr -d '\r ')
+  rm -f "$_src"
+  case "$_proto" in nordlynx|openvpn_udp|openvpn_tcp|ikev2) uci set narcic.main.nord_protocol="$_proto";; *) echo "پروتکل Nord درست نیست"; return 1;; esac
+  case "$_dns" in '' ) ;; *[!0-9.]* ) echo "DNS باید آی‌پی باشد"; return 1;; *) uci set narcic.main.nord_dns="$_dns";; esac
+  case "$_auto" in 0|1) uci set narcic.main.nord_auto="$_auto";; esac
+  case "$_cid" in ''|*[!0-9]*) ;; *) uci set narcic.main.nord_country_id="$_cid";; esac
+  case "$_chain" in 0|1) uci set narcic.main.nord_chain="$_chain";; esac
+  case "$_carrier" in aether|firefox) uci set narcic.main.nord_carrier="$_carrier";; tor) uci set narcic.main.nord_carrier=aether;; esac
+  uci commit narcic
+  case "$_kill" in 0|1)
+    if [ "$(uget kill_switch)" != "$_kill" ]; then /usr/sbin/narcic-ctl killswitch-toggle >/dev/null 2>&1; fi;;
+  esac
+  # Regenerate config so protocol/DNS really apply to the saved server.
+  if [ -n "$(uget nord_hostname)" ] && [ -s "$ND/credentials.json" ]; then
+    nord_generate_fast >/dev/null
+  fi
+  sync
+  log_e INFO "nord settings saved protocol=$_proto auto=$_auto kill=$_kill chain=$_chain carrier=$_carrier"
+  echo "تنظیمات Nord ذخیره شد؛ پروتکل: $_proto"
+}
+
+outline_check(){
+  _f=${1:-$PROF/outline/config.txt}
+  [ -s "$_f" ] || { echo '{"ok":0,"error":"کلید Outline ذخیره نشده"}'; return 1; }
+  _key=$(head -1 "$_f" | tr -d '\r' | sed 's/^[ \t]*//;s/[ \t]*$//')
+  case "$_key" in
+    ss://*)
+      _frag=$(/usr/lib/narcic/ss2singbox.sh "$_key" outline singbox 2>/dev/null) \
+        || { echo '{"ok":0,"error":"کلید ss:// خراب است؛ کلید کامل را از Outline کپی کنید"}'; return 1; }
+      printf '%s' "$_frag" | jq -c '{ok:1,kind:"ss",server:.server,port:.server_port,method:.method}'
+      ;;
+    ssconf://*)
+      _url=$(printf '%s' "$_key" | sed 's|^ssconf://||')
+      case "$_url" in http://*|https://*) ;; *) _url="https://$_url";; esac
+      nord_curl "$_url" "$TMP/outline-ssconf.json" \
+        || { echo '{"ok":0,"error":"تنظیمات ssconf از سرور خودش گرفته نشد؛ کلید/اینترنت را چک کنید"}'; return 1; }
+      _ak=$(jq -r '.accessKey // .access_key // empty' "$TMP/outline-ssconf.json" 2>/dev/null)
+      if [ -n "$_ak" ]; then
+        _frag=$(/usr/lib/narcic/ss2singbox.sh "$_ak" outline singbox 2>/dev/null) \
+          || { rm -f "$TMP/outline-ssconf.json"; echo '{"ok":0,"error":"کلیدی که ssconf برگرداند خراب است"}'; return 1; }
+        rm -f "$TMP/outline-ssconf.json"
+        printf '%s' "$_frag" | jq -c '{ok:1,kind:"ssconf",server:.server,port:.server_port,method:.method}'
+      else
+        jq -e '.server and .server_port and .password and .method' "$TMP/outline-ssconf.json" >/dev/null 2>&1 \
+          || { rm -f "$TMP/outline-ssconf.json"; echo '{"ok":0,"error":"پاسخ ssconf تنظیمات Shadowsocks نداشت"}'; return 1; }
+        jq -c '{ok:1,kind:"ssconf",server:.server,port:.server_port,method:.method}' "$TMP/outline-ssconf.json"
+        rm -f "$TMP/outline-ssconf.json"
+      fi
+      ;;
+    *) echo '{"ok":0,"error":"کلید Outline باید ss:// یا ssconf:// باشد"}'; return 1;;
+  esac
+}
+
+# Outline built-in sources, exactly as Valid NarcicGateway
+# OutlineModels.kt OutlineSources.BUILT_IN + OutlineSyncClient.kt:
+# Shadowmere API, then public GitHub ss lists. Personal ss/ssconf
+# keys stay separate. Public servers are third-party (source notice).
+OD=$PROF/outline
+outline_sync(){
+  mkdir -p "$OD"; chmod 700 "$OD"
+  _all=$TMP/outline-all.tsv; : >"$_all"
+  # Shadowmere: /api/proxies/?is_active=true&page=N (first 10 pages)
+  _page=1; _shadow=0
+  while [ $_page -le 10 ]; do
+    if nord_curl "https://shadowmere.xyz/api/proxies/?is_active=true&page=$_page" "$TMP/shadow.json"; then
+      _n=$(jq -r '.results[]? | [.url, (.location // "Shadowmere"), (.location_country_code // "")] | @tsv' "$TMP/shadow.json" 2>/dev/null | \
+        awk -F '\t' '{print $1"\tshadowmere\t"$2"\t"$3}' >>"$_all"; jq '.results|length' "$TMP/shadow.json" 2>/dev/null)
+      case "${_n:-0}" in ''|0) break;; *) _shadow=$((_shadow+_n));; esac
+    else break; fi
+    _page=$((_page+1))
+  done
+  rm -f "$TMP/shadow.json"
+  # GitHub public ss lists from OutlineSources.BUILT_IN
+  for _src in \
+    "openray|https://raw.githubusercontent.com/sakha1370/OpenRay/main/output/kind/ss.txt" \
+    "forcerun|https://raw.githubusercontent.com/F0rc3Run/F0rc3Run/main/splitted-by-protocol/shadowsocks.txt" \
+    "barryfar|https://raw.githubusercontent.com/barry-far/V2ray-Config/main/Splitted-By-Protocol/ss.txt" \
+    "epodonios|https://raw.githubusercontent.com/Epodonios/v2ray-configs/main/Splitted-By-Protocol/ss.txt" \
+    "ebrasha|https://raw.githubusercontent.com/ebrasha/free-v2ray-public-list/main/ss_configs.txt" \
+    "mahdibland|https://raw.githubusercontent.com/mahdibland/ShadowsocksAggregator/master/sub/splitted/ss.txt"
+  do
+    _id=${_src%%|*}; _url=${_src#*|}
+    if nord_curl "$_url" "$TMP/sslist.txt"; then
+      grep -i '^ss://' "$TMP/sslist.txt" 2>/dev/null | head -300 | \
+        awk -v s="$_id" '{print $0"\t"s"\t\t"}' >>"$_all"
+    fi
+    rm -f "$TMP/sslist.txt"
+  done
+  [ -s "$_all" ] || { echo "منابع Outline جواب ندادند؛ اینترنت/موتور فعلی را چک کنید"; return 1; }
+  # Dedupe by uri, cap 800, build servers.json (uri stays on router).
+  awk -F '\t' '!seen[$1]++' "$_all" | head -800 >"$TMP/outline-dedup.tsv"
+  jq -Rn '[inputs | split("\t") | select(length>=2) |
+    {uri:.[0], source:.[1], name:(.[2] // ""), code:(.[3] // "")} |
+    .hostport = (.uri | split("#")[0] | split("?")[0] |
+      if contains("@") then split("@") | last else "" end) |
+    .server = (.hostport | split(":") | .[0:-1] | join(":")) |
+    .port = ((.hostport | split(":") | last | tonumber?) // 0) |
+    select(.server != "" and .port > 0) | del(.hostport)] |
+    to_entries | map(.value + {id:(.key|tostring)})' \
+    "$TMP/outline-dedup.tsv" >"$OD/servers.json.tmp" 2>/dev/null
+  _total=$(jq 'length' "$OD/servers.json.tmp" 2>/dev/null || echo 0)
+  if [ "${_total:-0}" -gt 0 ]; then
+    mv "$OD/servers.json.tmp" "$OD/servers.json"; chmod 600 "$OD/servers.json"
+  else
+    rm -f "$OD/servers.json.tmp"; echo "سرور سالمی از منابع Outline خوانده نشد"; return 1
+  fi
+  rm -f "$_all" "$TMP/outline-dedup.tsv"
+  log_e INFO "outline sources synced total=$_total shadowmere=$_shadow (keys not logged)"
+  echo "منابع Outline همگام شد: $_total سرور (Shadowmere: $_shadow)"
+}
+outline_servers(){
+  [ -s "$OD/servers.json" ] || { echo '{"error":"هنوز همگام نشده؛ دکمه همگام‌سازی منابع را بزنید","servers":[]}'; return 1; }
+  jq -c '{total:length,servers:(.[0:150]|map(del(.uri)))}' "$OD/servers.json"; echo
+}
+outline_select(){
+  _uri=$(jq -r --arg id "$1" '.[]|select(.id==$id)|.uri' "$OD/servers.json" 2>/dev/null | head -1)
+  [ -n "$_uri" ] || { echo "این سرور در لیست نیست؛ همگام‌سازی کنید"; return 1; }
+  printf '%s' "$_uri" >/tmp/narcic-engine.txt
+  /usr/sbin/narcic-engines save outline
+}
+outline_ping(){
+  _row=$(jq -c --arg id "$1" '.[]|select(.id==$id)' "$OD/servers.json" 2>/dev/null | head -1)
+  [ -n "$_row" ] || { echo '{"ok":0,"error":"سرور در لیست نیست"}'; return 1; }
+  _srv=$(printf '%s' "$_row"|jq -r .server); _port=$(printf '%s' "$_row"|jq -r .port)
+  _t=$(curl -s -o /dev/null --connect-timeout 4 --max-time 5 -w '%{time_connect}' "http://$_srv:$_port/" 2>/dev/null)
+  case "$_t" in ''|0|0.000000) echo '{"ok":0,"error":"TCP ping جواب نداد"}';;
+    *) jq -nc --argjson ms "$(printf '%s' "$_t" | awk '{printf "%d", $1*1000}')" '{ok:1,ms:$ms}';; esac
+}
+
+case "$1" in
+  nord-account) nord_account; echo;;
+  nord-token-save) nord_token_save;;
+  nord-countries) nord_countries "$2";;
+  nord-servers) nord_servers "$2" "$3";;
+  nord-scale-save) nord_scale_save "$2";;
+  nord-fetch-all-servers) nord_fetch_all_servers;;
+  nord-ping-all) nord_ping_all "$2";;
+  nord-width-save) nord_width_save "$2";;
+  nord-pos-save) nord_pos_save "$2" "$3";;
+  nord-ping) nord_ping "$2";;
+  nord-select) nord_select "$2";;
+  nord-generate) nord_generate;;
+  nord-settings-save) nord_settings_save;;
+  nord-fetch-all) nord_countries >/dev/null && nord_servers "$(uget nord_country_id)" >/dev/null && echo "لیست کشورها و سرورهای Nord تازه شد";;
+  outline-check) outline_check;;
+  outline-validate-file) outline_check /tmp/narcic-engine.txt;;
+  outline-sync) outline_sync;;
+  outline-servers) outline_servers;;
+  outline-select) outline_select "$2";;
+  outline-ping) outline_ping "$2";;
+  *) echo "usage: narcic-nord nord-account|nord-token-save|nord-countries|nord-servers|nord-ping|nord-select|nord-settings-save|outline-check" >&2; exit 1;;
+esac
