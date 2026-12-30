@@ -155,7 +155,7 @@ xray_connected(){ port_open && [ -n "$(xray_pid)" ]; }
 ff_connected(){ [ -f /tmp/narcic/ff-active ] && netstat -lnt 2>/dev/null | grep -q '127.0.0.1:1823'; }
 extra_connected(){ [ -s /tmp/narcic/active-engine ] && [ -s /tmp/narcic/active-socks-port ] && netstat -lnt 2>/dev/null | grep -q "127.0.0.1:$(cat /tmp/narcic/active-socks-port)"; }
 connected_any(){ connected || xray_connected || ff_connected || extra_connected; }
-dashboard_engine(){ _e=$(uci_get dashboard_engine); case "$_e" in urnetwork|xray|windscribe|tor|psiphon|auto|firefox|lantern|nordvpn|amneziawg|anytls|xhttp-reality|geph|proton|outline|openconnect|ikev2) echo "$_e";; *) echo aether;; esac; }
+dashboard_engine(){ _e=$(uci_get dashboard_engine); case "$_e" in urnetwork|xray|windscribe|tor|psiphon|auto|firefox|lantern|nordvpn|amneziawg|anytls|xhttp-reality|geph|proton|outline|openconnect|ikev2|openvpn) echo "$_e";; *) echo aether;; esac; }
 
 # Real exit info refresh: Psiphon/Tor auto exits can move after connect,
 # so the connect-time exit_loc goes stale. Re-probe THROUGH the tunnel at
@@ -663,6 +663,237 @@ xray_sub_list(){ # [offset] [limit] paginated 200: full list exceeds ubus reply 
 xray_sub_status(){
   _n=0; [ -s /etc/narcic/profiles/xray-sub.txt ] && _n=$(grep -c . /etc/narcic/profiles/xray-sub.txt)
   echo "subscription url=$([ -n "$(uci_get xray_sub_url)" ] && echo set || echo empty) configs=$_n updated=$(uci_get xray_sub_updated)"
+}
+
+# ---- Clipboard auto-import (Reza 2026-12-30): paste any config, it is
+# detected and saved into its own section. Saving only: the current
+# connection/internet is never touched. Contents are never logged.
+clip_qp(){ printf '%s' "$1" | tr '&' '\n' | sed -n "s/^$2=//p" | head -1; }
+clip_urldec(){ printf '%s' "$1" | sed 's/+/ /g;s/%/\\x/g' | xargs -0 printf '%b' 2>/dev/null || printf '%s' "$1"; }
+clip_b64d(){ printf '%s' "$1" | tr '_-' '/+' | tr -d ' \t\r\n' | awk '{s=$0;while(length(s)%4)s=s"=";print s}' | base64 -d 2>/dev/null; }
+clip_engine_save(){ # engine ; text already in $CLIP_SRC
+  cp "$CLIP_SRC" /tmp/narcic-engine.txt; chmod 600 /tmp/narcic-engine.txt
+  /usr/sbin/narcic-engines save "$1"
+}
+clip_xray_append(){ # link ; append to configs list if new
+  mkdir -p /etc/narcic/profiles; touch /etc/narcic/profiles/xray-sub.txt; chmod 600 /etc/narcic/profiles/xray-sub.txt
+  grep -qxF "$1" /etc/narcic/profiles/xray-sub.txt 2>/dev/null || printf '%s\n' "$1" >> /etc/narcic/profiles/xray-sub.txt
+  uci set "narcic.main.xray_sub_count=$(grep -c . /etc/narcic/profiles/xray-sub.txt)"; uci commit narcic
+}
+clip_xray_set_current(){ # link proto addr port userid net sec sni fp pbk sid path host mode flow enc obfs ss_method
+  uci set narcic.main.xray_link="$1"; uci set narcic.main.xray_protocol="$2"
+  uci set narcic.main.xray_address="$3"; uci set narcic.main.xray_port="$4"
+  uci set narcic.main.xray_userid="$5"; uci set narcic.main.xray_network="$6"
+  uci set narcic.main.xray_security="$7"; uci set narcic.main.xray_sni="$8"
+  uci set narcic.main.xray_fingerprint="$9"; shift 9
+  uci set narcic.main.xray_public_key="$1"; uci set narcic.main.xray_short_id="$2"
+  uci set narcic.main.xray_path="$3"; uci set narcic.main.xray_host="$4"
+  uci set narcic.main.xray_mode="$5"; uci set narcic.main.xray_flow="$6"
+  uci set narcic.main.xray_encryption="$7"; uci set narcic.main.xray_obfs="$8"
+  uci set narcic.main.xray_ss_method="$9"; uci commit narcic
+}
+clip_link(){ # single link line; echoes Persian result; rc!=0 invalid
+  _link=$1; _scheme=${_link%%://*}; _rest=${_link#*://}; _rest=${_rest%%#*}
+  _query=""; case "$_rest" in *'?'*) _query=${_rest#*'?'}; _rest=${_rest%%'?'*};; esac
+  _ui=""; _hp=$_rest; case "$_rest" in *@*) _ui=${_rest%@*}; _hp=${_rest##*@};; esac
+  _host=${_hp%:*}; _host=$(printf '%s' "$_host" | sed 's/^\[//;s/\]$//'); _port=${_hp##*:}
+  _type=$(clip_qp "$_query" type); [ -n "$_type" ] || _type=tcp
+  _sec=$(clip_qp "$_query" security); _sni=$(clip_urldec "$(clip_qp "$_query" sni)"); [ -n "$_sni" ] || _sni=$_host
+  _fp=$(clip_qp "$_query" fp)
+  case "$_scheme" in
+  anytls)
+    case "$_port" in ''|*[!0-9]*) echo "AnyTLS: پورت در لینک درست نیست؛ چیزی ذخیره نشد"; return 1;; esac
+    [ -n "$_host" ] && [ -n "$_ui" ] || { echo "AnyTLS: لینک ناقص است؛ چیزی ذخیره نشد"; return 1; }
+    printf '%s\n' "$_link" > "$CLIP_SRC"; clip_engine_save anytls >/dev/null || { echo "AnyTLS ذخیره نشد؛ چیزی عوض نشد"; return 1; }
+    echo "شناخته شد: AnyTLS — در بخش AnyTLS ذخیره شد ✓";;
+  vless)
+    case "$_port" in ''|*[!0-9]*) echo "VLESS: پورت در لینک درست نیست؛ چیزی ذخیره نشد"; return 1;; esac
+    [ -n "$_host" ] && [ -n "$_ui" ] || { echo "VLESS: لینک ناقص است؛ چیزی ذخیره نشد"; return 1; }
+    if [ "$_type" = xhttp ] && [ "$_sec" = reality ]; then
+      printf '%s\n' "$_link" > "$CLIP_SRC"; clip_engine_save xhttp-reality >/dev/null || { echo "XHTTP+REALITY ذخیره نشد؛ چیزی عوض نشد"; return 1; }
+      echo "شناخته شد: XHTTP + REALITY — در بخش XHTTP + REALITY ذخیره شد ✓"
+    else
+      clip_xray_append "$_link"
+      clip_xray_set_current "$_link" vless "$_host" "$_port" "$_ui" "$_type" "$_sec" "$_sni" "$_fp" \
+        "$(clip_qp "$_query" pbk)" "$(clip_qp "$_query" sid)" "$(clip_urldec "$(clip_qp "$_query" path)")" \
+        "$(clip_urldec "$(clip_qp "$_query" host)")" "$(clip_qp "$_query" mode)" "$(clip_qp "$_query" flow)" \
+        "$(clip_qp "$_query" encryption)" "" ""
+      echo "شناخته شد: VLESS — در بخش Xray ذخیره و کانفیگ جاری شد ✓"
+    fi;;
+  trojan)
+    case "$_port" in ''|*[!0-9]*) echo "Trojan: پورت در لینک درست نیست؛ چیزی ذخیره نشد"; return 1;; esac
+    [ -n "$_host" ] && [ -n "$_ui" ] || { echo "Trojan: لینک ناقص است؛ چیزی ذخیره نشد"; return 1; }
+    clip_xray_append "$_link"
+    clip_xray_set_current "$_link" trojan "$_host" "$_port" "$(clip_urldec "$_ui")" "$_type" tls "$_sni" "$_fp" \
+      "" "" "$(clip_urldec "$(clip_qp "$_query" path)")" "$(clip_urldec "$(clip_qp "$_query" host)")" "" "" "" "" ""
+    echo "شناخته شد: Trojan — در بخش Xray ذخیره و کانفیگ جاری شد ✓";;
+  vmess)
+    _json=$(clip_b64d "$_rest")
+    _add=$(printf '%s' "$_json" | jq -r '.add // empty' 2>/dev/null)
+    _vport=$(printf '%s' "$_json" | jq -r '.port // empty' 2>/dev/null)
+    _vid=$(printf '%s' "$_json" | jq -r '.id // empty' 2>/dev/null)
+    [ -n "$_add" ] && [ -n "$_vid" ] || { echo "VMess: لینک خوانده نشد؛ چیزی ذخیره نشد"; return 1; }
+    case "$_vport" in ''|*[!0-9]*) _vport=443;; esac
+    _vnet=$(printf '%s' "$_json" | jq -r '.net // "tcp"'); _vtls=$(printf '%s' "$_json" | jq -r '.tls // ""')
+    _vsni=$(printf '%s' "$_json" | jq -r '.sni // .add'); _vpath=$(printf '%s' "$_json" | jq -r '.path // ""')
+    _vhost=$(printf '%s' "$_json" | jq -r '.host // ""')
+    clip_xray_append "$_link"
+    clip_xray_set_current "$_link" vmess "$_add" "$_vport" "$_vid" "$_vnet" "$_vtls" "$_vsni" "" \
+      "" "" "$_vpath" "$_vhost" "" "" "" "" ""
+    echo "شناخته شد: VMess — در بخش Xray ذخیره و کانفیگ جاری شد ✓";;
+  hysteria2|hy2|hysteria)
+    case "$_port" in ''|*[!0-9]*) echo "Hysteria2: پورت در لینک درست نیست؛ چیزی ذخیره نشد"; return 1;; esac
+    [ -n "$_host" ] && [ -n "$_ui" ] || { echo "Hysteria2: لینک ناقص است؛ چیزی ذخیره نشد"; return 1; }
+    clip_xray_append "$_link"
+    clip_xray_set_current "$_link" hysteria "$_host" "$_port" "$(clip_urldec "$_ui")" hysteria tls "$_sni" "$_fp" \
+      "" "" "" "" "" "" "" "$(clip_qp "$_query" obfs-password)" ""
+    echo "شناخته شد: Hysteria2 — در بخش Hysteria (Xray) ذخیره و کانفیگ جاری شد ✓";;
+  ssconf)
+    printf '%s\n' "$_link" > "$CLIP_SRC"
+    clip_engine_save outline >/dev/null || { echo "Outline: کلید ssconf پذیرفته نشد یا تنظیماتش گرفته نشد؛ چیزی عوض نشد"; return 1; }
+    echo "شناخته شد: Outline (ssconf) — در بخش Outline ذخیره شد ✓";;
+  ss|shadowsocks)
+    # ss:// is both an Outline access key and a Shadowsocks config:
+    # save to Outline when valid AND to the Xray configs list.
+    printf '%s\n' "$_link" > "$CLIP_SRC"
+    _ok_outline=0; clip_engine_save outline >/dev/null 2>&1 && _ok_outline=1
+    _dec=$(clip_b64d "$_ui"); _method=${_dec%%:*}; _pass=${_dec#*:}
+    case "$_port" in ''|*[!0-9]*) _port="";; esac
+    if [ -n "$_host" ] && [ -n "$_port" ] && [ -n "$_method" ] && [ "$_method" != "$_dec" ]; then
+      clip_xray_append "$_link"
+      clip_xray_set_current "$_link" shadowsocks "$_host" "$_port" "$_pass" tcp "" "$_host" "" \
+        "" "" "" "" "" "" "" "" "$_method"
+      if [ "$_ok_outline" = 1 ]; then echo "شناخته شد: Shadowsocks / Outline — در بخش Outline و لیست کانفیگ‌های Xray ذخیره شد ✓"
+      else echo "شناخته شد: Shadowsocks — در بخش Xray ذخیره و کانفیگ جاری شد ✓"; fi
+    elif [ "$_ok_outline" = 1 ]; then echo "شناخته شد: Outline — در بخش Outline ذخیره شد ✓"
+    else echo "Shadowsocks/Outline: لینک ss خوانده نشد؛ چیزی ذخیره نشد"; return 1; fi;;
+  socks|socks5|http|https)
+    clip_xray_append "$_link"
+    echo "شناخته شد: پروکسی $_scheme — در لیست کانفیگ‌های Xray ذخیره شد ✓";;
+  *) echo "این لینک شناخته نشد ($_scheme)؛ چیزی ذخیره نشد"; return 1;;
+  esac
+}
+clipboard_import(){
+  CLIP_SRC=/tmp/narcic-clipboard.txt; export CLIP_SRC
+  [ -s "$CLIP_SRC" ] || { echo "کلیپ‌بورد خالی است؛ اول کانفیگ را کپی کن یا در کادر بچسبان"; return 1; }
+  _sz=$(wc -c <"$CLIP_SRC" | tr -d ' ')
+  [ "$_sz" -le 2097152 ] || { echo "متن خیلی بزرگ است؛ چیزی ذخیره نشد"; rm -f "$CLIP_SRC"; return 1; }
+  tr -d '\r' <"$CLIP_SRC" >"$CLIP_SRC.n" && mv "$CLIP_SRC.n" "$CLIP_SRC"; chmod 600 "$CLIP_SRC"
+  # trim blank lines at both ends
+  sed -i -e 's/^[ \t]*$//' "$CLIP_SRC"
+  _first=$(grep -m1 . "$CLIP_SRC" | sed 's/^[ \t]*//;s/[ \t]*$//')
+  _nlinks=$(grep -cE '^(vless|vmess|trojan|ss|ssconf|shadowsocks|hysteria2|hy2|hysteria|anytls|socks|socks5)://' "$CLIP_SRC" || true)
+  # --- OpenVPN .ovpn ---
+  if grep -qiE '^[[:space:]]*remote[[:space:]]' "$CLIP_SRC" && { grep -qiE '^[[:space:]]*client[[:space:]]*$' "$CLIP_SRC" || grep -qiE '^[[:space:]]*dev[[:space:]]+tun' "$CLIP_SRC" || grep -q '<ca>' "$CLIP_SRC"; }; then
+    _out=$(clip_engine_save openvpn) || { echo "OpenVPN: کانفیگ پذیرفته نشد؛ چیزی عوض نشد"; rm -f "$CLIP_SRC"; return 1; }
+    log_add INFO clipboard "auto-import detected=openvpn saved section=openvpn (contents not logged)"
+    rm -f "$CLIP_SRC"; echo "شناخته شد: OpenVPN — در بخش OpenVPN ذخیره شد ✓ (اتصال فعلی دست نخورد)"; return 0
+  fi
+  # --- WireGuard / AmneziaWG .conf ---
+  if grep -qi '^\[Interface\]' "$CLIP_SRC" && grep -qi '^\[Peer\]' "$CLIP_SRC"; then
+    if grep -qiE '^[[:space:]]*Jc[[:space:]]*=' "$CLIP_SRC"; then
+      clip_engine_save amneziawg >/dev/null || { echo "AmneziaWG: کانفیگ پذیرفته نشد (Jc لازم است)؛ چیزی عوض نشد"; rm -f "$CLIP_SRC"; return 1; }
+      log_add INFO clipboard "auto-import detected=amneziawg saved section=amneziawg (contents not logged)"
+      rm -f "$CLIP_SRC"; echo "شناخته شد: AmneziaWG — در بخش AmneziaWG ذخیره شد ✓ (اتصال فعلی دست نخورد)"; return 0
+    fi
+    _priv=$(wg_field PrivateKey "$CLIP_SRC"); _pub=$(wg_field PublicKey "$CLIP_SRC"); _ep=$(wg_field Endpoint "$CLIP_SRC")
+    case "$_priv" in ???????????????????????????????????????????=) ;; *) echo "WireGuard: کلید خصوصی درست نیست؛ چیزی ذخیره نشد"; rm -f "$CLIP_SRC"; return 1;; esac
+    case "$_pub" in ???????????????????????????????????????????=) ;; *) echo "WireGuard: کلید عمومی درست نیست؛ چیزی ذخیره نشد"; rm -f "$CLIP_SRC"; return 1;; esac
+    case "$_ep" in *:*) ;; *) echo "WireGuard: Endpoint در کانفیگ نیست؛ چیزی ذخیره نشد"; rm -f "$CLIP_SRC"; return 1;; esac
+    mkdir -p "$BASE/profiles"; chmod 700 "$BASE/profiles"
+    cp "$CLIP_SRC" "$BASE/profiles/clipboard.conf"; chmod 600 "$BASE/profiles/clipboard.conf"
+    uci set narcic.main.wg_profile=clipboard; uci commit narcic
+    log_add INFO clipboard "auto-import detected=wireguard saved profile=clipboard (contents not logged)"
+    rm -f "$CLIP_SRC"; echo "شناخته شد: WireGuard — در بخش WireGuard ذخیره شد ✓ (اتصال فعلی دست نخورد)"; return 0
+  fi
+  # --- IKEv2 strongSwan / fields ---
+  if grep -qiE 'keyexchange[[:space:]]*=[[:space:]]*ikev2' "$CLIP_SRC" || grep -qiE '^[[:space:]]*(remote_id|psk)[[:space:]]*[:=]' "$CLIP_SRC"; then
+    if ! grep -qiE '^[[:space:]]*server[[:space:]]*[:=]' "$CLIP_SRC"; then
+      _ra=$(sed -n 's/^[[:space:]]*remote_addrs[[:space:]]*=[[:space:]]*//p' "$CLIP_SRC" | head -1)
+      [ -n "$_ra" ] && printf '\nserver=%s\n' "$_ra" >>"$CLIP_SRC"
+    fi
+    clip_engine_save ikev2 >/dev/null || { echo "IKEv2: کانفیگ پذیرفته نشد (server= لازم است)؛ چیزی عوض نشد"; rm -f "$CLIP_SRC"; return 1; }
+    log_add INFO clipboard "auto-import detected=ikev2 saved section=ikev2 (contents not logged)"
+    rm -f "$CLIP_SRC"; echo "شناخته شد: IKEv2 — در بخش IKEv2 ذخیره شد ✓ (اتصال فعلی دست نخورد)"; return 0
+  fi
+  # --- OpenConnect fields ---
+  if grep -qiE '^[[:space:]]*server[[:space:]]*[:=]' "$CLIP_SRC" && grep -qiE '^[[:space:]]*(protocol|authgroup|servercert)[[:space:]]*[:=]' "$CLIP_SRC"; then
+    clip_engine_save openconnect >/dev/null || { echo "OpenConnect: کانفیگ پذیرفته نشد؛ چیزی عوض نشد"; rm -f "$CLIP_SRC"; return 1; }
+    log_add INFO clipboard "auto-import detected=openconnect saved section=openconnect (contents not logged)"
+    rm -f "$CLIP_SRC"; echo "شناخته شد: OpenConnect — در بخش OpenConnect ذخیره شد ✓ (اتصال فعلی دست نخورد)"; return 0
+  fi
+  if grep -qiE '^[[:space:]]*server[[:space:]]*[:=]' "$CLIP_SRC" && grep -qiE '^[[:space:]]*username[[:space:]]*[:=]' "$CLIP_SRC"; then
+    echo "این کانفیگ server و username دارد ولی معلوم نیست OpenConnect است یا IKEv2؛ برای OpenConnect خط protocol=anyconnect و برای IKEv2 خط remote_id= را اضافه کن. چیزی ذخیره نشد"
+    rm -f "$CLIP_SRC"; return 1
+  fi
+  # --- subscription URL ---
+  _nlines=$(grep -c . "$CLIP_SRC" || true)
+  if [ "$_nlines" = 1 ]; then
+    case "$_first" in http://*|https://*)
+      _oldurl=$(uci_get xray_sub_url)
+      printf '%s\n' "$_first" > /tmp/narcic-xray-sub.txt; chmod 600 /tmp/narcic-xray-sub.txt
+      xray_sub_save >/dev/null || { echo "لینک اشتراک پذیرفته نشد؛ چیزی عوض نشد"; rm -f "$CLIP_SRC"; return 1; }
+      _out=$(xray_sub_fetch); _rc=$?
+      if [ $_rc != 0 ]; then
+        if [ -n "$_oldurl" ]; then uci set "narcic.main.xray_sub_url=$_oldurl"; else uci -q delete narcic.main.xray_sub_url; fi; uci commit narcic
+        log_add WARN clipboard "auto-import subscription fetch failed; previous subscription kept (url not logged)"
+        echo "لینک اشتراک شناخته شد ولی دانلودش نشد؛ اشتراک قبلی حفظ شد و چیزی خراب نشد"
+        rm -f "$CLIP_SRC"; return 1
+      fi
+      log_add INFO clipboard "auto-import detected=subscription saved section=xray-subscription (url not logged)"
+      rm -f "$CLIP_SRC"; echo "شناخته شد: لینک اشتراک (Subscription) — در بخش Xray ذخیره شد ✓ $_out"; return 0;;
+    esac
+  fi
+  # --- one or many config links ---
+  if [ "$_nlinks" -ge 1 ]; then
+    _done=0; _msgs=""
+    while IFS= read -r _line; do
+      _line=$(printf '%s' "$_line" | sed 's/^[ \t]*//;s/[ \t]*$//')
+      case "$_line" in vless://*|vmess://*|trojan://*|ss://*|ssconf://*|shadowsocks://*|hysteria2://*|hy2://*|hysteria://*|anytls://*|socks://*|socks5://*)
+        _m=$(clip_link "$_line") && _done=$((_done+1))
+        _msgs="$_msgs$_m
+";;
+      esac
+    done < "$CLIP_SRC"
+    rm -f "$CLIP_SRC"
+    if [ "$_done" -ge 1 ]; then
+      log_add INFO clipboard "auto-import links saved count=$_done (contents not logged)"
+      printf '%s' "$_msgs" | sed 's/$/ (اتصال فعلی دست نخورد)/' | head -20
+      return 0
+    fi
+    printf '%s' "$_msgs" | head -5; return 1
+  fi
+  # --- base64 blob of links (subscription body) ---
+  _dec=$(clip_b64d "$(cat "$CLIP_SRC")")
+  if printf '%s' "$_dec" | grep -qE '^(vless|vmess|trojan|ss|hysteria2|hy2|anytls)://'; then
+    printf '%s\n' "$_dec" > "$CLIP_SRC"; chmod 600 "$CLIP_SRC"
+    _done=0
+    while IFS= read -r _line; do
+      _line=$(printf '%s' "$_line" | sed 's/^[ \t]*//;s/[ \t]*$//')
+      case "$_line" in vless://*|vmess://*|trojan://*|ss://*|hysteria2://*|hy2://*|anytls://*)
+        clip_xray_append "$_line"; _done=$((_done+1));;
+      esac
+    done < "$CLIP_SRC"
+    rm -f "$CLIP_SRC"
+    log_add INFO clipboard "auto-import base64 subscription body saved count=$_done (contents not logged)"
+    echo "شناخته شد: اشتراک Base64 — $_done کانفیگ در لیست کانفیگ‌های Xray ذخیره شد ✓ (اتصال فعلی دست نخورد)"; return 0
+  fi
+  # --- Geph secret ---
+  if [ "$_nlines" = 1 ] && printf '%s' "$_first" | grep -qE '^[0-9]{16,40}$'; then
+    clip_engine_save geph >/dev/null || { echo "Geph ذخیره نشد؛ چیزی عوض نشد"; rm -f "$CLIP_SRC"; return 1; }
+    log_add INFO clipboard "auto-import detected=geph saved section=geph (contents not logged)"
+    rm -f "$CLIP_SRC"; echo "شناخته شد: Geph — در بخش Geph ذخیره شد ✓ (اتصال فعلی دست نخورد)"; return 0
+  fi
+  # --- JSON core config (sing-box / Xray) ---
+  if grep -q '"outbounds"' "$CLIP_SRC" && jq -e . "$CLIP_SRC" >/dev/null 2>&1; then
+    mkdir -p "$BASE/profiles/imported"; chmod 700 "$BASE/profiles/imported"
+    cp "$CLIP_SRC" "$BASE/profiles/imported/core-config.json"; chmod 600 "$BASE/profiles/imported/core-config.json"
+    log_add INFO clipboard "auto-import detected=json-core-config saved profiles/imported (contents not logged)"
+    rm -f "$CLIP_SRC"; echo "شناخته شد: کانفیگ JSON هسته (sing-box/Xray) — روی مودم ذخیره شد ✓ (اتصال فعلی دست نخورد)"; return 0
+  fi
+  rm -f "$CLIP_SRC"
+  echo "این متن کانفیگ شناخته‌شده‌ای نیست؛ چیزی ذخیره نشد و تنظیمات قبلی دست نخورد. کانفیگ کامل را کپی کن (OpenVPN/WireGuard/Xray/Hysteria2/Outline/…)"
+  return 1
 }
 
 routing_up(){
@@ -2152,7 +2383,7 @@ nord_chain_carrier(){ # starts Aether/Firefox carrier, sets NORD_CPORT
 extra_engine_connect(){ # $1 engine; real start + routing, shield verifies
   _ee="$1"
   case "$_ee" in
-  urnetwork|lantern|geph|outline|amneziawg|openconnect|ikev2)
+  urnetwork|lantern|geph|outline|amneziawg|openconnect|ikev2|openvpn)
     _out=$(/usr/sbin/narcic-engines "start-$_ee" 2>/tmp/narcic/eng-$_ee.log); _rc=$?
     if [ $_rc != 0 ] || [ -z "$_out" ]; then log_add ERROR engines "$_ee start failed: $(tail -n 1 /tmp/narcic/eng-$_ee.log)"; return 1; fi
     set -- $_out; _port=$1; _cfg=$2
@@ -2209,7 +2440,7 @@ extra_engine_connect(){ # $1 engine; real start + routing, shield verifies
   return 1
 }
 shield_connect(){ # $1=engine
-  _eng="$1"; case "$_eng" in urnetwork|xray|windscribe|tor|psiphon|auto|firefox|lantern|nordvpn|amneziawg|anytls|xhttp-reality|geph|proton|outline|openconnect|ikev2) ;; *) _eng=aether;; esac
+  _eng="$1"; case "$_eng" in urnetwork|xray|windscribe|tor|psiphon|auto|firefox|lantern|nordvpn|amneziawg|anytls|xhttp-reality|geph|proton|outline|openconnect|ikev2|openvpn) ;; *) _eng=aether;; esac
   uci set "narcic.main.dashboard_engine=$_eng"; uci commit narcic
   progress 3 "در حال اتصال؛ ری‌استارت کامل موتور $_eng (توقف تمیز + پاک‌سازی routing/DNS)"
   log_add INFO shield "shield connect: full restart of $_eng with saved settings"
@@ -2845,7 +3076,7 @@ case "$1" in
  start-bg|engine-connect-bg|restart-bg|scan-bg)
    ensure_time
    _eng="$2"; [ -n "$_eng" ] || _eng=$(dashboard_engine)
-   case "$_eng" in aether|xray|windscribe|tor|psiphon|auto|firefox|urnetwork|lantern|nordvpn|amneziawg|anytls|xhttp-reality|geph|proton|outline|openconnect|ikev2) ;; tunnelbear) echo "$(msg 'This engine is not on the router yet - honest status, no fake connect' 'این موتور هنوز روی روتر نیست؛ اتصال نمایشی نمی‌سازیم')"; exit 1;; *) echo "bad engine"; exit 1;; esac
+   case "$_eng" in aether|xray|windscribe|tor|psiphon|auto|firefox|urnetwork|lantern|nordvpn|amneziawg|anytls|xhttp-reality|geph|proton|outline|openconnect|ikev2|openvpn) ;; tunnelbear) echo "$(msg 'This engine is not on the router yet - honest status, no fake connect' 'این موتور هنوز روی روتر نیست؛ اتصال نمایشی نمی‌سازیم')"; exit 1;; *) echo "bad engine"; exit 1;; esac
    uci set "narcic.main.dashboard_engine=$_eng"; uci commit narcic
    
 case "$1" in restart-bg) act=shield-connect-$_eng; pidf=/tmp/narcic/connect.pid;; scan-bg) act=scan; pidf=/tmp/narcic/scan.pid;; *) act=shield-connect-$_eng; pidf=/tmp/narcic/connect.pid;; esac
@@ -2871,7 +3102,7 @@ case "$1" in restart-bg) act=shield-connect-$_eng; pidf=/tmp/narcic/connect.pid;
  shield-connect-lantern) shield_connect lantern ;;
  shield-connect-urnetwork) shield_connect urnetwork ;;
  bridge-reconcile) bridge_reconcile; echo "bridge reconcile done (permanent entry, QR valid until revoked)" ;;
- start|engine-connect) bridge_reconcile; _eng="$2"; [ -n "$_eng" ] || _eng=$(dashboard_engine); case "$_eng" in aether|xray|windscribe|tor|psiphon|auto|firefox|urnetwork|lantern|nordvpn|amneziawg|anytls|xhttp-reality|geph|proton|outline|openconnect|ikev2) shield_connect "$_eng";; *) echo "$(msg 'This engine is not on the router yet' 'این موتور هنوز روی روتر نیست')"; exit 1;; esac ;;
+ start|engine-connect) bridge_reconcile; _eng="$2"; [ -n "$_eng" ] || _eng=$(dashboard_engine); case "$_eng" in aether|xray|windscribe|tor|psiphon|auto|firefox|urnetwork|lantern|nordvpn|amneziawg|anytls|xhttp-reality|geph|proton|outline|openconnect|ikev2|openvpn) shield_connect "$_eng";; *) echo "$(msg 'This engine is not on the router yet' 'این موتور هنوز روی روتر نیست')"; exit 1;; esac ;;
  stop) manual_disconnect ;;
  launch-bg-run)
    # Fresh process spawned by launch_bg: safe to close inherited fds
@@ -3153,7 +3384,7 @@ case "$1" in restart-bg) act=shield-connect-$_eng; pidf=/tmp/narcic/connect.pid;
    uci commit narcic
    log_add INFO aether "Aether profile saved proto=$ae_v2 transport=$ae_v3 scan=$ae_v9 exit=$ae_v17 nat64=$ae_v16 psiphon_tick=$ae_v19/$ae_v20/$ae_v21 tor_tick=$ae_v22/$ae_v23/$ae_v24 cdn_ips=${ae_v25:-none} cdn_sni=${ae_v26:-none}"
    echo ok ;;
- set-main) case "$2" in aether_exit_loc) case "$3" in auto|[A-Z][A-Z]) uci set "narcic.main.$2=$3"; uci commit narcic; echo ok;; *) echo "$(msg 'Invalid exit location' 'کشور خروج درست نیست')"; exit 1;; esac;; kill_switch) [ "$(uci_get kill_switch)" = "$3" ] || "$0" killswitch-toggle >/dev/null; echo ok;; dashboard_engine) case "$3" in aether|xray|windscribe|tor|psiphon|auto|geph|firefox|urnetwork|tunnelbear|outline|lantern|nordvpn|amneziawg|anytls|xhttp-reality|proton|openconnect|ikev2) uci set "narcic.main.dashboard_engine=$3"; uci commit narcic; echo ok;; *) echo 'bad engine'; exit 1;; esac;; lan_bypass|aether_default|run_all|auto_best|language) uci set "narcic.main.$2=$3"; uci commit narcic; echo ok;; *) echo "$(msg 'Unknown setting' 'تنظیم ناشناخته')"; exit 1;; esac ;;
+ set-main) case "$2" in aether_exit_loc) case "$3" in auto|[A-Z][A-Z]) uci set "narcic.main.$2=$3"; uci commit narcic; echo ok;; *) echo "$(msg 'Invalid exit location' 'کشور خروج درست نیست')"; exit 1;; esac;; kill_switch) [ "$(uci_get kill_switch)" = "$3" ] || "$0" killswitch-toggle >/dev/null; echo ok;; dashboard_engine) case "$3" in aether|xray|windscribe|tor|psiphon|auto|geph|firefox|urnetwork|tunnelbear|outline|lantern|nordvpn|amneziawg|anytls|xhttp-reality|proton|openconnect|ikev2|openvpn) uci set "narcic.main.dashboard_engine=$3"; uci commit narcic; echo ok;; *) echo 'bad engine'; exit 1;; esac;; lan_bypass|aether_default|run_all|auto_best|language) uci set "narcic.main.$2=$3"; uci commit narcic; echo ok;; *) echo "$(msg 'Unknown setting' 'تنظیم ناشناخته')"; exit 1;; esac ;;
  set-language) case "$2" in fa|en) uci set "narcic.main.language=$2"; uci commit narcic; uci set "luci.main.lang=$2"; uci commit luci; echo ok;; *) echo "bad language"; exit 1;; esac ;;
  import-connect) ensure_time; wg_import_connect "$2" "$3" "$4" ;;
  wg-connect) wg_connect ;;
@@ -3409,6 +3640,7 @@ case "$1" in restart-bg) act=shield-connect-$_eng; pidf=/tmp/narcic/connect.pid;
    bridge_ssh_key_remove
    log_add INFO bridge "pairing QR revoked/invalidated; permanent Bridge login removed"
    echo 'QR باطل شد' ;;
+  clipboard-import) clipboard_import ;;
   engine-config-save) /usr/sbin/narcic-engines save "$2" ;;
   engine-config-status) /usr/sbin/narcic-engines status "$2" ;;
   nord-account|nord-token-save|nord-settings-save|nord-fetch-all|outline-check) /usr/sbin/narcic-nord "$1" ;;
