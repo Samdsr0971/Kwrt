@@ -1,0 +1,204 @@
+name: Narcic OpenConnect + IKEv2 (strongSwan) packages
+# Purpose: prepare OpenConnect and IKEv2 (strongSwan) engines for Narcic on
+# NanoPi R2S (rockchip/armv8, aarch64_generic, Kwrt/OpenWrt 25.12).
+# Official OpenWrt 25.12.0 already ships openconnect and strongswan for
+# aarch64_generic, so nothing is compiled here: this workflow only fetches
+# the official .apk packages (with recursive dependencies) and checks the
+# Kwrt ImageBuilder feed for kernel modules matching the Kwrt kernel
+# (official kmod .apk files match the official kernel vermagic only and
+# must NOT be installed on the Kwrt modem). No release is published and
+# no credentials/configs are included; artifact only.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: narcic-openconnect-ikev2
+  cancel-in-progress: true
+jobs:
+  bundle:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fetch official OpenWrt 25.12.0 apks (recursive deps)
+        run: |
+          set -eu
+          mkdir -p out/apks-official out/apks-kwrt-kmod
+          # Userspace engines + LuCI proto/UI. strongswan-default pulls the
+          # standard IKEv2 plugin set; add EAP-MSCHAPv2/EAP-TLS explicitly
+          # (username/password and certificate IKEv2 logins), swanctl+vici
+          # for control, and updown/connmark for routing integration.
+          PKGS="openconnect luci-proto-openconnect vpnc-scripts \
+            strongswan strongswan-default strongswan-charon strongswan-ipsec \
+            strongswan-swanctl strongswan-pki luci-app-strongswan-swanctl \
+            strongswan-mod-eap-identity strongswan-mod-eap-mschapv2 \
+            strongswan-mod-eap-tls strongswan-mod-xauth-generic \
+            strongswan-mod-updown strongswan-mod-connmark \
+            strongswan-mod-curve25519 strongswan-mod-chapoly \
+            strongswan-mod-gcm strongswan-mod-ccm strongswan-mod-ctr \
+            strongswan-mod-openssl strongswan-mod-curl"
+          echo "PKGS=$PKGS" | tee out/packages-requested.txt
+          BASE=https://downloads.openwrt.org/releases/25.12.0/packages/aarch64_generic
+          TGT=https://downloads.openwrt.org/releases/25.12.0/targets/rockchip/armv8/packages
+          docker run --rm -v "$PWD/out:/out" -e PKGS="$PKGS" -e BASE="$BASE" -e TGT="$TGT" alpine:edge sh -c '
+            set -eu
+            apk --version
+            for arch in aarch64_generic aarch64; do
+              echo "trying arch=$arch"
+              if apk fetch --allow-untrusted --no-cache --arch "$arch" \
+                   --repository "$BASE/base" --repository "$BASE/packages" \
+                   --repository "$BASE/luci" --repository "$BASE/routing" \
+                   --repository "$TGT" \
+                   --recursive --output /out/apks-official $PKGS; then
+                echo "FETCH_OK arch=$arch"; break
+              fi
+              rm -f /out/apks-official/*.apk
+            done
+            ls /out/apks-official/*.apk >/dev/null
+          '
+          ls -lh out/apks-official | tee out/apks-official-list.txt
+          echo "count: $(ls out/apks-official/*.apk | wc -l)"
+
+      - name: Verify key packages present and binaries are aarch64
+        run: |
+          set -eu
+          for p in openconnect- luci-proto-openconnect- strongswan- strongswan-charon- strongswan-swanctl- strongswan-mod-eap-mschapv2-; do
+            ls out/apks-official/${p}*.apk >/dev/null && echo "OK $p $(basename out/apks-official/${p}*.apk)"
+          done
+          mkdir -p /tmp/extract
+          docker run --rm -v "$PWD/out:/out" -v /tmp/extract:/extract alpine:edge sh -c '
+            set -eu
+            cd /extract
+            for f in /out/apks-official/openconnect-*.apk /out/apks-official/strongswan-charon-*.apk /out/apks-official/strongswan-swanctl-*.apk; do
+              echo "extract $f"; apk extract --allow-untrusted "$f" || exit 1
+            done
+            find . -type f | sort | head -50
+          '
+          sudo apt-get update -qq && sudo apt-get install -y -qq file >/dev/null
+          find /tmp/extract -type f \( -name openconnect -o -name charon -o -name swanctl \) -exec file {} \;
+          find /tmp/extract -type f -name openconnect -exec file {} \; | grep -i aarch64
+          find /tmp/extract -type f -name charon -exec file {} \; | grep -i aarch64
+          echo BINARIES_AARCH64_OK
+
+      - name: Check Kwrt feed for kernel-matching IPsec kmods (no official kmods on Kwrt)
+        run: |
+          set -u
+          # Official kmod-ipsec* .apk files are tied to the official
+          # 25.12.0 kernel vermagic; the modem runs the Kwrt kernel, so
+          # they would be rejected / fail to load. Only kmods from the
+          # Kwrt ImageBuilder feed match. This step is best-effort: it
+          # records what the Kwrt feed offers and fetches matching kmods
+          # if available; failure here does not fail the userspace bundle,
+          # but is reported loudly in out/kwrt-kmod-report.txt.
+          {
+            echo "Kwrt kmod check $(date -u +%FT%TZ)"
+            curl -fL --retry 5 --retry-delay 10 --retry-all-errors -o /tmp/ib.tar.zst \
+              https://dl.openwrt.ai/releases/25.12/targets/rockchip/armv8/kwrt-imagebuilder-rockchip-armv8.Linux-x86_64.tar.zst \
+              && echo IB_DOWNLOAD_OK || echo IB_DOWNLOAD_FAIL
+            if [ -f /tmp/ib.tar.zst ]; then
+              mkdir -p ib && tar --zstd -xf /tmp/ib.tar.zst -C ib --strip-components=1 && echo IB_EXTRACT_OK
+              sed -i 's|file://www/wwwroot/dl.openwrt.ai|https://dl.openwrt.ai|g' ib/repositories.conf || true
+              echo "--- repositories.conf ---"; cat ib/repositories.conf || true
+              echo "--- host apk ---"; ls ib/staging_dir/host/bin/ 2>/dev/null | head -20 || true
+              APK=$(find ib/staging_dir/host -name apk -type f 2>/dev/null | head -1)
+              echo "APK=$APK"
+              if [ -n "$APK" ]; then
+                chmod +x "$APK" || true
+                # repositories.conf lines may carry options; extract URLs only
+                grep -oE 'https?://[^ ]+' ib/repositories.conf > /tmp/repos.txt || true
+                cat /tmp/repos.txt
+                REPOARGS=""; while read -r u; do REPOARGS="$REPOARGS --repository $u"; done < /tmp/repos.txt
+                for arch in aarch64_generic aarch64; do
+                  echo "kwrt fetch try arch=$arch"
+                  if "$APK" fetch --allow-untrusted --no-cache --arch "$arch" $REPOARGS \
+                       --recursive --output out/apks-kwrt-kmod \
+                       kmod-ipsec4 kmod-ipsec6 kmod-crypto-authenc kmod-crypto-echainiv; then
+                    echo "KWRT_KMOD_FETCH_OK arch=$arch"; break
+                  fi
+                done
+                ls -lh out/apks-kwrt-kmod || true
+                # Also record whether Kwrt feed itself carries the engines
+                "$APK" fetch --allow-untrusted --no-cache --arch aarch64_generic $REPOARGS \
+                  --output /tmp/kwrt-engines openconnect strongswan-default 2>&1 | tail -5 || echo KWRT_ENGINES_NOT_IN_FEED_OR_FETCH_FAIL
+                ls /tmp/kwrt-engines 2>/dev/null || true
+              fi
+            fi
+          } 2>&1 | tee out/kwrt-kmod-report.txt
+          ls out/apks-kwrt-kmod/*.apk >/dev/null 2>&1 && echo KWRT_KMODS_BUNDLED || echo "KWRT_KMODS_NOT_BUNDLED (see report; add kmod-ipsec4/6 to next Kwrt image PACKAGES instead)"
+
+      - name: Write install script + README (preserve settings, no secrets)
+        run: |
+          set -eu
+          cat > out/install-on-modem.sh <<'EOS'
+          #!/bin/sh
+          # Narcic OpenConnect + IKEv2 (strongSwan) install on NanoPi R2S.
+          # Preserves all existing settings: backs up /etc/config first,
+          # never touches network/firewall/narcic config, does not enable
+          # or start any VPN, contains no server/username/password.
+          set -u
+          cd "$(dirname "$0")" || exit 1
+          echo "kernel: $(uname -r)  arch: $(uname -m)"
+          TS=$(date +%Y%m%d-%H%M%S)
+          tar -czf "/root/narcic-backup-before-openconnect-ikev2-$TS.tar.gz" /etc/config /etc/narcic 2>/dev/null \
+            && echo "backup: /root/narcic-backup-before-openconnect-ikev2-$TS.tar.gz" \
+            || echo "backup: partial (some paths absent), continuing"
+          # Refuse official kmod apks: they match the official kernel only.
+          # Kernel IPsec modules must already be in the Kwrt image or come
+          # from apks-kwrt-kmod/ (Kwrt feed, matching kernel).
+          if ls apks-kwrt-kmod/*.apk >/dev/null 2>&1; then
+            if [ -e "/lib/modules/$(uname -r)/esp4.ko" ] || modprobe -n esp4 2>/dev/null; then
+              echo "IPsec kernel modules already present; skipping kmod install"
+            else
+              echo "Installing Kwrt-feed kmods (matching kernel)..."
+              apk add --allow-untrusted ./apks-kwrt-kmod/*.apk || echo "kmod install failed; IKEv2 needs kmod-ipsec4/6 in the Kwrt image"
+            fi
+          else
+            echo "No Kwrt kmods bundled: check esp4/xfrm_user modules; if absent add kmod-ipsec4 kmod-ipsec6 to the Kwrt image PACKAGES"
+          fi
+          # Simulate first; abort if the plan would downgrade/remove core pkgs.
+          echo "--- apk simulate ---"
+          apk add --allow-untrusted --simulate ./apks-official/*.apk > /tmp/apk-sim.txt 2>&1; SIM=$?
+          cat /tmp/apk-sim.txt
+          if [ $SIM -ne 0 ]; then echo "simulate failed; nothing installed"; exit 1; fi
+          if grep -Eiq '(downgrading|removing) (libc|kernel|base-files|busybox)' /tmp/apk-sim.txt; then
+            echo "ABORT: plan touches core packages; nothing installed"; exit 1
+          fi
+          echo "--- apk add ---"
+          apk add --allow-untrusted ./apks-official/*.apk || { echo "apk add failed"; exit 1; }
+          # Keep services disabled until Narcic configures an account.
+          /etc/init.d/ipsec disable 2>/dev/null || true
+          echo "--- verify ---"
+          command -v openconnect && openconnect --version 2>&1 | head -2
+          command -v swanctl && swanctl --version 2>&1 | head -2
+          ls /lib/netifd/proto/openconnect.sh 2>/dev/null && echo "netifd openconnect proto present"
+          ls /lib/modules/$(uname -r)/ | grep -E '^(esp4|xfrm_user|ah4)' || echo "WARN: IPsec kernel modules not found for $(uname -r)"
+          echo "DONE. No VPN enabled, no settings changed. Configure server/account in Narcic only."
+          EOS
+          chmod +x out/install-on-modem.sh
+          cat > out/README-fa.md <<'EOR'
+          # OpenConnect + IKEv2 برای Narcic (NanoPi R2S)
+
+          - پکیج‌های رسمی OpenWrt 25.12.0 برای aarch64_generic موجودند؛ کامپایل لازم نیست.
+            openconnect و strongSwan (IKEv2) با همه وابستگی‌ها در `apks-official/` هستند.
+          - نصب روی مودم (با حفظ تنظیمات): پوشه را به مودم منتقل کن و اجرا کن:
+            `sh install-on-modem.sh`
+            اسکریپت اول از /etc/config بکاپ می‌گیرد، simulate می‌کند، اگر پلن
+            libc/kernel را دست بزند متوقف می‌شود، هیچ VPNای را فعال نمی‌کند و
+            هیچ سرور/رمز/کانفیگی ندارد.
+          - نکته کرنل IKEv2: ماژول‌های IPsec کرنل (esp4/xfrm_user) باید با کرنل
+            Kwrt مودم یکی باشند. kmod رسمی OpenWrt روی کرنل Kwrt نصب نمی‌شود؛
+            یا در ایمیج Kwrt باشند (`kmod-ipsec4 kmod-ipsec6` در PACKAGES ایمیج
+            بعدی) یا از `apks-kwrt-kmod/` (فید Kwrt) بیایند. گزارش بررسی در
+            `kwrt-kmod-report.txt` است.
+          - OpenConnect از طریق netifd proto و IKEv2 از طریق swanctl/charon کار
+            می‌کند؛ اکانت/سرور فقط داخل منوی Narcic روی خود مودم وارد می‌شود.
+          EOR
+          cd out && find . -type f | sort > MANIFEST.txt && sha256sum $(find . -type f ! -name sha256sums.txt | sort) > sha256sums.txt
+          ls -lhR out | head -80
+          du -sh out
+
+      - name: Upload artifact (no release)
+        uses: actions/upload-artifact@v4
+        with:
+          name: narcic-openconnect-ikev2-r2s
+          path: out/
+          if-no-files-found: error
