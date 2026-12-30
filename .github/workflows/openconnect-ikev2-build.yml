@@ -22,7 +22,7 @@ jobs:
       - name: Fetch official OpenWrt 25.12.0 apks (recursive deps)
         run: |
           set -eu
-          mkdir -p out/apks-official out/apks-kwrt-kmod
+          mkdir -p out/apks-official
           # Userspace engines + LuCI proto/UI. strongswan-default pulls the
           # standard IKEv2 plugin set; add EAP-MSCHAPv2/EAP-TLS explicitly
           # (username/password and certificate IKEv2 logins), swanctl+vici
@@ -120,24 +120,58 @@ jobs:
               done < /tmp/repos.txt
               ls ib/packages 2>/dev/null | head; ls ib/*.conf ib/keys 2>/dev/null | head -20
               grep -iE 'apk|opkg' ib/.config 2>/dev/null | head -10 || true
-              REPOARGS=""; while read -r u; do case "$u" in *.adb) ;; *) u="${u%/}/packages.adb";; esac; REPOARGS="$REPOARGS --repository $u"; done < /tmp/repos.txt
-              echo "REPOARGS=$REPOARGS"
-              docker run --rm -v "$PWD/out:/out" -e REPOARGS="$REPOARGS" alpine:edge sh -c '
-                set -u
-                apk fetch --allow-untrusted --no-cache --repositories-file /dev/null \
-                  --arch aarch64_generic $REPOARGS --recursive --output /out/apks-kwrt-kmod \
-                  kmod-ipsec4 kmod-ipsec6 kmod-crypto-authenc kmod-crypto-echainiv kmod-tun \
-                  && echo KWRT_KMOD_FETCH_OK || echo KWRT_KMOD_FETCH_FAIL
-                ls -lh /out/apks-kwrt-kmod || true
-                mkdir -p /tmp/kwrt-engines
-                apk fetch --allow-untrusted --no-cache --repositories-file /dev/null \
-                  --arch aarch64_generic $REPOARGS --output /tmp/kwrt-engines \
-                  openconnect strongswan-default && echo KWRT_ENGINES_IN_FEED || echo KWRT_ENGINES_NOT_IN_FEED_OR_FETCH_FAIL
-                ls /tmp/kwrt-engines || true
-              '
+              # Kwrt uses opkg (.ipk + Packages.gz), not apk. Resolve and
+              # download .ipk packages (engines + matching-kernel kmods)
+              # directly from the Kwrt feed.
+              mkdir -p out/ipks-kwrt out/ipks-kwrt-kmod
+              REPOS=$(cat /tmp/repos.txt) python3 - <<'PYEOF'
+          import gzip,os,re,sys,urllib.request
+          repos=os.environ["REPOS"].split()
+          pkgs={}
+          for repo in repos:
+              try:
+                  raw=gzip.decompress(urllib.request.urlopen(repo+"/Packages.gz",timeout=60).read()).decode(errors="replace")
+              except Exception as e:
+                  print("repo fail",repo,e); continue
+              for stanza in raw.split("\n\n"):
+                  d={}
+                  for line in stanza.splitlines():
+                      if ": " in line:
+                          k,v=line.split(": ",1); d[k]=v
+                  if "Package" in d and "Filename" in d:
+                      d["_repo"]=repo; pkgs.setdefault(d["Package"],d)
+                      for prov in re.split(r"[, ]+",d.get("Provides","")):
+                          if prov: pkgs.setdefault(prov,d)
+              print("repo ok",repo)
+          print("index packages:",len(pkgs))
+          want="openconnect luci-proto-openconnect vpnc-scripts strongswan strongswan-default strongswan-charon strongswan-ipsec strongswan-swanctl strongswan-pki luci-app-strongswan-swanctl strongswan-mod-eap-identity strongswan-mod-eap-mschapv2 strongswan-mod-eap-tls strongswan-mod-xauth-generic strongswan-mod-updown strongswan-mod-connmark strongswan-mod-curve25519 strongswan-mod-chapoly strongswan-mod-gcm strongswan-mod-ccm strongswan-mod-ctr strongswan-mod-openssl strongswan-mod-curl".split()
+          kmods="kmod-ipsec4 kmod-ipsec6 kmod-crypto-authenc kmod-crypto-echainiv kmod-tun".split()
+          def resolve(roots):
+              seen={}; stack=list(roots); missing=[]
+              while stack:
+                  name=stack.pop()
+                  if name in seen: continue
+                  d=pkgs.get(name)
+                  if not d: missing.append(name); continue
+                  seen[d["Package"]]=d
+                  for dep in d.get("Depends","").split(","):
+                      dep=re.sub(r"\(.*?\)","",dep).strip()
+                      if dep and not dep.startswith("kernel"): stack.append(dep)
+              return seen,missing
+          for roots,outdir,label in [(want,"out/ipks-kwrt","ENGINES"),(kmods,"out/ipks-kwrt-kmod","KMODS")]:
+              seen,missing=resolve(roots)
+              print(label,"resolved",len(seen),"missing",sorted(set(missing)))
+              for name,d in sorted(seen.items()):
+                  url=d["_repo"]+"/"+d["Filename"]
+                  dest=os.path.join(outdir,os.path.basename(d["Filename"]))
+                  urllib.request.urlretrieve(url,dest)
+                  print(" ",os.path.basename(dest),d.get("Version",""))
+          PYEOF
+              ls out/ipks-kwrt/*.ipk >/dev/null 2>&1 && echo KWRT_IPK_ENGINES_BUNDLED || echo KWRT_IPK_ENGINES_NOT_BUNDLED
+              ls out/ipks-kwrt-kmod/*.ipk >/dev/null 2>&1 && echo KWRT_IPK_KMODS_BUNDLED || echo KWRT_IPK_KMODS_NOT_BUNDLED
             fi
           } 2>&1 | tee out/kwrt-kmod-report.txt
-          ls out/apks-kwrt-kmod/*.apk >/dev/null 2>&1 && echo KWRT_KMODS_BUNDLED || echo "KWRT_KMODS_NOT_BUNDLED (see report; add kmod-ipsec4/6 to next Kwrt image PACKAGES instead)"
+          ls out/ipks-kwrt-kmod/*.ipk >/dev/null 2>&1 && echo KWRT_KMODS_BUNDLED || echo "KWRT_KMODS_NOT_BUNDLED (see report; add kmod-ipsec4/6 to next Kwrt image PACKAGES instead)"
 
       - name: Write install script + README (preserve settings, no secrets)
         run: |
@@ -155,29 +189,33 @@ jobs:
           tar -czf "/root/narcic-backup-before-openconnect-ikev2-$TS.tar.gz" /etc/config /etc/narcic 2>/dev/null \
             && echo "backup: /root/narcic-backup-before-openconnect-ikev2-$TS.tar.gz" \
             || echo "backup: partial (some paths absent), continuing"
-          # Refuse official kmod apks: they match the official kernel only.
-          # Kernel IPsec modules must already be in the Kwrt image or come
-          # from apks-kwrt-kmod/ (Kwrt feed, matching kernel).
-          if ls apks-kwrt-kmod/*.apk >/dev/null 2>&1; then
+          # Kwrt modem uses opkg (.ipk), not apk. Primary path: Kwrt-feed
+          # .ipk packages (engines + kernel-matching kmods). Official
+          # .apk files in apks-official/ are reference/fallback only and
+          # must NOT be fed to opkg; official kmods match the official
+          # kernel only and must never be installed on Kwrt.
+          if ! command -v opkg >/dev/null 2>&1; then
+            echo "opkg not found; if this modem uses apk, install apks-official/*.apk with apk add --allow-untrusted instead. Nothing installed."
+            exit 1
+          fi
+          if ls ipks-kwrt-kmod/*.ipk >/dev/null 2>&1; then
             if [ -e "/lib/modules/$(uname -r)/esp4.ko" ] || modprobe -n esp4 2>/dev/null; then
               echo "IPsec kernel modules already present; skipping kmod install"
             else
-              echo "Installing Kwrt-feed kmods (matching kernel)..."
-              apk add --allow-untrusted ./apks-kwrt-kmod/*.apk || echo "kmod install failed; IKEv2 needs kmod-ipsec4/6 in the Kwrt image"
+              echo "Installing Kwrt-feed kmods (matching kernel $(uname -r))..."
+              opkg install ./ipks-kwrt-kmod/*.ipk || echo "kmod install failed; IKEv2 needs kmod-ipsec4/6 in the Kwrt image"
             fi
           else
             echo "No Kwrt kmods bundled: check esp4/xfrm_user modules; if absent add kmod-ipsec4 kmod-ipsec6 to the Kwrt image PACKAGES"
           fi
-          # Simulate first; abort if the plan would downgrade/remove core pkgs.
-          echo "--- apk simulate ---"
-          apk add --allow-untrusted --simulate ./apks-official/*.apk > /tmp/apk-sim.txt 2>&1; SIM=$?
-          cat /tmp/apk-sim.txt
-          if [ $SIM -ne 0 ]; then echo "simulate failed; nothing installed"; exit 1; fi
-          if grep -Eiq '(downgrading|removing) (libc|kernel|base-files|busybox)' /tmp/apk-sim.txt; then
+          echo "--- opkg noaction simulate ---"
+          opkg --noaction install ./ipks-kwrt/*.ipk > /tmp/opkg-sim.txt 2>&1; SIM=$?
+          cat /tmp/opkg-sim.txt
+          if grep -Eiq '(downgrading|removing) (libc|kernel|base-files|busybox)' /tmp/opkg-sim.txt; then
             echo "ABORT: plan touches core packages; nothing installed"; exit 1
           fi
-          echo "--- apk add ---"
-          apk add --allow-untrusted ./apks-official/*.apk || { echo "apk add failed"; exit 1; }
+          echo "--- opkg install ---"
+          opkg install ./ipks-kwrt/*.ipk || { echo "opkg install failed (simulate rc=$SIM)"; exit 1; }
           # Keep services disabled until Narcic configures an account.
           /etc/init.d/ipsec disable 2>/dev/null || true
           echo "--- verify ---"
@@ -192,7 +230,9 @@ jobs:
           # OpenConnect + IKEv2 برای Narcic (NanoPi R2S)
 
           - پکیج‌های رسمی OpenWrt 25.12.0 برای aarch64_generic موجودند؛ کامپایل لازم نیست.
-            openconnect و strongSwan (IKEv2) با همه وابستگی‌ها در `apks-official/` هستند.
+            openconnect و strongSwan (IKEv2) با همه وابستگی‌ها در `apks-official/` هستند؛
+            اما مودم Kwrt از opkg استفاده می‌کند، پس نصب اصلی از `ipks-kwrt/`
+            (فید Kwrt) و kmod هم‌کرنل از `ipks-kwrt-kmod/` است.
           - نصب روی مودم (با حفظ تنظیمات): پوشه را به مودم منتقل کن و اجرا کن:
             `sh install-on-modem.sh`
             اسکریپت اول از /etc/config بکاپ می‌گیرد، simulate می‌کند، اگر پلن
@@ -201,7 +241,7 @@ jobs:
           - نکته کرنل IKEv2: ماژول‌های IPsec کرنل (esp4/xfrm_user) باید با کرنل
             Kwrt مودم یکی باشند. kmod رسمی OpenWrt روی کرنل Kwrt نصب نمی‌شود؛
             یا در ایمیج Kwrt باشند (`kmod-ipsec4 kmod-ipsec6` در PACKAGES ایمیج
-            بعدی) یا از `apks-kwrt-kmod/` (فید Kwrt) بیایند. گزارش بررسی در
+            بعدی) یا از `ipks-kwrt-kmod/` (فید Kwrt، هم‌کرنل) بیایند. گزارش بررسی در
             `kwrt-kmod-report.txt` است.
           - OpenConnect از طریق netifd proto و IKEv2 از طریق swanctl/charon کار
             می‌کند؛ اکانت/سرور فقط داخل منوی Narcic روی خود مودم وارد می‌شود.
