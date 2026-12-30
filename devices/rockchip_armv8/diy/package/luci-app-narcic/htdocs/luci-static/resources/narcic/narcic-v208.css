@@ -825,3 +825,20 @@ html[data-rail="pinned"] .nrc2[dir="ltr"] .sidebar{left:var(--rail-w-pinned,0px)
 .nrc2 .xr-ping{flex:none;border-radius:999px!important;background:rgba(34,197,94,.12);color:#15803D;font-weight:800;padding:7px 12px!important;min-width:70px;text-align:center;cursor:pointer}
 .nrc2 .xr-cfg-select,.nrc2 .xr-cfg-connect{flex:none;height:40px;min-height:40px!important;padding:0 18px!important;border-radius:999px!important}
 @media (max-width:640px){.nrc2 .nrc-sub-row{border-radius:18px;padding:12px 14px}.nrc2 .xr-cfg-main{min-width:55%}.nrc2 .xr-cfg-select,.nrc2 .xr-cfg-connect{flex:1}}
+
+/* v1.0.111 panel-fix: guard against theme overrides / unstyled icons */
+.nrc2 svg.ic{width:18px!important;height:18px!important;max-width:18px!important;max-height:18px!important;flex:none!important;fill:none!important;stroke:currentColor!important}
+.nrc2 .page{display:none!important}
+.nrc2 .page.on{display:flex!important}
+.nrc2 .btn{display:inline-flex!important;align-items:center!important;justify-content:center!important;gap:8px!important;min-height:48px!important;height:auto!important;border-radius:999px!important;padding:12px 24px!important;font-weight:700!important;white-space:normal!important}
+.nrc2 .btn.sm{min-height:40px!important;padding:8px 18px!important}
+.nrc2 .btn.block{width:100%!important}
+.nrc2 .btn.primary{background:var(--nord-blue,#0052CC)!important;color:#fff!important;border-color:transparent!important}
+.nrc2 .card{border-radius:24px!important;overflow:hidden!important;max-width:100%!important}
+.nrc2 .card-b{display:flex!important;flex-direction:column!important;gap:14px!important;padding:18px 20px!important}
+.nrc2 .form-grid{display:grid!important;grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr))!important;gap:13px!important}
+.nrc2 .field{display:flex!important;flex-direction:column!important;gap:6px!important;min-width:0!important}
+.nrc2 .input{width:100%!important;max-width:100%!important;box-sizing:border-box!important}
+.nrc2 .set-row{display:flex!important;align-items:center!important;gap:14px!important;flex-wrap:wrap!important}
+.nrc2 .content{max-width:min(1180px,100%)!important;margin-inline:auto!important}
+@media (max-width:640px){.nrc2 .card-b{padding:15px!important}.nrc2 .btn{min-height:50px!important}}
