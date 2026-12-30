@@ -39,7 +39,7 @@ jobs:
           #!/bin/sh
           # cc-rs passes --target=aarch64-unknown-linux-musl which zig rejects; drop it
           args=""
-          for a in "$@"; do case "$a" in --target=*) ;; *) args="$args
+          for a in "$@"; do case "$a" in --target=*|-mfix-cortex-a53-843419) ;; *) args="$args
           $a" ;; esac; done
           # shellcheck disable=SC2086
           exec /tmp/zig-linux-x86_64-0.14.0/zig cc -target aarch64-linux-musl $args
@@ -48,7 +48,7 @@ jobs:
           #!/bin/sh
           # cc-rs passes --target=aarch64-unknown-linux-musl which zig rejects; drop it
           args=""
-          for a in "$@"; do case "$a" in --target=*) ;; *) args="$args
+          for a in "$@"; do case "$a" in --target=*|-mfix-cortex-a53-843419) ;; *) args="$args
           $a" ;; esac; done
           # shellcheck disable=SC2086
           exec /tmp/zig-linux-x86_64-0.14.0/zig c++ -target aarch64-linux-musl $args
