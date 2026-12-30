@@ -111,6 +111,38 @@ jobs:
           file "$GITHUB_WORKSPACE/overlay/opt/narcic/lantern/lanternd" | grep -i aarch64
           ls -lh "$GITHUB_WORKSPACE/overlay/opt/narcic/lantern/"
           echo LANTERN_NOVPN_BUILD_OK
+      - uses: actions/setup-go@v5
+        with: { go-version: "1.27.4" }
+      - name: URnetwork core (urnetwork SDK) linux/arm64
+        run: |
+          set -eu
+          MLM_COMMIT="fa64b25dd61237a3f6738f1494deb20cf756eee7"
+          WORK="$RUNNER_TEMP/urnetwork-build"
+          mkdir -p "$WORK" overlay/opt/narcic/urnetwork
+          clone_pinned() {
+            git init -q "$3" && ( cd "$3" && git remote add origin "$1" &&
+              git fetch -q --depth 1 origin "$2" && git checkout -q "$2" )
+          }
+          clone_pinned https://github.com/mlmvpn/mlmvpn_android.git "$MLM_COMMIT" "$WORK/mlm"
+          CORE="$WORK/core"
+          cp -r "$WORK/mlm/third_party/urnetwork-core" "$CORE"
+          clone_pinned https://github.com/urnetwork/sdk.git a3048a4e77717748b332e9be2196970ffa82debe "$WORK/sdk"
+          clone_pinned https://github.com/urnetwork/connect.git f4bd8db532b9fd9a48dbba401d65a867b41b6fc0 "$WORK/connect"
+          clone_pinned https://github.com/urnetwork/glog.git e4773a4579a56a710f4a90b68580d2e82263b114 "$WORK/glog"
+          clone_pinned https://github.com/urnetwork/goidenticons.git 31288024c2457a39d37cad58d3749fd8f6df1aa6 "$WORK/goidenticons"
+          clone_pinned https://github.com/urnetwork/gvisor.git 9666f1a857f1042853a0a50da2e5e338832b7136 "$WORK/gvisor"
+          clone_pinned https://github.com/urnetwork/quic-go.git dea870c3e5e6f20e98f0ff2ba38c06d877d1e521 "$WORK/quic-go"
+          clone_pinned https://github.com/urnetwork/proxy.git 44b5d06a1b53fb333a7eb85a09b3302f6e57ac6c "$WORK/proxy"
+          clone_pinned https://github.com/urnetwork/userwireguard.git 342f0aa665469b97e4e3373ff80b167920c015ce "$WORK/userwireguard"
+          printf '%s\n' 'replace github.com/urnetwork/quic-go => ../quic-go' \
+            'replace github.com/urnetwork/proxy => ../proxy' \
+            'replace github.com/urnetwork/userwireguard => ../userwireguard' >> "$CORE/go.mod"
+          export GOFLAGS='-mod=mod'
+          export CGO_ENABLED=0 GOOS=linux GOARCH=arm64
+          ( cd "$CORE" && go build -trimpath -buildvcs=false -ldflags "-s -w -checklinkname=0" -o "$GITHUB_WORKSPACE/overlay/opt/narcic/urnetwork/urnetwork" . )
+          file overlay/opt/narcic/urnetwork/urnetwork | grep -i aarch64
+          ls -lh overlay/opt/narcic/urnetwork/
+          echo URNETWORK_CORE_BUILD_OK
       - name: Fetch local flags (306, served from board not CDN)
         run: |
           set -e
@@ -139,13 +171,13 @@ jobs:
           cp -rf devices/rockchip_armv8/diy/files/. overlay/
           cp -rf devices/rockchip_armv8/diy/package/luci-app-narcic/root/. overlay/
           cp -rf devices/rockchip_armv8/diy/package/luci-app-narcic/htdocs/. overlay/www/
-          python3 .github/v111/patch_all.py overlay
-          python3 .github/narcic-psiphon-protocols/apply-patch.py overlay/usr/sbin/narcic-ctl
+          echo LIVE_FILES_ALREADY_PATCHED_V112
+          grep -q 'shield-connect-urnetwork' overlay/usr/sbin/narcic-ctl && grep -q 'WS_DIRECT' overlay/usr/sbin/narcic-ws && grep -q 'dialerProxy' overlay/usr/sbin/narcic-ctl && echo URNETWORK_VOICE_DIRECT_OK
           sh -n overlay/usr/sbin/narcic-ctl && sh -n overlay/usr/sbin/narcic-ws && sh -n overlay/usr/sbin/narcic-engines
-          node --check overlay/www/luci-static/resources/view/narcic/dashboard-v208.js
-          chmod +x overlay/usr/sbin/narcic-engines overlay/usr/lib/narcic/oc-script
+          node --check overlay/www/luci-static/resources/view/narcic/dashboard-v221.js
+          chmod +x overlay/usr/sbin/narcic-engines overlay/usr/sbin/narcic-nord overlay/usr/lib/narcic/oc-script
           grep -q 'psiphon is ready' overlay/usr/sbin/narcic-ctl && grep -q -- '--psiphon-server-entries' overlay/usr/sbin/narcic-ctl && echo PSIPHON_FIX_OK
-          grep -q 'nrc-extra-engines-v111' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js && echo EXTRA_ENGINES_PANEL_OK
+          grep -q 'nrc-extra-engines-v111' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js && echo EXTRA_ENGINES_PANEL_OK
           for e in lantern nordvpn amneziawg anytls xhttp-reality geph proton outline openconnect ikev2; do grep -q "shield-connect-$e" overlay/usr/sbin/narcic-ctl || { echo "MISSING shield $e"; exit 1; }; done
           echo V111_PATCHES_OK
           chmod +x overlay/usr/sbin/narcic-ctl overlay/usr/sbin/narcic-ws overlay/usr/sbin/narcic-engines overlay/usr/sbin/narcic-dongle-setup overlay/usr/bin/narcissus \
@@ -153,10 +185,10 @@ jobs:
             overlay/etc/uci-defaults/* overlay/etc/hotplug.d/ieee80211/* 2>/dev/null || true
           rm -f overlay/www/luci-static/resources/view/narcic/dashboard-v126.js overlay/www/luci-static/resources/narcic/narcic-v126.css overlay/www/luci-static/resources/view/narcic/dashboard-v127.js overlay/www/luci-static/resources/narcic/narcic-v127.css overlay/www/luci-static/resources/view/narcic/dashboard-v128.js overlay/www/luci-static/resources/narcic/narcic-v128.css overlay/www/luci-static/resources/view/narcic/dashboard-v129.js overlay/www/luci-static/resources/view/narcic/dashboard-v130.js overlay/www/luci-static/resources/narcic/narcic-v130.css overlay/www/luci-static/resources/narcic/narcic-v129.css
           grep -q 'voice_direct_ensure' overlay/usr/sbin/narcic-ctl && grep -q 'ws-direct' overlay/usr/sbin/narcic-ctl && grep -q 'turn.cloudflare.com' overlay/usr/sbin/narcic-ctl && grep -q '3478,5349' overlay/usr/sbin/narcic-ctl && grep -q 'mtu:1000' overlay/usr/sbin/narcic-ctl && test -f overlay/etc/narcic/voice-direct-ws && echo MUSE_VOICE_ROUTE2_OK
-          grep -qx '1.0.111' overlay/etc/narcic/version && grep -q 'bridge_reconcile' overlay/usr/sbin/narcic-ctl && grep -q 'bridge-reconcile' overlay/etc/init.d/narcic && echo BRIDGE_PERMANENT_RECONCILE_OK
-          grep -q 'Control Desk (Reza sample 2)' overlay/www/luci-static/resources/narcic/narcic-v208.css && grep -q 'dashboard-v210' overlay/usr/share/luci/menu.d/luci-app-narcic.json && echo CONTROL_DESK_NARCIC_ONLY_OK
-          grep -q 'NordVPN design language' overlay/www/luci-static/resources/narcic/narcic-v208.css && grep -q 'nrc-sheet' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js && grep -q 'nrc-ripple' overlay/www/luci-static/resources/narcic/narcic-v208.css && echo ANDROID_NORD_BUTTONS_DRAWERS_OK
-          ! grep -rq '1.0.29' overlay/etc/narcic/version overlay/www/luci-static/resources/view/narcic/dashboard-v208.js overlay/etc/uci-defaults/96-narcic-v118 overlay/usr/share/luci/menu.d/luci-app-narcic.json && echo VERSION_SINGLE_SOURCE_OK
+          grep -qx '1.0.112' overlay/etc/narcic/version && grep -q 'bridge_reconcile' overlay/usr/sbin/narcic-ctl && grep -q 'bridge-reconcile' overlay/etc/init.d/narcic && echo BRIDGE_PERMANENT_RECONCILE_OK
+          grep -q 'Control Desk (Reza sample 2)' overlay/www/luci-static/resources/narcic/narcic-v210.css && grep -q 'dashboard-v221' overlay/usr/share/luci/menu.d/luci-app-narcic.json && echo CONTROL_DESK_NARCIC_ONLY_OK
+          grep -q 'NordVPN design language' overlay/www/luci-static/resources/narcic/narcic-v210.css && grep -q 'nrc-sheet' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js && grep -q 'nrc-ripple' overlay/www/luci-static/resources/narcic/narcic-v210.css && echo ANDROID_NORD_BUTTONS_DRAWERS_OK
+          ! grep -rq '1.0.29' overlay/etc/narcic/version overlay/www/luci-static/resources/view/narcic/dashboard-v221.js overlay/etc/uci-defaults/96-narcic-v118 overlay/usr/share/luci/menu.d/luci-app-narcic.json && echo VERSION_SINGLE_SOURCE_OK
           test -x overlay/usr/sbin/narcic-ws && sh -n overlay/usr/sbin/narcic-ws && sh -n overlay/usr/sbin/narcic-ctl && echo WS_BACKEND_OK
           ! grep -q 'force_init=${_force'  overlay/usr/sbin/narcic-ws && grep -q '1313' overlay/usr/sbin/narcic-ws && grep -q '_mtu=1100' overlay/usr/sbin/narcic-ws && grep -q 'endpoint resolve failed' overlay/usr/sbin/narcic-ws && echo WS_FORCE_INIT_MTU_ENDPOINT_OK
           grep -q '/etc/narcic/windscribe/' overlay/usr/sbin/narcic-ctl && echo WS_ACCOUNT_PRESERVE_OK
@@ -164,12 +196,12 @@ jobs:
           grep -q 'force_init=1' overlay/usr/sbin/narcic-ws && echo WS_FORCE_INIT_OMIT_EMPTY_OK
           ! grep -q 'settings:{servers:' overlay/usr/sbin/narcic-ws && echo WS_CARRIER_SOCKS_FLAT_OK
           grep -q 'active_socks_port' overlay/usr/sbin/narcic-ctl && echo WS_CHAIN_EXIT_PORT_OK
-          grep -q 'AuthToken/login' overlay/usr/sbin/narcic-ws && grep -q '2fa_code' overlay/usr/sbin/narcic-ws && grep -q 'WgConfigs/init' overlay/usr/sbin/narcic-ws && grep -q 'serverlist/mob-v2' overlay/usr/sbin/narcic-ws && grep -q 'password is never stored' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js && echo WS_LOGIN_2FA_AUTOCONFIG_OK
-          grep -q 'Manual selection' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js && grep -q 'Auto order' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js && ! grep -q 'TunnelBear' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js && grep -q 'btn-change-engine' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js && grep -q 'btn-check-host' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js && grep -q 'ws-connect' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js && grep -q 'shield-connect-windscribe' overlay/usr/sbin/narcic-ctl && grep -q 'shield-connect-tor' overlay/usr/sbin/narcic-ctl && echo ENGINES_MENU_OK
+          grep -q 'AuthToken/login' overlay/usr/sbin/narcic-ws && grep -q '2fa_code' overlay/usr/sbin/narcic-ws && grep -q 'WgConfigs/init' overlay/usr/sbin/narcic-ws && grep -q 'serverlist/mob-v2' overlay/usr/sbin/narcic-ws && grep -q 'password is never stored' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js && echo WS_LOGIN_2FA_AUTOCONFIG_OK
+          grep -q 'Manual selection' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js && grep -q 'Auto order' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js && ! grep -q 'TunnelBear' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js && grep -q 'btn-change-engine' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js && grep -q 'btn-check-host' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js && grep -q 'ws-connect' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js && grep -q 'shield-connect-windscribe' overlay/usr/sbin/narcic-ctl && grep -q 'shield-connect-tor' overlay/usr/sbin/narcic-ctl && echo ENGINES_MENU_OK
           grep -q 'settings_snapshot' overlay/usr/sbin/narcic-ctl && grep -q 'SETTINGS_UNCHANGED' overlay/usr/sbin/narcic-ctl && echo SETTINGS_SNAPSHOT_OK
-          grep -q 'Aether carrier first' overlay/usr/sbin/narcic-ctl && grep -q 'dialerProxy' overlay/usr/sbin/narcic-ws && ! grep -q 'Tor (existing)' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js && echo WS_AETHER_CHAIN_OK Windscribe inside Aether, no Tor carrier
+          grep -q 'Aether carrier first' overlay/usr/sbin/narcic-ctl && grep -q 'dialerProxy' overlay/usr/sbin/narcic-ws && ! grep -q 'Tor (existing)' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js && echo WS_AETHER_CHAIN_OK Windscribe inside Aether, no Tor carrier
           grep -q 'ROUTE_SOCKS_OUTBOUND' overlay/usr/sbin/narcic-ctl && grep -q 'route_port' overlay/usr/sbin/narcic-ctl && grep -q 'server_port:1819' overlay/usr/sbin/narcic-ctl && grep -q 'ROUTE_SOCKS=1818 ROUTE_NAME=WireGuard' overlay/usr/sbin/narcic-ctl && echo ROUTE_SOCKS_OUTBOUND_OK sing-box outbound follows ROUTE_SOCKS Windscribe=1822 Aether=1819 WireGuard stays 1819 probe=1818
-          grep -q 'TOR_REVERSE_WS' overlay/usr/sbin/narcic-ctl && grep -q 'chain|reverse|only' overlay/usr/sbin/narcic-ctl && grep -q 'reverse' overlay/htdocs/luci-static/resources/view/narcic/dashboard-v208.js && echo TOR_REVERSE_OK Tor Reverse kept in Aether profile and Windscribe carrier
+          grep -q 'TOR_REVERSE_WS' overlay/usr/sbin/narcic-ctl && grep -q 'chain|reverse|only' overlay/usr/sbin/narcic-ctl && grep -q 'reverse' overlay/htdocs/luci-static/resources/view/narcic/dashboard-v221.js && echo TOR_REVERSE_OK Tor Reverse kept in Aether profile and Windscribe carrier
           grep -q 'bridge_fw_apply' overlay/usr/sbin/narcic-ctl && grep -q 'bridge_fw_remove' overlay/usr/sbin/narcic-ctl
           grep -q "firewall.narcic_bridge.device='tailscale0'" overlay/usr/sbin/narcic-ctl
           grep -q "firewall.narcic_bridge.forward='REJECT'" overlay/usr/sbin/narcic-ctl
@@ -179,8 +211,8 @@ jobs:
           grep -q 'bridge_ssh_key_apply' overlay/usr/sbin/narcic-ctl && grep -q 'bridge_ssh_key_remove' overlay/usr/sbin/narcic-ctl && grep -q 'narcic-claude-bridge' overlay/etc/narcic/claude-bridge.pub && grep -q 'existing permanent QR reused' overlay/usr/sbin/narcic-ctl && grep -q 'claude-act' overlay/usr/sbin/narcic-ctl && grep -q 'claude-done' overlay/usr/sbin/narcic-ctl && echo BRIDGE_PERMANENT_LOGIN_OK key-only-while-on revoke-removes live-activity-real
           echo BRIDGE_FW_OK tailnet-only zone LuCI+SSH forward-off
           grep -q 'cat /etc/narcic/version' overlay/etc/uci-defaults/96-narcic-v118
-          grep -q 'data-nrc-version' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js
-          ! grep -q 'Narcic Gateway 1.0.0' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js
+          grep -q 'data-nrc-version' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js
+          ! grep -q 'Narcic Gateway 1.0.0' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js
           grep -q 'sysupgrade /tmp/narcic/fw.img.gz' overlay/usr/sbin/narcic-ctl
           grep -q 'user enabled state preserved across update' overlay/usr/sbin/narcic-ctl
           grep -q 'bridge_enabled and stored key preserved' overlay/usr/sbin/narcic-ctl
@@ -189,28 +221,28 @@ jobs:
           grep -q 'saved endpoint preserved' overlay/usr/sbin/narcic-ctl
           ! grep -q 'broken bridge state quarantined' overlay/usr/sbin/narcic-ctl
           echo SETTINGS_PRESERVE_OK enabled+bridge+key+endpoint+shadow+luci kept across update
-          test "$(grep -o 'narcic-update-btn' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js | wc -l)" -ge 1
-          grep -q 'narcic-update-progress' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js
-          grep -q 'update-progress-track' overlay/www/luci-static/resources/narcic/narcic-v208.css
-          grep -q 'log-text' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js
+          test "$(grep -o 'narcic-update-btn' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js | wc -l)" -ge 1
+          grep -q 'narcic-update-progress' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js
+          grep -q 'update-progress-track' overlay/www/luci-static/resources/narcic/narcic-v210.css
+          grep -q 'log-text' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js
                     test ! -e overlay/www/luci-static/resources/view/narcic/dashboard.js
           test ! -e overlay/www/luci-static/resources/view/narcic/dashboard-v125.js
           test ! -e overlay/www/luci-static/resources/view/narcic/dashboard-v126.js
-          grep -q 'dashboard-v210' overlay/usr/share/luci/menu.d/luci-app-narcic.json
-          grep -q 'narcic-v210.css' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js && grep -q '?v=211' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js
-          grep -q 'btn-ping-live' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js
-          grep -q 'WIDE_PC_LAYOUT_OK\|max-width:min(1180px,100%)' overlay/www/luci-static/resources/narcic/narcic-v208.css && echo WIDE_PC_LAYOUT_OK
-          grep -q 'bridge-live' overlay/www/luci-static/resources/narcic/narcic-v208.css && grep -q 'bridge-activity' overlay/usr/sbin/narcic-ctl && grep -q 'data-nav.,.bridge' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js && echo BRIDGE_PAGE_OK
-          grep -q 'chip-muse' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js && grep -q 'muse-conn-badge' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js && grep -q 'Muse کانکت شده' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js && grep -q 'refreshMuseChip' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js && grep -q 'کلید پل: روی روتر ذخیره است' overlay/usr/sbin/narcic-ctl && echo MUSE_CONNECTED_CHIP_OK chip beside Status from real bridge-activity, honest bridge key/status
-          grep -q 'connectEngineLive' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js && grep -q 'selectEngineUI' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js && ! grep -q "ctl(\['xray-connect'\])" overlay/www/luci-static/resources/view/narcic/dashboard-v208.js && echo ENGINE_PAGE_CONNECT_OK engine page select/connect moves dashboard selector at once, background connect like shield, live status
-          grep -q "connect_state !== 'connecting'" overlay/www/luci-static/resources/view/narcic/dashboard-v208.js && grep -q 'progress 92' overlay/usr/sbin/narcic-ctl && grep -q 'ipinfo.io/json" "https://ipwho.is' overlay/usr/sbin/narcic-ctl && echo EXIT_FRESH_OK fresh exit probe after verify, one honest Connecting/Connected state
+          grep -q 'dashboard-v221' overlay/usr/share/luci/menu.d/luci-app-narcic.json
+          grep -q 'narcic-v210.css' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js && grep -q '?v=211' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js
+          grep -q 'btn-ping-live' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js
+          grep -q 'WIDE_PC_LAYOUT_OK\|max-width:min(1180px,100%)' overlay/www/luci-static/resources/narcic/narcic-v210.css && echo WIDE_PC_LAYOUT_OK
+          grep -q 'bridge-live' overlay/www/luci-static/resources/narcic/narcic-v210.css && grep -q 'bridge-activity' overlay/usr/sbin/narcic-ctl && grep -q 'data-nav.,.bridge' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js && echo BRIDGE_PAGE_OK
+          grep -q 'chip-muse' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js && grep -q 'muse-conn-badge' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js && grep -q 'Muse کانکت شده' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js && grep -q 'refreshMuseChip' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js && grep -q 'کلید پل: روی روتر ذخیره است' overlay/usr/sbin/narcic-ctl && echo MUSE_CONNECTED_CHIP_OK chip beside Status from real bridge-activity, honest bridge key/status
+          grep -q 'connectEngineLive' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js && grep -q 'selectEngineUI' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js && ! grep -q "ctl(\['xray-connect'\])" overlay/www/luci-static/resources/view/narcic/dashboard-v221.js && echo ENGINE_PAGE_CONNECT_OK engine page select/connect moves dashboard selector at once, background connect like shield, live status
+          grep -q "connect_state !== 'connecting'" overlay/www/luci-static/resources/view/narcic/dashboard-v221.js && grep -q 'progress 92' overlay/usr/sbin/narcic-ctl && grep -q 'ipinfo.io/json" "https://ipwho.is' overlay/usr/sbin/narcic-ctl && echo EXIT_FRESH_OK fresh exit probe after verify, one honest Connecting/Connected state
           grep -q 'cdn-cgi/trace' overlay/usr/sbin/narcic-ctl && grep -q 'FRA) _city=Frankfurt' overlay/usr/sbin/narcic-ctl && grep -q 'api4.ipify.org' overlay/usr/sbin/narcic-ctl && echo EXIT_REAL_EDGE_OK trace loc/colo real exit country/city, IPv4 probe, geo DB provider only
-          grep -q 'Disconnect Bridge' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js && grep -q 'در حال بررسی وضعیت Xray' overlay/usr/sbin/narcic-ctl && grep -q 'Math.max(600' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js && grep -q 'exit ping' overlay/usr/sbin/narcic-ctl && echo BRIDGE_LIVE_LAG_OK precise live activity with real pct, fixed ping scale, soft refresh, slow-exit reconnect
+          grep -q 'Disconnect Bridge' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js && grep -q 'در حال بررسی وضعیت Xray' overlay/usr/sbin/narcic-ctl && grep -q 'Math.max(600' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js && grep -q 'exit ping' overlay/usr/sbin/narcic-ctl && echo BRIDGE_LIVE_LAG_OK precise live activity with real pct, fixed ping scale, soft refresh, slow-exit reconnect
           grep -q 'claude-heartbeat' overlay/usr/sbin/narcic-ctl && grep -q 'claude-disconnect' overlay/usr/sbin/narcic-ctl && grep -q 'session list' overlay/usr/sbin/narcic-ctl && echo MUSE_CHIP_EXPIRY_OK chip only with real muse session or fresh heartbeat, hidden after disconnect
-          grep -q 'no-flicker' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js && grep -q 'function setT' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js && grep -q 'contain:layout' overlay/www/luci-static/resources/narcic/narcic-v208.css && echo NO_FLICKER_OK changed-only DOM writes, reserved Bridge layout, no frame jumping
+          grep -q 'no-flicker' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js && grep -q 'function setT' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js && grep -q 'contain:layout' overlay/www/luci-static/resources/narcic/narcic-v210.css && echo NO_FLICKER_OK changed-only DOM writes, reserved Bridge layout, no frame jumping
           grep -q 'carrier wait' overlay/usr/sbin/narcic-ctl && grep -q '_carrier = 0' overlay/usr/sbin/narcic-ctl && grep -q 'real elapsed' overlay/usr/sbin/narcic-ctl && grep -q 'REAL exit is' overlay/usr/sbin/narcic-ctl && echo CARRIER_WAIT_OK psiphon/tor long real wait, no 3-trace early kill, honest elapsed and real psiphon region
           grep -q 'ping-live' overlay/usr/sbin/narcic-ctl
-          test -x overlay/usr/bin/xray && grep -q 'xray-test' overlay/usr/sbin/narcic-ctl && grep -q 'dialMode' overlay/usr/sbin/narcic-ctl && grep -q 'finalmask' overlay/usr/sbin/narcic-ctl && grep -q 'unsafe' overlay/usr/sbin/narcic-ctl && grep -q 'xray-test-btn' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js && echo XRAY_PREFLIGHT_OK patterniha core + real test button && grep -q 'nrc-xray-page' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js && grep -q 'xr-finalmask' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js && grep -q 'xr-dialmode' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js && grep -q 'xray-connect' overlay/usr/sbin/narcic-ctl && grep -q 'xray-save' overlay/usr/sbin/narcic-ctl && echo XRAY_MENU_OK && grep -q 'xr-sub-url' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js && grep -q 'xr-sub-fetch' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js && grep -q 'xray-sub-fetch' overlay/usr/sbin/narcic-ctl && grep -q 'xray-sub-list' overlay/usr/sbin/narcic-ctl && echo XRAY_SUB_OK subscription box+fetch+list, single link kept && grep -q 'manual_disconnect' overlay/usr/sbin/narcic-ctl && grep -q 'manual disconnect: both engines clean-stopped, direct LAN/dongle internet restored' overlay/usr/sbin/narcic-ctl && grep -q 'shield_connect' overlay/usr/sbin/narcic-ctl && grep -q 'engine_clean_stop' overlay/usr/sbin/narcic-ctl && grep -q 'dns_cache_flush' overlay/usr/sbin/narcic-ctl && grep -q 'shield_verify' overlay/usr/sbin/narcic-ctl && grep -q 'shield-connect-' overlay/usr/sbin/narcic-ctl && echo SHIELD_FULL_RESTART_OK clean stop both engines, routing/DNS cleared, Connected only after real exit+YouTube, all selected engines, settings preserved overlay/usr/sbin/narcic-ctl && echo DISCONNECT_DIRECT_OK manual disconnect restores direct internet, kill switch guards unexpected drops && ! grep -q 'vnext' overlay/usr/sbin/narcic-ctl && grep -q 'multiplex:{maxInnerConns' overlay/usr/sbin/narcic-ctl && grep -q 'wsSettings:(if \$net=="ws" then ({path:env.XR_PATH,host:env.XR_HOST}' overlay/usr/sbin/narcic-ctl && echo XRAY_FLAT_OK flat settings for patterniha 26.12 core, ws host field, settings.multiplex menu+config+settings+dialMode+finalMask+unsafe
+          test -x overlay/usr/bin/xray && grep -q 'xray-test' overlay/usr/sbin/narcic-ctl && grep -q 'dialMode' overlay/usr/sbin/narcic-ctl && grep -q 'finalmask' overlay/usr/sbin/narcic-ctl && grep -q 'unsafe' overlay/usr/sbin/narcic-ctl && grep -q 'xray-test-btn' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js && echo XRAY_PREFLIGHT_OK patterniha core + real test button && grep -q 'nrc-xray-page' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js && grep -q 'xr-finalmask' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js && grep -q 'xr-dialmode' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js && grep -q 'xray-connect' overlay/usr/sbin/narcic-ctl && grep -q 'xray-save' overlay/usr/sbin/narcic-ctl && echo XRAY_MENU_OK && grep -q 'xr-sub-url' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js && grep -q 'xr-sub-fetch' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js && grep -q 'xray-sub-fetch' overlay/usr/sbin/narcic-ctl && grep -q 'xray-sub-list' overlay/usr/sbin/narcic-ctl && echo XRAY_SUB_OK subscription box+fetch+list, single link kept && grep -q 'manual_disconnect' overlay/usr/sbin/narcic-ctl && grep -q 'manual disconnect: both engines clean-stopped, direct LAN/dongle internet restored' overlay/usr/sbin/narcic-ctl && grep -q 'shield_connect' overlay/usr/sbin/narcic-ctl && grep -q 'engine_clean_stop' overlay/usr/sbin/narcic-ctl && grep -q 'dns_cache_flush' overlay/usr/sbin/narcic-ctl && grep -q 'shield_verify' overlay/usr/sbin/narcic-ctl && grep -q 'shield-connect-' overlay/usr/sbin/narcic-ctl && echo SHIELD_FULL_RESTART_OK clean stop both engines, routing/DNS cleared, Connected only after real exit+YouTube, all selected engines, settings preserved overlay/usr/sbin/narcic-ctl && echo DISCONNECT_DIRECT_OK manual disconnect restores direct internet, kill switch guards unexpected drops && ! grep -q 'vnext' overlay/usr/sbin/narcic-ctl && grep -q 'multiplex:{maxInnerConns' overlay/usr/sbin/narcic-ctl && grep -q 'wsSettings:(if \$net=="ws" then ({path:env.XR_PATH,host:env.XR_HOST}' overlay/usr/sbin/narcic-ctl && echo XRAY_FLAT_OK flat settings for patterniha 26.12 core, ws host field, settings.multiplex menu+config+settings+dialMode+finalMask+unsafe
           python3 -c "s=open('overlay/usr/sbin/narcic-ctl').read().splitlines(); xs=[i for i,l in enumerate(s) if l.startswith('xray_save()')][0]; ru=[i for i,l in enumerate(s) if l.startswith('routing_up(){')][0]; assert xs<ru, (xs,ru); print('XRAY_FUNCS_TOPLEVEL_OK',xs+1,ru+1)"
           sed -n '/# XRAY_SUB_EXTRACT_BEGIN/,/# XRAY_SUB_EXTRACT_END/p' overlay/usr/sbin/narcic-ctl > /tmp/sub-extract.sh
           printf 'vless://u@example.com:443#one\ntrojan://p@example.com:443#two\nhy2://pw@example.com:443?sni=example.com#three\n' > /tmp/sub-plain.txt
@@ -218,54 +250,54 @@ jobs:
           printf 'junk line\n' >> /tmp/sub-plain.txt
           sh -c '. /tmp/sub-extract.sh; xray_sub_extract /tmp/sub-plain.txt /tmp/sub-out1.txt; xray_sub_extract /tmp/sub-b64.txt /tmp/sub-out2.txt'
           test "$(grep -c . /tmp/sub-out1.txt)" = 3 && test "$(grep -c . /tmp/sub-out2.txt)" = 3 && echo XRAY_SUB_EXTRACT_OK plain+base64 like NarcicGateway SubscriptionParser
-          grep -q 'hysteriaSettings' overlay/usr/sbin/narcic-ctl && grep -q 'hysteria2|hy2' overlay/usr/sbin/narcic-ctl && grep -q 'UseIPv4' overlay/usr/sbin/narcic-ctl && grep -q 'dns:{servers:' overlay/usr/sbin/narcic-ctl && grep -q 'xray-sub-list.,String(off)' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js && grep -q 'اشتراک موجود' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js && echo XRAY_HY2_DNS_PAGINATION_OK
+          grep -q 'hysteriaSettings' overlay/usr/sbin/narcic-ctl && grep -q 'hysteria2|hy2' overlay/usr/sbin/narcic-ctl && grep -q 'UseIPv4' overlay/usr/sbin/narcic-ctl && grep -q 'dns:{servers:' overlay/usr/sbin/narcic-ctl && grep -q 'xray-sub-list.,String(off)' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js && grep -q 'اشتراک موجود' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js && echo XRAY_HY2_DNS_PAGINATION_OK
           grep -q 'enabled=0 FIRST' overlay/usr/sbin/narcic-ctl && grep -q 'shield-connect-' overlay/usr/sbin/narcic-ctl && grep -q 'del_list dhcp.@dnsmasq' overlay/usr/sbin/narcic-ctl && echo DISCONNECT_FIX_OK
           grep -q 'www.gstatic.com/generate_204' overlay/usr/sbin/narcic-ctl
           grep -q 'cp.cloudflare.com/generate_204' overlay/usr/sbin/narcic-ctl
           grep -q -- '--socks5-hostname 127.0.0.1:1819' overlay/usr/sbin/narcic-ctl
           grep -q 'no_tunnel' overlay/usr/sbin/narcic-ctl
-          grep -q 'ping-live' overlay/www/luci-static/resources/narcic/narcic-v208.css
-          grep -q 'nrc-ping-pulse' overlay/www/luci-static/resources/narcic/narcic-v208.css
+          grep -q 'ping-live' overlay/www/luci-static/resources/narcic/narcic-v210.css
+          grep -q 'nrc-ping-pulse' overlay/www/luci-static/resources/narcic/narcic-v210.css
           sh -n overlay/usr/sbin/narcic-ctl && echo PING_LIVE_OK real tunnel ping, chic pill, honest error
-          grep -q 'ping-card' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js
-          grep -q 'ping-chart-line' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js
-          grep -q 'pingToggle' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js
-          grep -q 'ping-card' overlay/www/luci-static/resources/narcic/narcic-v208.css
-          grep -q 'exit-box' overlay/www/luci-static/resources/narcic/narcic-v208.css
+          grep -q 'ping-card' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js
+          grep -q 'ping-chart-line' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js
+          grep -q 'pingToggle' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js
+          grep -q 'ping-card' overlay/www/luci-static/resources/narcic/narcic-v210.css
+          grep -q 'exit-box' overlay/www/luci-static/resources/narcic/narcic-v210.css
           grep -q 'luci.main.lang' overlay/etc/uci-defaults/96-narcic-v118
-          grep -q 'NRC_I18N_EN' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js
+          grep -q 'NRC_I18N_EN' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js
           grep -q 'dl_bytes' overlay/usr/sbin/narcic-ctl
-          grep -q 'ping-chart-area' overlay/www/luci-static/resources/narcic/narcic-v208.css
-          grep -q 'exit_loc' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js
-          grep -q 'exit_org' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js
+          grep -q 'ping-chart-area' overlay/www/luci-static/resources/narcic/narcic-v210.css
+          grep -q 'exit_loc' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js
+          grep -q 'exit_org' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js
           grep -q 'exit_info_refresh' overlay/usr/sbin/narcic-ctl
           echo PING_CARD_SYNC_OK lower card mirrors real live ping and toggles it
-          grep -q 'panel-cache' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js
+          grep -q 'panel-cache' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js
           grep -q 'Cache-Control: no-cache' overlay/usr/sbin/narcic-ctl
           echo CACHE_BUST_OK versioned assets + backend version source
           grep -q 'NARCIC_PEER_RETRY' overlay/usr/sbin/narcic-ctl
           grep -q 'candidate-ok lines are prober RTT only' overlay/usr/sbin/narcic-ctl
           ! grep -q "best=\$(head -1 /tmp/narcic/scan-cand.txt" overlay/usr/sbin/narcic-ctl
-          grep -q 'var(--rail-w' overlay/www/luci-static/resources/narcic/narcic-v208.css
+          grep -q 'var(--rail-w' overlay/www/luci-static/resources/narcic/narcic-v210.css
           echo MASQUE_PEER_OK selected-gateway only + stale-peer retry + rail offset
           grep -q 'aether-masque-lastconn.toml' overlay/usr/sbin/narcic-ctl
           echo MASQUE_LASTCONN_OK stale gateway cache cleared on scan/retry
-          grep -q 'v1.0.31 Android/mobile fix' overlay/www/luci-static/resources/narcic/narcic-v208.css
-          grep -q '@container nrcmain' overlay/www/luci-static/resources/narcic/narcic-v208.css
-          grep -q 'container-type:inline-size' overlay/www/luci-static/resources/narcic/narcic-v208.css
-          grep -q 'minmax(min(100%,330px),1fr)' overlay/www/luci-static/resources/narcic/narcic-v208.css
-          grep -q -- '-webkit-text-fill-color:#e8eff7' overlay/www/luci-static/resources/narcic/narcic-v208.css
-          grep -q -- '-webkit-text-fill-color:#182430' overlay/www/luci-static/resources/narcic/narcic-v208.css
-          grep -q 'input:-webkit-autofill' overlay/www/luci-static/resources/narcic/narcic-v208.css
-          grep -q '::placeholder' overlay/www/luci-static/resources/narcic/narcic-v208.css
+          grep -q 'v1.0.31 Android/mobile fix' overlay/www/luci-static/resources/narcic/narcic-v210.css
+          grep -q '@container nrcmain' overlay/www/luci-static/resources/narcic/narcic-v210.css
+          grep -q 'container-type:inline-size' overlay/www/luci-static/resources/narcic/narcic-v210.css
+          grep -q 'minmax(min(100%,330px),1fr)' overlay/www/luci-static/resources/narcic/narcic-v210.css
+          grep -q -- '-webkit-text-fill-color:#e8eff7' overlay/www/luci-static/resources/narcic/narcic-v210.css
+          grep -q -- '-webkit-text-fill-color:#182430' overlay/www/luci-static/resources/narcic/narcic-v210.css
+          grep -q 'input:-webkit-autofill' overlay/www/luci-static/resources/narcic/narcic-v210.css
+          grep -q '::placeholder' overlay/www/luci-static/resources/narcic/narcic-v210.css
           echo MOBILE_UI_CSS_OK container layout + input colours day/night + autofill
           python3 - <<'PY'
           import re
-          s=open('overlay/www/luci-static/resources/view/narcic/dashboard-v208.js').read()
+          s=open('overlay/www/luci-static/resources/view/narcic/dashboard-v221.js').read()
           assert "setAttribute('data-page','engines')" in s, 'dynamic engines page missing'
           assert 'btn-change-engine' in s and 'btn-check-host' in s
           assert s.count('id=\\"narcic-update-btn\\"')==1
-          assert 'NRC_JS_VERSION' in s and '1.0.111' in s and 'log-text' in s
+          assert 'NRC_JS_VERSION' in s and '1.0.112' in s and 'log-text' in s
           assert 'slice(-80)' in s and '1900' in s and 'slice(-3500)' not in s, 'issue URL not shortened'
           print('UI_CONTRACT_OK update button only in Settings, v1.0.91 visible')
           PY
@@ -276,13 +308,13 @@ jobs:
           grep -q 'start-bg' overlay/usr/sbin/narcic-ctl
           grep -q 'connect_state' overlay/usr/sbin/narcic-ctl
           grep -q "try_aether masque 45 --protocol masque" overlay/usr/sbin/narcic-ctl
-          grep -q 'start-bg' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js
+          grep -q 'start-bg' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js
           ! grep -qE 'nc -[a-z]' overlay/usr/sbin/narcic-ctl && grep -q 'narcic-probe' overlay/usr/sbin/narcic-ctl && grep -q 'dns-udp 127.0.0.1 5353' overlay/usr/sbin/narcic-ctl && grep -q 'dns-tcp 127.0.0.1 5354' overlay/usr/sbin/narcic-ctl && echo NO_NC_OPTIONS_OK probe-binary-transport
           grep -q 'dns-in-tcp' overlay/etc/narcic/singbox.json
-          grep -q 'ae-psiphon-tick' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js
-          grep -q 'ae-tor-tick' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js
-          grep -q 'ae-psiphon-cdn-ips' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js
-          grep -q 'ae-psiphon-cdn-sni' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js
+          grep -q 'ae-psiphon-tick' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js
+          grep -q 'ae-tor-tick' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js
+          grep -q 'ae-psiphon-cdn-ips' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js
+          grep -q 'ae-psiphon-cdn-sni' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js
           grep -q -- '--psiphon-cdn-ips' overlay/usr/sbin/narcic-ctl
           grep -q -- '--psiphon-cdn-sni' overlay/usr/sbin/narcic-ctl
           grep -q -- '--psiphon-config' overlay/usr/sbin/narcic-ctl
@@ -290,7 +322,7 @@ jobs:
           grep -q '23.215.0.206' overlay/usr/sbin/narcic-ctl
           grep -q 'a248.e.akamai.net' overlay/usr/sbin/narcic-ctl
           grep -q 'cdn_ip_list' overlay/usr/sbin/narcic-ctl && grep -q 'cdn_sni_list' overlay/usr/sbin/narcic-ctl && echo FRONTING_OK psiphon-only multi-value boxes overlay
-          grep -q 'nrc-loc-grid' overlay/www/luci-static/resources/narcic/narcic-v208.css
+          grep -q 'nrc-loc-grid' overlay/www/luci-static/resources/narcic/narcic-v210.css
           grep -q -- '--psiphon-reverse' overlay/usr/sbin/narcic-ctl
           grep -q -- '--tor-reverse' overlay/usr/sbin/narcic-ctl
           test -x overlay/usr/bin/pt/psiphon-tunnel-core
@@ -301,13 +333,13 @@ jobs:
           grep -q 'odhcpd' overlay/etc/uci-defaults/96-narcic-v118
           grep -q 'protocol selected=' overlay/usr/sbin/narcic-ctl
           grep -q 'NOT falling back to another protocol' overlay/usr/sbin/narcic-ctl
-          grep -q 'ae-psiphon-mode' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js
-          grep -q 'Psiphon خالی' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js
+          grep -q 'ae-psiphon-mode' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js
+          grep -q 'Psiphon خالی' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js
           grep -q -- '--psiphon-only' overlay/usr/sbin/narcic-ctl
           grep -q 'Psiphon ONLY drawer mode' overlay/usr/sbin/narcic-ctl
           grep -q 'case "$psi_mode" in chain|only)' overlay/usr/sbin/narcic-ctl
           python3 - <<'PYEOF41'
-          js=open('overlay/www/luci-static/resources/view/narcic/dashboard-v208.js').read()
+          js=open('overlay/www/luci-static/resources/view/narcic/dashboard-v221.js').read()
           ctl=open('overlay/usr/sbin/narcic-ctl').read()
           assert js.count('id="ae-psiphon-box"')==1, 'exactly one psiphon drawer'
           assert js.count('id="ae-psiphon-mode"')==1
@@ -319,14 +351,14 @@ jobs:
           assert 'try_aether psiphon 120' in ctl
           print('PSIPHON_DRAWER_OK one drawer chain+only, mode saved, tick does not force chain')
           PYEOF41
-          ! grep -q 'ae-nat64' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js
-          test "$(grep -o 'nrc-exit-list' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js | wc -l)" -eq 1
+          ! grep -q 'ae-nat64' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js
+          test "$(grep -o 'nrc-exit-list' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js | wc -l)" -eq 1
           grep -q 'identities ready:' overlay/usr/sbin/narcic-ctl
           grep -q 'register-keys-run' overlay/usr/sbin/narcic-ctl
           grep -q '/etc/config/wireless' overlay/usr/sbin/narcic-ctl
           grep -q 'narcic-ap enable' overlay/etc/uci-defaults/96-narcic-v118
           grep -q 'SSID/رمز/کانال حفظ شد' overlay/etc/init.d/narcic-ap
-          grep -q 'key=narcic1234' overlay/etc/init.d/narcic-ap && grep -q 'narcic1234' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js && echo WIFI_DEFAULT_OK SSID NarcicGateway default WPA2 narcic1234 first-boot only
+          grep -q 'key=narcic1234' overlay/etc/init.d/narcic-ap && grep -q 'narcic1234' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js && echo WIFI_DEFAULT_OK SSID NarcicGateway default WPA2 narcic1234 first-boot only
           grep -q 'wifi_ssid' overlay/usr/sbin/narcic-ctl && grep -q 'wifi_key' overlay/usr/sbin/narcic-ctl
           grep -q 'stored_ssid' overlay/etc/uci-defaults/96-narcic-v118 && grep -q 'stored_ssid' overlay/etc/init.d/narcic-ap
           grep -q '/etc/narcic-ap.done' overlay/usr/sbin/narcic-ctl
@@ -347,7 +379,7 @@ jobs:
           test -f overlay/etc/hotplug.d/ieee80211/10-narcic-ap
           python3 - <<'PYEOF'
           # Mocked scan click-through: simulate renderScan fill logic
-          js=open('overlay/www/luci-static/resources/view/narcic/dashboard-v208.js').read()
+          js=open('overlay/www/luci-static/resources/view/narcic/dashboard-v221.js').read()
           assert "ep0.slice(0, i0)" in js and "saveProfile();" in js, 'scan fill+save missing'
           fields={}
           ep='162.159.198.2:8095'; i=ep.rindex(':')
@@ -355,10 +387,10 @@ jobs:
           assert fields=={'ae-server':'162.159.198.2','ae-port':'8095'}, fields
           print('SCAN_CLICK_THROUGH_OK endpoint/port fields populate + saveProfile persists UCI')
           PYEOF
-          grep -q 'ae-scan-log' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js
-          grep -q 'لاگ زنده اسکن' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js
-          grep -q 'ae-scanlog-pause' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js
-          grep -q 'nrc-scanlog' overlay/www/luci-static/resources/narcic/narcic-v208.css
+          grep -q 'ae-scan-log' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js
+          grep -q 'لاگ زنده اسکن' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js
+          grep -q 'ae-scanlog-pause' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js
+          grep -q 'nrc-scanlog' overlay/www/luci-static/resources/narcic/narcic-v210.css
           grep -q 'scan_log_lines' overlay/usr/sbin/narcic-ctl
           grep -q '===SCANLOG===' overlay/usr/sbin/narcic-ctl
           python3 - <<'PYEOF3'
@@ -368,12 +400,12 @@ jobs:
           lines=head.splitlines(); assert lines[0].startswith("ok:") and lines[1]=="162.159.198.2:8095"
           idx=[log.index(k) for k in ["scan start","candidate ok","best gateway","scan end ok"]]
           assert idx==sorted(idx), idx
-          js=open('overlay/www/luci-static/resources/view/narcic/dashboard-v208.js').read()
+          js=open('overlay/www/luci-static/resources/view/narcic/dashboard-v221.js').read()
           assert "split('\\n===SCANLOG===\\n')" in js and 'renderScanLog' in js and 'pollScan(n + 1); }, 1000' in js
           print('SCAN_LOG_LIVE_OK start/candidate/best/end under scanner, 1s poll')
           PYEOF3
-          grep -q 'ae-scan-list' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js
-          grep -q 'scan-bg' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js
+          grep -q 'ae-scan-list' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js
+          grep -q 'scan-bg' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js
           grep -q 'best endpoint saved' overlay/usr/sbin/narcic-ctl
           ! grep -q 'nohup' overlay/usr/sbin/narcic-ctl
           grep -q 'launch_bg' overlay/usr/sbin/narcic-ctl
@@ -384,40 +416,40 @@ jobs:
           grep -q 'connect_flow' overlay/usr/sbin/narcic-ctl
           grep -q 'connect progress' overlay/usr/sbin/narcic-ctl
           grep -q 'connect_pct' overlay/usr/sbin/narcic-ctl
-          grep -q 'در حال اتصال ' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js
+          grep -q 'در حال اتصال ' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js
           grep -q 'RTC written as UTC' overlay/usr/sbin/narcic-ctl
           grep -q 'beacon_int=200' overlay/usr/sbin/narcic-ctl
           echo CONNECT_PROGRESS_PREFLIGHT_OK
-          grep -q 'nrc-log-tabs' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js
-          grep -q 'nrc-bridge-up' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js
+          grep -q 'nrc-log-tabs' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js
+          grep -q 'nrc-bridge-up' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js
           grep -q 'bridge-up' overlay/usr/sbin/narcic-ctl
           grep -q 'tailscale up' overlay/usr/sbin/narcic-ctl
           echo LOG_BRIDGE_PREFLIGHT_OK
           grep -q 'bridge-qr' overlay/usr/sbin/narcic-ctl
-          grep -q 'nrc-bridge-qr-btn' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js
-          grep -q 'Showing ' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js
+          grep -q 'nrc-bridge-qr-btn' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js
+          grep -q 'Showing ' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js
           grep -q "wiw)" overlay/usr/sbin/narcic-ctl && grep -q "gool-classic" overlay/usr/sbin/narcic-ctl
           echo ROWS_PROTOCOLS_QR_PREFLIGHT_OK
           python3 - <<'PYEOF2'
           ctl=open('overlay/usr/sbin/narcic-ctl').read()
           assert 'launch_bg "$act" "$pidf"' in ctl and 'connect button clicked' in ctl
           assert 'scan button clicked' in ctl and 'scan candidate healthy' in ctl
-          js=open('overlay/www/luci-static/resources/view/narcic/dashboard-v208.js').read()
+          js=open('overlay/www/luci-static/resources/view/narcic/dashboard-v221.js').read()
           assert "return 'در حال انجام در پس‌زمینه" in js, 'background toast still ERROR path'
           print('CONNECT_SCAN_CLICK_THROUGH_OK backend invoked + logs emitted + toast INFO')
           PYEOF2
-          grep -q 'ae-keys-btn' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js
+          grep -q 'ae-keys-btn' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js
           grep -q 'register-keys' overlay/usr/sbin/narcic-ctl
           grep -q 'private keys never shown' overlay/usr/sbin/narcic-ctl
-          grep -q 'ae-killswitch-btn' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js
+          grep -q 'ae-killswitch-btn' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js
           grep -q 'killswitch-toggle' overlay/usr/sbin/narcic-ctl
-          grep -q 'nrc-log-live-btn' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js
-          ! grep -q '1.0.9' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js
+          grep -q 'nrc-log-live-btn' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js
+          ! grep -q '1.0.9' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js
           grep -q 'maxseg size set 1240' overlay/usr/sbin/narcic-ctl
           grep -q 'aether_exit_loc' overlay/usr/sbin/narcic-ctl
-          grep -q 'nrc-exit-list' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js
-          grep -q 'nrc-aether-page' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js
-          grep -q 'ae-protocol' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js
+          grep -q 'nrc-exit-list' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js
+          grep -q 'nrc-aether-page' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js
+          grep -q 'ae-protocol' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js
           grep -q 'set-aether-profile' overlay/usr/sbin/narcic-ctl
           grep -q 'wg-over-masque' overlay/usr/sbin/narcic-ctl
           grep -q 'rtl8xxxu_send_beacon_frame' overlay/usr/sbin/narcic-ctl
@@ -432,20 +464,20 @@ jobs:
           grep -q 'sanitize_log' overlay/usr/sbin/narcic-ctl
           grep -q 'strip_ansi' overlay/usr/sbin/narcic-ctl
           grep -q 'Wi-Fi read-back' overlay/usr/sbin/narcic-ctl
-          grep -q 'wifiSaved' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js
-          grep -q 'wifi-pass-eye' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js
-          grep -q 'nrc-log-github' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js
-          ! grep -q 'createObjectURL' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js
-          ! grep -q 'narcic-log-sanitized' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js
-          grep -q "execCommand('copy')" overlay/www/luci-static/resources/view/narcic/dashboard-v208.js
-          ! grep -qE 'ghp_[A-Za-z0-9]|github_pat_' overlay/usr/sbin/narcic-ctl overlay/www/luci-static/resources/view/narcic/dashboard-v208.js
+          grep -q 'wifiSaved' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js
+          grep -q 'wifi-pass-eye' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js
+          grep -q 'nrc-log-github' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js
+          ! grep -q 'createObjectURL' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js
+          ! grep -q 'narcic-log-sanitized' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js
+          grep -q "execCommand('copy')" overlay/www/luci-static/resources/view/narcic/dashboard-v221.js
+          ! grep -qE 'ghp_[A-Za-z0-9]|github_pat_' overlay/usr/sbin/narcic-ctl overlay/www/luci-static/resources/view/narcic/dashboard-v221.js
           grep -q 'counter redirect' overlay/usr/sbin/narcic-ctl
           grep -q 'port-unreachable' overlay/usr/sbin/narcic-ctl
           grep -q 'installing:$tag:' overlay/usr/sbin/narcic-ctl || grep -q 'installing:' overlay/usr/sbin/narcic-ctl
           ! grep -q 'sysupgrade -k' overlay/usr/sbin/narcic-ctl
           test -x overlay/usr/bin/aether
           test -f overlay/usr/share/luci/menu.d/luci-app-narcic.json
-          test -f overlay/www/luci-static/resources/view/narcic/dashboard-v208.js
+          test -f overlay/www/luci-static/resources/view/narcic/dashboard-v221.js
           test -f overlay/etc/uci-defaults/99-narcic-webui
           find overlay -type f | sort
 
@@ -485,12 +517,12 @@ jobs:
           sudo rm -f /usr/bin/od; printf '#!/bin/sh\nexit 127\n' | sudo tee /usr/bin/od >/dev/null; sudo chmod +x /usr/bin/od
           qr2=$(sh overlay/usr/sbin/narcic-ctl bridge-qr); qrcode2=$(echo "$qr2" | cut -d'|' -f2); [ "${#qrcode2}" -eq 12 ] || { echo "QR_CODE_NO_OD_FAIL len=${#qrcode2}"; exit 1; }; echo QR_CODE_WITHOUT_OD_OK
           grep -q 'bridge_rpcd_reload_deferred' overlay/usr/sbin/narcic-ctl && ! grep -q '^  /etc/init.d/rpcd reload' overlay/usr/sbin/narcic-ctl && grep -q 'sleep 3; /etc/init.d/rpcd reload' overlay/usr/sbin/narcic-ctl && echo QR_RPCD_RELOAD_DEFERRED_OK
-          grep -q 'در حال ساخت QR' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js && echo QR_BUTTON_FEEDBACK_OK
+          grep -q 'در حال ساخت QR' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js && echo QR_BUTTON_FEEDBACK_OK
           grep -q 'coreutils-base64' .github/workflows/narcic-fast.yml && grep -q '/usr/bin/qrencode' overlay/usr/share/rpcd/acl.d/luci-app-narcic.json && echo QR_ACL_PACKAGE_OK
-          grep -q 'btn-change-engine' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js && ! grep -q 'dash-engine-select' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js && grep -q 'dashboard_engine' overlay/usr/sbin/narcic-ctl && grep -q 'xray_connected' overlay/usr/sbin/narcic-ctl && echo DASH_ENGINE_OK dashboard Aether/Xray selector, shield connects selected engine, status/exit/ping real engine
-          grep -q 'flagcdn.com/w40' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js && grep -q 'ipapi.co' overlay/usr/sbin/narcic-ctl && grep -q 'exit country/provider lookup failed' overlay/usr/sbin/narcic-ctl && echo EXIT_INFO_OK real tunnel exit country/city/provider, unknown honest
-          grep -q 'exp=0' overlay/usr/sbin/narcic-ctl && grep -q 'bridge_pair_restore' overlay/usr/sbin/narcic-ctl && ! grep -q 'expires in 60min' overlay/usr/sbin/narcic-ctl && grep -q 'تا وقتی خودت باطلش کنی' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js && echo QR_NO_EXPIRY_OK QR valid until revoked or bridge off, survives update/reboot, revoke removes muse user
-          grep -q "setv('xr-ech',q.get('ech')" overlay/www/luci-static/resources/view/narcic/dashboard-v208.js && grep -q 'xray_ech=' overlay/usr/sbin/narcic-ctl && echo XRAY_ECH_ALPN_OK ech/alpn parsed from link and filled from stored link if empty
+          grep -q 'btn-change-engine' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js && ! grep -q 'dash-engine-select' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js && grep -q 'dashboard_engine' overlay/usr/sbin/narcic-ctl && grep -q 'xray_connected' overlay/usr/sbin/narcic-ctl && echo DASH_ENGINE_OK dashboard Aether/Xray selector, shield connects selected engine, status/exit/ping real engine
+          grep -q 'flagcdn.com/w40' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js && grep -q 'ipapi.co' overlay/usr/sbin/narcic-ctl && grep -q 'exit country/provider lookup failed' overlay/usr/sbin/narcic-ctl && echo EXIT_INFO_OK real tunnel exit country/city/provider, unknown honest
+          grep -q 'exp=0' overlay/usr/sbin/narcic-ctl && grep -q 'bridge_pair_restore' overlay/usr/sbin/narcic-ctl && ! grep -q 'expires in 60min' overlay/usr/sbin/narcic-ctl && grep -q 'تا وقتی خودت باطلش کنی' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js && echo QR_NO_EXPIRY_OK QR valid until revoked or bridge off, survives update/reboot, revoke removes muse user
+          grep -q "setv('xr-ech',q.get('ech')" overlay/www/luci-static/resources/view/narcic/dashboard-v221.js && grep -q 'xray_ech=' overlay/usr/sbin/narcic-ctl && echo XRAY_ECH_ALPN_OK ech/alpn parsed from link and filled from stored link if empty
           python3 -c "import json; g=json.load(open('overlay/usr/share/rpcd/acl.d/luci-app-narcic.json'))['luci-app-narcic']; assert 'exec' in g['read']['ubus']['file']; assert 'get' in g['read']['ubus']['uci']; assert 'exec' in g['write']['ubus']['file']; print('QR_ACL_UBUS_OK muse login can exec narcic-ctl and read narcic UCI')"
           grep -q 'rpcd.muse_pair=login' /tmp/uci-calls.txt && grep -q "rpcd.muse_pair.username=muse" /tmp/uci-calls.txt && grep -q 'add_list rpcd.muse_pair.read=luci-app-narcic' /tmp/uci-calls.txt && grep -q 'commit rpcd' /tmp/uci-calls.txt && echo QR_PAIR_LOGIN_USER_OK
           grep -qF 'rpcd.muse_pair.password=$1$' /tmp/uci-calls.txt && ! grep -Eq 'rpcd.muse_pair.password=[0-9a-f]{12}$' /tmp/uci-calls.txt && echo QR_LOGIN_HASH_OK rpcd-password-is-crypt-hash-not-plain
@@ -508,8 +540,8 @@ jobs:
           grep -q 'exitLoc default is blank' overlay/usr/sbin/narcic-ctl && grep -q 'IR accepted like NarcicGateway' overlay/usr/sbin/narcic-ctl && ! grep -q 'try_aether masque 60 --protocol masque --exit-loc' overlay/usr/sbin/narcic-ctl && echo MASQUE_NARCIC_ALIGN_OK auto=no-exit-loc IR-accepted gool=foreign
           grep -q -- '--protocol gool --gool-classic' overlay/usr/sbin/narcic-ctl && grep -q 'aether-keys"/\*.toml' overlay/usr/sbin/narcic-ctl && grep -q 'متصل شد — خروج: ایران' overlay/usr/sbin/narcic-ctl && echo GOOL_CLASSIC_IDENTITY_LABEL_OK
           grep -q 'Auto fallback: MASQUE' overlay/usr/sbin/narcic-ctl
-          grep -q 'nrc-bridge-keylen' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js
-          grep -q 'طول کلید' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js
+          grep -q 'nrc-bridge-keylen' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js
+          grep -q 'طول کلید' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js
           printf 'tskey-auth-%s' 'FAKEID123CNTRL-FAKESECRETFAKESECRETFAKESECRET12' > /tmp/narcic-bridge-key.txt
           printf '#!/bin/sh\nif [ "$1" = up ]; then for a in "$@"; do case "$a" in --auth-key=file:*) f=${a#--auth-key=file:}; wc -c < "$f" > /tmp/mock-key-len;; esac; done; exit 0; fi\n[ "$1" = ip ] && echo 100.64.0.9\nexit 0\n' | sudo tee /usr/bin/tailscale >/dev/null; sudo chmod +x /usr/bin/tailscale
           sudo mkdir -p /etc/narcic/tailscale && sudo chown -R "$(id -u):$(id -g)" /etc/narcic
@@ -562,7 +594,7 @@ jobs:
           PYEOF5
           grep -q 'gool-classic aether-wg-secondary.toml' overlay/usr/sbin/narcic-ctl && grep -q 'register PARTIAL' overlay/usr/sbin/narcic-ctl && grep -q 'ok_files=$nok/5' overlay/usr/sbin/narcic-ctl && echo IDENTITY_WG_REGISTER_OK
           echo MASQUE_IR_BOUND_OK
-          grep -q 'image/svg+xml' overlay/www/luci-static/resources/view/narcic/dashboard-v208.js
+          grep -q 'image/svg+xml' overlay/www/luci-static/resources/view/narcic/dashboard-v221.js
           grep -q 'bridge_enabled and stored key preserved' overlay/usr/sbin/narcic-ctl
           grep -q 'not enough free space' overlay/usr/sbin/narcic-ctl
           grep -q 'sysupgrade -T' overlay/usr/sbin/narcic-ctl
@@ -896,8 +928,8 @@ jobs:
           img=$(find ib/bin/targets -name '*friendlyarm_nanopi-r2s*squashfs-sysupgrade.img.gz' | head -1)
           test -n "$img"; echo "IMG=$img"; ls -lh "$img"
           mkdir -p out
-          cp "$img" out/narcic-kwrt-v1.0.111-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz
-          cd out && sha256sum *.img.gz > SHA256SUMS-v1.0.111.txt && ls -l && cat SHA256SUMS-v1.0.111.txt
+          cp "$img" out/narcic-kwrt-v1.0.112-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz
+          cd out && sha256sum *.img.gz > SHA256SUMS-v1.0.112.txt && ls -l && cat SHA256SUMS-v1.0.112.txt
           echo QR_MANIFEST_OK qrencode+libqrencode+coreutils-base64+tailscale in manifest
           echo PREFLIGHT_OK
       - name: Rescue preflight image metadata partition updater
@@ -928,18 +960,18 @@ jobs:
           # New updater must not depend on jq regex (old v1.0.23 bug)
           ! grep -q 'test("sysupgrade' overlay/usr/sbin/narcic-ctl
           grep -q 'contains("sysupgrade") and endswith(".img.gz")' overlay/usr/sbin/narcic-ctl
-          echo '{"tag_name":"v1.0.111","assets":[{"name":"narcic-kwrt-v1.0.111-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz","size":1,"browser_download_url":"https://github.com/Samdsr0971/Kwrt/releases/download/v1.0.111/narcic-kwrt-v1.0.111-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz"}]}' > /tmp/rel.json
+          echo '{"tag_name":"v1.0.112","assets":[{"name":"narcic-kwrt-v1.0.112-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz","size":1,"browser_download_url":"https://github.com/Samdsr0971/Kwrt/releases/download/v1.0.112/narcic-kwrt-v1.0.112-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz"}]}' > /tmp/rel.json
           url=$(jq -r '[.assets[]|select(.name|contains("sysupgrade") and endswith(".img.gz"))][0].browser_download_url // empty' /tmp/rel.json)
-          case "$url" in *v1.0.111*sysupgrade*) echo UPDATER_NO_REGEX_OK;; *) echo UPDATER_FAIL "$url"; exit 1;; esac
+          case "$url" in *v1.0.112*sysupgrade*) echo UPDATER_NO_REGEX_OK;; *) echo UPDATER_FAIL "$url"; exit 1;; esac
       - uses: actions/upload-artifact@v4
         with:
-          name: narcic-v1.0.111-r2s-fast
+          name: narcic-v1.0.112-r2s-fast
           path: out/
-      - name: Publish Release v1.0.111
+      - name: Publish Release v1.0.112
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.111
-          name: 'Narcic Kwrt v1.0.111 - all engines + dashboard-v208 live fixes'
+          tag_name: v1.0.112
+          name: 'Narcic Kwrt v1.0.112 - Nord v221 + Muse voice direct fix'
           body: |
-            v1.0.111: all remaining engines added at once per Reza order - Lantern (Radiance novpn, smart routing/ad-block/server select), NordVPN, AmneziaWG, AnyTLS, XHTTP+REALITY, Geph, Proton, Outline, OpenConnect, IKEv2, Psiphon fix (signed server list, ready+real SOCKS gate, no 180s cap). Live dashboard-v208 fixes carried in (Xray real ping/Ping-all, local flags, Android toggles/config cards, chain immediate execute). Previous settings/accounts/subscription/Discord/Muse voice route-2/permanent Bridge preserved. Manual-config engines need account/config entered only on the router. Ready to test on the modem; GitHub green is not modem proof.
+            v1.0.112: live modem changes carried into source - dashboard-v221 NordVPN Windows menu (151 countries, side server drawer, instant protocol/server save, all-protocol server lists in persistent main storage, fast load), NordLynx/OpenVPN TCP/OpenVPN UDP chained + IKEv2, Aether saved-endpoint first (faster chain), OpenVPN TCP AUTH_FAILED/watchdog/clean-stop fixes, Muse route-2 for Nord chain with truly direct Windscribe (WS_DIRECT, no Aether carrier) so voice UDP works, URnetwork core built on GitHub, Outline per Valid source. Previous settings/accounts/subscription/Discord/permanent Bridge preserved across update. Ready to test on the modem; GitHub green is not modem proof.
           files: out/*
