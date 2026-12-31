@@ -390,7 +390,7 @@ lantern_apply_settings(){
   _cli=/opt/narcic/lantern/lantern
   _b(){ [ "$1" = 1 ] && echo true || echo false; }
   "$_cli" set --smart-routing="$(_b "$(lantern_cfg smart_routing 0)")" \
-    --proxyless="$(_b "$(lantern_cfg proxyless 1)")" \
+    --proxyless="$(_b "$(lantern_cfg proxyless 0)")" \
     --skip-direct-rules="$(_b "$(lantern_cfg skip_direct_rules 0)")" \
     --ad-block="$(_b "$(lantern_cfg ad_block 1)")" \
     --telemetry="$(_b "$(lantern_cfg telemetry 0)")" \
@@ -400,17 +400,26 @@ lantern_apply_settings(){
     --log-level="$(lantern_cfg log_level warn)" \
     --country="$(lantern_cfg country '')" >>/tmp/narcic/lantern.log 2>&1
 }
+lantern_socks_port(){ # real daemon opens SOCKS on a random 127.0.0.1 port (not fixed 10970); discover + prove it
+  for _p in $(netstat -lntp 2>/dev/null | awk '/lanternd/ && $4 ~ /^127\.0\.0\.1:/ {split($4,a,":"); print a[2]}' | sort -u); do
+    if curl -s -o /dev/null --max-time 8 --socks5-hostname 127.0.0.1:$_p https://www.google.com/generate_204; then echo $_p; return 0; fi
+  done; return 1; }
+lantern_try(){ # $1 server -> echoes verified socks port
+  _cli=/opt/narcic/lantern/lantern
+  timeout 120 "$_cli" connect --name "$1" --wait >>/tmp/narcic/lantern.log 2>&1 || return 1
+  _p=$(lantern_socks_port) || return 1
+  curl -s -o /dev/null --max-time 15 --socks5-hostname 127.0.0.1:$_p https://www.youtube.com/generate_204 || return 1
+  echo $_p; }
 start_lantern(){ # free by default: no username/password needed
   lantern_ensure || return 1
   _cli=/opt/narcic/lantern/lantern; _server=$(lantern_cfg server auto)
   lantern_apply_settings
   "$_cli" update-config >>/tmp/narcic/lantern.log 2>&1 || true
-  if ! timeout 240 "$_cli" connect --name "$_server" --wait >>/tmp/narcic/lantern.log 2>&1; then
-    echo "Lantern وصل نشد (سرور $_server)؛ لاگ Lantern را ببینید" >&2; log_e ERROR "lantern connect failed server=$_server"; return 1
-  fi
-  wait_port 10970 60 || { echo "Lantern SOCKS 10970 بالا نیامد؛ لاگ را ببینید" >&2; log_e ERROR "lantern socks timeout"; return 1; }
-  log_e INFO "lantern connected free server=$_server socks 10970"
-  echo 10970
+  _port=$(lantern_try "$_server")
+  if [ -z "$_port" ] && [ "$_server" != auto ]; then log_e WARN "lantern server $_server no traffic; retrying auto"; "$_cli" disconnect >>/tmp/narcic/lantern.log 2>&1; sleep 2; _port=$(lantern_try auto); fi
+  [ -n "$_port" ] || { echo "Lantern وصل نشد؛ لاگ Lantern را ببینید" >&2; log_e ERROR "lantern no verified traffic server=$_server"; return 1; }
+  log_e INFO "lantern connected free server=$_server socks $_port youtube verified"
+  echo $_port
 }
 lantern_servers(){ # real list from daemon; persistent cache, instant load
   _cache="$PROF/lantern/servers.json"; mkdir -p "$PROF/lantern"
@@ -433,7 +442,7 @@ lantern_status_json(){
   _st='{}'; lantern_ensure >/dev/null 2>&1 && _st=$(/opt/narcic/lantern/lantern status --json 2>/dev/null); [ -n "$_st" ] || _st='{}'
   _get=''; lantern_ensure >/dev/null 2>&1 && _get=$(/opt/narcic/lantern/lantern get 2>/dev/null)
   jq -nc --arg sel "$_sel" --argjson n "${_n:-0}" --argjson st "$_st" --arg settings "$_get" \
-    --arg smart "$(lantern_cfg smart_routing 0)" --arg prox "$(lantern_cfg proxyless 1)" \
+    --arg smart "$(lantern_cfg smart_routing 0)" --arg prox "$(lantern_cfg proxyless 0)" \
     --arg skip "$(lantern_cfg skip_direct_rules 0)" --arg ad "$(lantern_cfg ad_block 1)" \
     --arg tel "$(lantern_cfg telemetry 0)" --arg split "$(lantern_cfg split_tunnel 0)" \
     --arg policy "$(lantern_cfg split_tunnel_policy exclude)" --arg fetch "$(lantern_cfg fetch_config 1)" \
