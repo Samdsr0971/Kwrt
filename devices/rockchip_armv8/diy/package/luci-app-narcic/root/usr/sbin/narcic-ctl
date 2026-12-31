@@ -2947,8 +2947,12 @@ upd_status(){ printf '%s %s\n' "$1" "$(date +%s)" >/tmp/narcic/update.status; }
 update_apply(){
   if [ -f /tmp/narcic/update.lock ]; then
     started=$(cat /tmp/narcic/update.lock 2>/dev/null || echo 0); now=$(date +%s)
-    if [ $((now-started)) -lt 900 ]; then echo "$(msg 'Update already in progress' 'آپدیت در حال انجام است')"; return 0; fi
-    rm -f /tmp/narcic/update.lock
+    # Stale lock: no download/install process alive -> clear it instead of
+    # blocking updates for 15 minutes after a power cut or a killed curl.
+    if [ $((now-started)) -ge 60 ] && ! ps w 2>/dev/null | grep -E 'curl .*fw\.img\.gz|sysupgrade /tmp/narcic/fw\.img\.gz' | grep -v grep >/dev/null; then
+      rm -f /tmp/narcic/update.lock
+    elif [ $((now-started)) -lt 3600 ]; then echo "$(msg 'Update already in progress' 'آپدیت در حال انجام است')"; return 0
+    else rm -f /tmp/narcic/update.lock; fi
   fi
   update_check >/dev/null || { upd_status "error:check-failed"; echo "$(msg 'Update check failed; see Log' 'بررسی آپدیت نشد؛ لاگ را ببینید')"; return 1; }
   tag=$(sed -n 1p /tmp/narcic/update.info); url=$(sed -n 2p /tmp/narcic/update.info)
@@ -2958,7 +2962,10 @@ update_apply(){
   date +%s >/tmp/narcic/update.lock
   ( trap 'rm -f /tmp/narcic/update.lock' EXIT
     upd_status "downloading:$tag:0"
-    rm -f /tmp/narcic/fw.img.gz
+    # Keep a partial download of THIS release for resume; drop it only if
+    # it is larger than the release asset (corrupt / different release).
+    _got=$(wc -c </tmp/narcic/fw.img.gz 2>/dev/null || echo 0)
+    if [ -n "$size" ] && [ "$_got" -gt "$size" ] 2>/dev/null; then rm -f /tmp/narcic/fw.img.gz; fi
     # Download with hard timeouts; progress written by size watcher below.
     ( while [ -f /tmp/narcic/update.lock ]; do
         got=$(wc -c </tmp/narcic/fw.img.gz 2>/dev/null || echo 0)
@@ -2966,14 +2973,35 @@ update_apply(){
         case "$(cat /tmp/narcic/update.status 2>/dev/null)" in downloading:*) upd_status "downloading:$tag:$pct";; *) break;; esac
         sleep 2
       done ) &
-    if ! curl -fL --connect-timeout 15 --max-time 600 --retry 2 -o /tmp/narcic/fw.img.gz "$url" >>"$LOGF" 2>&1; then
-      curl -fL --connect-timeout 15 --max-time 600 --socks5-hostname 127.0.0.1:$(active_socks_port) -o /tmp/narcic/fw.img.gz "$url" >>"$LOGF" 2>&1 || { upd_status "error:download-failed"; log_add ERROR update "download failed for $tag"; exit 1; }
-    fi
+    # Tunnel first when an engine is connected: direct GitHub from Iran
+    # ran ~14KB/s and timed out at ~5% (2026-12-31), while the tunnel
+    # did ~256KB/s. Every attempt RESUMES (-C -) the same partial file;
+    # never --retry, which truncated the partial file back to zero.
+    # A path slower than 16KB/s for 45s is cut and the next path resumes.
+    _dl_ok=0
+    if connected_any; then _paths="tunnel direct tunnel"; else _paths="direct tunnel direct"; fi
+    for _path in $_paths; do
+      _got=$(wc -c </tmp/narcic/fw.img.gz 2>/dev/null || echo 0)
+      if [ -n "$size" ] && [ "$_got" = "$size" ]; then _dl_ok=1; break; fi
+      if [ "$_path" = tunnel ]; then
+        connected_any || continue
+        log_add INFO update "downloading $tag via tunnel resume_from=$_got"
+        curl -fL -C - --connect-timeout 15 --max-time 1800 --speed-limit 16384 --speed-time 45 --socks5-hostname 127.0.0.1:$(active_socks_port) -o /tmp/narcic/fw.img.gz "$url" >>"$LOGF" 2>&1 && _dl_ok=1
+      else
+        log_add INFO update "downloading $tag direct resume_from=$_got"
+        curl -fL -C - --connect-timeout 15 --max-time 1800 --speed-limit 16384 --speed-time 45 -o /tmp/narcic/fw.img.gz "$url" >>"$LOGF" 2>&1 && _dl_ok=1
+      fi
+      _got=$(wc -c </tmp/narcic/fw.img.gz 2>/dev/null || echo 0)
+      if [ -n "$size" ] && [ "$_got" = "$size" ]; then _dl_ok=1; break; fi
+      [ "$_dl_ok" = 1 ] && break
+      log_add WARN update "download path $_path incomplete got=$_got want=$size; resuming on next path"
+    done
+    if [ "$_dl_ok" != 1 ]; then upd_status "error:download-failed"; log_add ERROR update "download failed for $tag"; exit 1; fi
     got=$(wc -c </tmp/narcic/fw.img.gz 2>/dev/null || echo 0)
-    if [ -n "$size" ] && [ "$got" != "$size" ]; then upd_status "error:size-mismatch"; log_add ERROR update "size mismatch got=$got want=$size"; exit 1; fi
+    if [ -n "$size" ] && [ "$got" != "$size" ]; then upd_status "error:size-mismatch"; log_add ERROR update "size mismatch got=$got want=$size"; rm -f /tmp/narcic/fw.img.gz; exit 1; fi
     if [ -n "$digest" ]; then
       actual=$(sha256sum /tmp/narcic/fw.img.gz | awk '{print $1}')
-      if [ "$actual" != "$digest" ]; then upd_status "error:sha256-mismatch"; log_add ERROR update "sha256 mismatch for $tag"; exit 1; fi
+      if [ "$actual" != "$digest" ]; then upd_status "error:sha256-mismatch"; log_add ERROR update "sha256 mismatch for $tag"; rm -f /tmp/narcic/fw.img.gz; exit 1; fi
     fi
     # Pre-flight: /tmp RAM + overlay space, config backup (no secrets in log)
     freekb=$(df -k /tmp 2>/dev/null | awk 'NR==2{print $4}'); needkb=$(( ${size:-0} / 1024 + 8192 ))
