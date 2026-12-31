@@ -113,8 +113,24 @@ installJsErrorLog();
    LuCI session). Empty/demo when backend absent. */
 var DEMO = !(typeof fs !== 'undefined' && fs.exec);
 var demoState = { connected: false, secs: 26 * 60 + 48 };
+var __ctlQueue = Promise.resolve();
 function ctl(args) {
-	return fs.exec('/usr/sbin/narcic-ctl', args).then(function(res) {
+	/* Serialize rpcd calls: concurrent fs.exec + polling caused reject RPC replay on saves (Reza 2026-12-31). Retry once. */
+	var run = function() {
+		var attempt = function(n) {
+			return fs.exec('/usr/sbin/narcic-ctl', args).catch(function(e) {
+				var m = (e && e.message) ? e.message : '';
+				if (n < 2 && /replay|XHR request timed out/i.test(m))
+					return new Promise(function(r){ setTimeout(r, 800); }).then(function(){ return attempt(n+1); });
+				throw e;
+			});
+		};
+		return attempt(0);
+	};
+	var p = __ctlQueue.then(run, run);
+	__ctlQueue = p.then(function(){}, function(){});
+	return p.then(function(res) {
+
 		var out = (res.stdout || '').trim(), err = (res.stderr || '').trim();
 		if (res.code && res.code !== 0) {
 			/* v1.0.30: idle status polls must not spam the log */
