@@ -477,7 +477,7 @@ xray_gen_config(){
          streamSettings:({
            network:(if $proto=="hysteria" then "hysteria" else $net end),
            security:(if $proto=="hysteria" then "tls" elif $sec=="" then "none" else $sec end),
-           tlsSettings:(if $sec=="tls" or $proto=="hysteria" then ({serverName:env.XR_SNI,fingerprint:env.XR_FINGERPRINT,alpn:(if env.XR_ALPN!="" then (env.XR_ALPN|split(",")) else null end),allowInsecure:(env.XR_INSECURE=="1"),echConfigList:env.XR_ECH,cipherSuites:env.XR_CIPHERS}|clean) else null end),
+           tlsSettings:(if $sec=="tls" or $proto=="hysteria" then ({serverName:env.XR_SNI,fingerprint:env.XR_FINGERPRINT,alpn:(if env.XR_ALPN!="" then (env.XR_ALPN|split(",")) else null end),echConfigList:env.XR_ECH,cipherSuites:env.XR_CIPHERS}|clean) else null end),
            realitySettings:(if $sec=="reality" then ({serverName:env.XR_SNI,fingerprint:env.XR_FINGERPRINT,publicKey:env.XR_PUBLICKEY,shortId:env.XR_SHORTID,spiderX:env.XR_SPIDERX}|clean) else null end),
            wsSettings:(if $net=="ws" then ({path:env.XR_PATH,host:env.XR_HOST}|clean) else null end),
            grpcSettings:(if $net=="grpc" then ({serviceName:env.XR_SERVICE,multiMode:(env.XR_MODE=="multi"),authority:env.XR_AUTHORITY}|clean) else null end),
@@ -3581,7 +3581,8 @@ case "$1" in restart-bg) act=shield-connect-$_eng; pidf=/tmp/narcic/connect.pid;
  set-language) case "$2" in fa|en) uci set "narcic.main.language=$2"; uci commit narcic; uci set "luci.main.lang=$2"; uci commit luci; echo ok;; *) echo "bad language"; exit 1;; esac ;;
  import-connect) ensure_time; wg_import_connect "$2" "$3" "$4" ;;
  wg-connect) wg_connect ;;
- ws-login) ensure_time; /usr/sbin/narcic-ws login ;;
+ ws-login) ensure_time; rm -f /tmp/narcic/ws-login.result; ( /usr/sbin/narcic-ws login > /tmp/narcic/ws-login.result 2>&1; echo "rc=$?" >> /tmp/narcic/ws-login.result ) >/dev/null 2>&1 & echo "ورود Windscribe شروع شد؛ چند ثانیه صبر کنید و صفحه را تازه کنید" ;;
+ ws-login-status) cat /tmp/narcic/ws-login.result 2>/dev/null || echo "در حال ورود..." ;;
  ws-captcha) /usr/sbin/narcic-ws captcha ;;
  ws-refresh) ensure_time; /usr/sbin/narcic-ws refresh ;;
  ws-sync-public) /usr/sbin/narcic-ws sync-public ;;
