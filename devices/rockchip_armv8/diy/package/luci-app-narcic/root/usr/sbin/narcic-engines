@@ -275,11 +275,12 @@ start_openvpn(){
   echo "1818 /tmp/narcic/singbox-ovpn.json"
 }
 start_ikev2(){
-  _f=$(cfg_file ikev2); [ -s "$_f" ] || { echo "IKEv2: اول کانفیگ را ذخیره کنید" >&2; return 1; }
+  _prof=${IKE_PROFILE:-ikev2}; _f=$(cfg_file "$_prof"); [ -s "$_f" ] || { echo "IKEv2: اول کانفیگ را ذخیره کنید" >&2; return 1; }
   command -v swanctl >/dev/null || { echo "strongSwan package missing in image" >&2; return 1; }
   _server=$(field server "$_f"); _user=$(field username "$_f"); _pass=$(field password "$_f")
   _psk=$(field psk "$_f"); _rid=$(field remote_id "$_f"); [ -n "$_rid" ] || _rid=$_server
   _lid=$(field local_id "$_f"); [ -n "$_lid" ] || _lid=$_user
+  _ikeprop=$(field ike_proposal "$_f"); _espprop=$(field esp_proposal "$_f"); _mtu=$(field mtu "$_f")
   [ -n "$_server" ] || { echo "IKEv2: server نیست" >&2; return 1; }
   _remote_addrs="$_server"; _ike_extra=""
   if [ -n "$NORD_SOCKS_PORT" ]; then
@@ -294,7 +295,8 @@ start_ikev2(){
     rm -f /etc/strongswan.d/nord-chain.conf
     pin_endpoint "$_server" ikev2 >/dev/null || { echo "IKEv2: سرور حل نشد" >&2; return 1; }
   fi
-  mkdir -p "$PROF/ikev2" /etc/swanctl
+  mkdir -p "$PROF/ikev2" /etc/swanctl /etc/swanctl/x509ca
+  [ -f /etc/ssl/certs/ca-certificates.crt ] && cp /etc/ssl/certs/ca-certificates.crt /etc/swanctl/x509ca/system-ca.crt 2>/dev/null
   if [ -n "$_psk" ]; then _auth="auth = psk"; _secret="secrets { ike-narcic { id = $_lid
         secret = \"$_psk\" } }"
   else _auth="auth = eap-mschapv2
@@ -318,9 +320,11 @@ connections {
                 remote_ts = 0.0.0.0/0
                 start_action = none
                 dpd_action = restart
+                esp_proposals = ${_espprop:-default}
             }
         }
         version = 2
+        proposals = ${_ikeprop:-default}
         fragmentation = yes
         mobike = yes
         dpd_delay = 30s
@@ -365,31 +369,171 @@ EOF
   log_e INFO "ikev2 SA installed, xfrm narcic-ipsec"
   echo "1818 /tmp/narcic/singbox-ikev2.json"
 }
-start_lantern(){
+lantern_cfg(){ # key default -- UCI first, legacy config.txt second
+  _v=$(uci -q get "narcic.main.lantern_$1" 2>/dev/null); [ -n "$_v" ] || _v=$(field "$1" "$(cfg_file lantern)")
+  [ -n "$_v" ] || _v=$2; echo "$_v"
+}
+lantern_ensure(){ # daemon must run for list/status/settings, not only connect
   _bin=/opt/narcic/lantern/lanternd; _cli=/opt/narcic/lantern/lantern
-  [ -x "$_bin" ] && [ -x "$_cli" ] || { echo "Lantern binary missing in image" >&2; return 1; }
-  _f=$(cfg_file lantern)
-  _server=$(field server "$_f"); [ -n "$_server" ] || _server=auto
-  _smart=$(field smart_routing "$_f"); [ "$_smart" = 1 ] && _smart=true || _smart=false
-  _prox=$(field proxyless "$_f"); [ "$_prox" = 1 ] && _prox=true || _prox=false
-  _ad=$(field ad_block "$_f"); [ "$_ad" = 0 ] && _ad=false || _ad=true
-  _country=$(field country "$_f")
-  mkdir -p /var/run/lantern "$PROF/lantern-data"; chmod 700 "$PROF/lantern-data"
+  [ -x "$_bin" ] && [ -x "$_cli" ] || { echo "Lantern binary missing in image / هسته Lantern در ایمیج نیست" >&2; return 1; }
+  mkdir -p /var/run/lantern "$PROF/lantern-data" "$PROF/lantern"; chmod 700 "$PROF/lantern-data" "$PROF/lantern"
+  if "$_cli" status --json >/dev/null 2>&1; then return 0; fi
   [ -f "$TMP/lantern.pid" ] && kill "$(cat "$TMP/lantern.pid")" 2>/dev/null; sleep 1
-  RADIANCE_SOCKS_ADDRESS=127.0.0.1:10970 "$_bin" run \
-    --data-path "$PROF/lantern-data" --log-path /tmp/narcic --log-level warn \
+  RADIANCE_USE_SOCKS_PROXY=true RADIANCE_SOCKS_ADDRESS=127.0.0.1:10970 "$_bin" run \
+    --data-path "$PROF/lantern-data" --log-path /tmp/narcic --log-level "$(lantern_cfg log_level warn)" \
     >>/tmp/narcic/lantern.log 2>&1 &
   echo $! >"$TMP/lantern.pid"
-  _i=0; while [ $_i -lt 180 ]; do "$_cli" status --json >/dev/null 2>&1 && break; sleep 1; _i=$((_i+1)); done
-  "$_cli" status --json >/dev/null 2>&1 || { echo "Lantern daemon بالا نیامد؛ لاگ را ببینید" >&2; log_e ERROR "lantern daemon timeout"; return 1; }
-  "$_cli" set --smart-routing="$_smart" --proxyless="$_prox" --ad-block="$_ad" >>/tmp/narcic/lantern.log 2>&1
-  [ -n "$_country" ] && "$_cli" set --country="$_country" >>/tmp/narcic/lantern.log 2>&1
-  timeout 240 "$_cli" connect --name "$_server" --wait >>/tmp/narcic/lantern.log 2>&1
+  _i=0; while [ $_i -lt 60 ]; do "$_cli" status --json >/dev/null 2>&1 && return 0; sleep 1; _i=$((_i+1)); done
+  echo "Lantern daemon بالا نیامد؛ لاگ را ببینید" >&2; log_e ERROR "lantern daemon timeout"; return 1
+}
+lantern_apply_settings(){
+  _cli=/opt/narcic/lantern/lantern
+  _b(){ [ "$1" = 1 ] && echo true || echo false; }
+  "$_cli" set --smart-routing="$(_b "$(lantern_cfg smart_routing 0)")" \
+    --proxyless="$(_b "$(lantern_cfg proxyless 1)")" \
+    --skip-direct-rules="$(_b "$(lantern_cfg skip_direct_rules 0)")" \
+    --ad-block="$(_b "$(lantern_cfg ad_block 1)")" \
+    --telemetry="$(_b "$(lantern_cfg telemetry 0)")" \
+    --split-tunnel="$(_b "$(lantern_cfg split_tunnel 0)")" \
+    --split-tunnel-policy="$(lantern_cfg split_tunnel_policy exclude)" \
+    --fetch-config="$(_b "$(lantern_cfg fetch_config 1)")" \
+    --log-level="$(lantern_cfg log_level warn)" \
+    --country="$(lantern_cfg country '')" >>/tmp/narcic/lantern.log 2>&1
+}
+start_lantern(){ # free by default: no username/password needed
+  lantern_ensure || return 1
+  _cli=/opt/narcic/lantern/lantern; _server=$(lantern_cfg server auto)
+  lantern_apply_settings
+  "$_cli" update-config >>/tmp/narcic/lantern.log 2>&1 || true
+  if ! timeout 240 "$_cli" connect --name "$_server" --wait >>/tmp/narcic/lantern.log 2>&1; then
+    echo "Lantern وصل نشد (سرور $_server)؛ لاگ Lantern را ببینید" >&2; log_e ERROR "lantern connect failed server=$_server"; return 1
+  fi
   wait_port 10970 60 || { echo "Lantern SOCKS 10970 بالا نیامد؛ لاگ را ببینید" >&2; log_e ERROR "lantern socks timeout"; return 1; }
-  log_e INFO "lantern connected server=$_server smart=$_smart ad_block=$_ad socks 10970"
+  log_e INFO "lantern connected free server=$_server socks 10970"
   echo 10970
 }
-lantern_servers(){ /opt/narcic/lantern/lantern servers list --latency --json 2>/dev/null || echo '[]'; }
+lantern_servers(){ # real list from daemon; persistent cache, instant load
+  _cache="$PROF/lantern/servers.json"; mkdir -p "$PROF/lantern"
+  if lantern_ensure >/dev/null 2>&1; then
+    /opt/narcic/lantern/lantern update-config >/dev/null 2>&1 || true
+    _i=0
+    while [ $_i -lt 45 ]; do
+      if /opt/narcic/lantern/lantern servers list --latency --json >"$TMP/lantern-servers.json" 2>/dev/null \
+         && jq -e 'type=="array" and length>0' "$TMP/lantern-servers.json" >/dev/null 2>&1; then
+        cp "$TMP/lantern-servers.json" "$_cache"; chmod 600 "$_cache"; break
+      fi
+      sleep 2; _i=$((_i+1))
+    done
+  fi
+  if [ -s "$_cache" ]; then cat "$_cache"; else echo '[]'; fi
+}
+lantern_status_json(){
+  _sel=$(lantern_cfg server auto); _cache="$PROF/lantern/servers.json"; _n=0
+  [ -s "$_cache" ] && _n=$(jq 'length' "$_cache" 2>/dev/null || echo 0)
+  _st='{}'; lantern_ensure >/dev/null 2>&1 && _st=$(/opt/narcic/lantern/lantern status --json 2>/dev/null); [ -n "$_st" ] || _st='{}'
+  _get=''; lantern_ensure >/dev/null 2>&1 && _get=$(/opt/narcic/lantern/lantern get 2>/dev/null)
+  jq -nc --arg sel "$_sel" --argjson n "${_n:-0}" --argjson st "$_st" --arg settings "$_get" \
+    --arg smart "$(lantern_cfg smart_routing 0)" --arg prox "$(lantern_cfg proxyless 1)" \
+    --arg skip "$(lantern_cfg skip_direct_rules 0)" --arg ad "$(lantern_cfg ad_block 1)" \
+    --arg tel "$(lantern_cfg telemetry 0)" --arg split "$(lantern_cfg split_tunnel 0)" \
+    --arg policy "$(lantern_cfg split_tunnel_policy exclude)" --arg fetch "$(lantern_cfg fetch_config 1)" \
+    --arg loglevel "$(lantern_cfg log_level warn)" --arg country "$(lantern_cfg country '')" \
+    --arg kill "$(uci -q get narcic.main.kill_switch 2>/dev/null)" --arg auto "$(uci -q get narcic.main.lantern_auto 2>/dev/null)" \
+    '{selected:$sel,servers_count:$n,status:$st,core_settings:$settings,free:true,
+      smart_routing:($smart=="1"),proxyless:($prox=="1"),skip_direct_rules:($skip=="1"),
+      ad_block:($ad=="1"),telemetry:($tel=="1"),split_tunnel:($split=="1"),
+      split_tunnel_policy:$policy,fetch_config:($fetch=="1"),log_level:$loglevel,
+      country:$country,kill_switch:($kill=="1"),auto_connect:($auto=="1")}'
+}
+lantern_settings_save(){ # key=value lines in /tmp/narcic-lantern.txt
+  _src=/tmp/narcic-lantern.txt; [ -s "$_src" ] || { echo "تنظیمات Lantern خالی است"; return 1; }
+  for _k in server smart_routing proxyless skip_direct_rules ad_block telemetry split_tunnel split_tunnel_policy fetch_config log_level country auto; do
+    _v=$(field "$_k" "$_src"); [ -n "$_v" ] || continue
+    case "$_k" in smart_routing|proxyless|skip_direct_rules|ad_block|telemetry|split_tunnel|fetch_config|auto)
+      case "$_v" in 0|1) ;; *) echo "مقدار $_k درست نیست"; rm -f "$_src"; return 1;; esac;; esac
+    uci set "narcic.main.lantern_$_k=$_v"
+  done
+  _kill=$(field kill "$_src")
+  uci set narcic.main.dashboard_engine=lantern; uci commit narcic; rm -f "$_src"
+  case "$_kill" in 0|1) [ "$(uci -q get narcic.main.kill_switch)" != "$_kill" ] && /usr/sbin/narcic-ctl killswitch-toggle >/dev/null 2>&1;; esac
+  lantern_ensure >/dev/null 2>&1 && lantern_apply_settings
+  log_e INFO "lantern settings saved (free, no account needed)"
+  echo "تنظیمات Lantern ذخیره شد"
+}
+lantern_account(){ # optional Pro only; free use never blocked
+  _act=$1; lantern_ensure || return 1; _cli=/opt/narcic/lantern/lantern
+  case "$_act" in
+    usage) timeout 30 "$_cli" account usage 2>&1 | head -c 2000; echo;;
+    devices) timeout 30 "$_cli" account devices --list 2>&1 | head -c 2000; echo;;
+    logout) timeout 30 "$_cli" account logout 2>&1 | head -c 500; echo;;
+    login|signup) # email/password lines in tmp file, fed via stdin prompts, never logged
+      _src=/tmp/narcic-lantern-account.txt; [ -s "$_src" ] || { echo "ایمیل/رمز Lantern Pro خالی است؛ استفاده رایگان بدون حساب هم کار می‌کند"; return 1; }
+      _out=$(timeout 90 "$_cli" account "$_act" <"$_src" 2>&1); _rc=$?; rm -f "$_src"
+      printf '%s\n' "$_out" | sed -E 's/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+/[email]/g' | head -c 1000; echo; return $_rc;;
+    *) echo "bad lantern account action"; return 1;;
+  esac
+}
+# --- Windscribe OpenVPN/Stealth/WStunnel ---
+ws_tcp_fwd(){ # listen_port dst_ip dst_port carrier_socks -- TCP via carrier SOCKS
+  [ -f "$TMP/ws-tcp-fwd.pid" ] && kill "$(cat "$TMP/ws-tcp-fwd.pid")" 2>/dev/null; sleep 1
+  jq -nc --argjson lp "$1" --arg dh "$2" --argjson dp "$3" --argjson cp "$4" \
+    '{log:{level:"warn"},inbounds:[{type:"direct",tag:"in",listen:"127.0.0.1",listen_port:$lp,network:"tcp",override_address:$dh,override_port:$dp}],outbounds:[{type:"socks",tag:"carrier",server:"127.0.0.1",server_port:$cp,version:"5"}],route:{final:"carrier"}}' \
+    >"$TMP/ws-tcp-fwd.json" && chmod 600 "$TMP/ws-tcp-fwd.json" || return 1
+  sing-box check -c "$TMP/ws-tcp-fwd.json" >/dev/null 2>&1 || return 1
+  sing-box run -c "$TMP/ws-tcp-fwd.json" >>"$TMP/ws-tcp-fwd.log" 2>&1 &
+  echo $! >"$TMP/ws-tcp-fwd.pid"; sleep 1; port_listening "$1"
+}
+start_ws_ovpn(){ # env WS_SOCKS_PORT carrier (empty=direct); meta from narcic-ws prepare
+  _meta=/etc/narcic/windscribe/active-meta.json; _f=$(cfg_file windscribe)
+  [ -s "$_f" ] && [ -s "$_meta" ] || { echo "Windscribe: کانفیگ پروتکل آماده نیست" >&2; return 1; }
+  command -v openvpn >/dev/null || { echo "OpenVPN package missing in image" >&2; return 1; }
+  _proto=$(jq -r .protocol "$_meta"); _ip=$(jq -r .remote_ip "$_meta"); _rport=$(jq -r .remote_port "$_meta")
+  _extra=""
+  case "$_proto" in
+    stealth|wstunnel)
+      [ -x /usr/bin/narcic-wstunnel ] || { echo "Windscribe $_proto: هسته wstunnel در ایمیج نیست" >&2; return 1; }
+      [ -f "$TMP/ws-wstunnel.pid" ] && kill "$(cat "$TMP/ws-wstunnel.pid")" 2>/dev/null; sleep 1
+      _target_ip=$_ip; _target_port=$_rport
+      if [ -n "$WS_SOCKS_PORT" ]; then
+        ws_tcp_fwd 65481 "$_ip" "$_rport" "$WS_SOCKS_PORT" || { echo "Windscribe $_proto: فورواردر زنجیره بالا نیامد" >&2; return 1; }
+        _target_ip=127.0.0.1; _target_port=65481
+      else pin_endpoint "$_ip" windscribe >/dev/null; fi
+      if [ "$_proto" = wstunnel ]; then _type=1; _remote="wss://$_target_ip:$_target_port/tcp/127.0.0.1/1194";
+      else _type=2; _remote="https://$_target_ip:$_target_port"; fi
+      _pad=""; [ "$(uci -q get narcic.main.ws_tweaks)" = 1 ] && _pad="-p"
+      /usr/bin/narcic-wstunnel -l 127.0.0.1:65480 -r "$_remote" -t "$_type" -m 1500 $_pad -f /tmp/narcic/ws-wstunnel.log \
+        >>/tmp/narcic/ws-wstunnel.out 2>&1 &
+      echo $! >"$TMP/ws-wstunnel.pid"
+      wait_port 65480 20 || { echo "Windscribe $_proto: پروکسی محلی wstunnel بالا نیامد؛ لاگ را ببینید" >&2; return 1; }
+      ;;
+    openvpn_udp)
+      if [ -n "$WS_SOCKS_PORT" ]; then
+        nord_udp_fwd 11941 "$_ip" "$_rport" "$WS_SOCKS_PORT" || { echo "Windscribe OpenVPN UDP: فورواردر UDP زنجیره بالا نیامد" >&2; return 1; }
+        _extra="--remote 127.0.0.1 11941 udp"
+      else pin_endpoint "$_ip" windscribe >/dev/null; fi;;
+    openvpn_tcp)
+      if [ -n "$WS_SOCKS_PORT" ]; then _extra="--socks-proxy 127.0.0.1 $WS_SOCKS_PORT";
+      else pin_endpoint "$_ip" windscribe >/dev/null; fi;;
+  esac
+  _user=$(field username "$_f"); _pass=$(field password "$_f")
+  grep -viE '^[[:space:]]*(username|password)[[:space:]]*[:=]' "$_f" >"$PROF/windscribe/client.ovpn"; chmod 600 "$PROF/windscribe/client.ovpn"
+  printf '%s\n%s\n' "$_user" "$_pass" >"$PROF/windscribe/auth.txt"; chmod 600 "$PROF/windscribe/auth.txt"
+  [ -f "$TMP/openvpn.pid" ] && kill "$(cat "$TMP/openvpn.pid")" 2>/dev/null
+  for _op in $(pidof openvpn 2>/dev/null); do kill "$_op" 2>/dev/null; done; ip link del narcic-ovpn 2>/dev/null; sleep 1; : > /tmp/narcic/openvpn.log
+  openvpn --config "$PROF/windscribe/client.ovpn" --dev narcic-ovpn --dev-type tun --route-nopull \
+    --pull-filter ignore "ping" --ping 10 --ping-restart 60 \
+    --script-security 0 --daemon --writepid "$TMP/openvpn.pid" --log-append /tmp/narcic/openvpn.log \
+    --auth-user-pass "$PROF/windscribe/auth.txt" $_extra
+  _i=0; while [ $_i -lt 90 ]; do ip addr show narcic-ovpn 2>/dev/null | grep -q 'inet ' && break; grep -q AUTH_FAILED /tmp/narcic/openvpn.log 2>/dev/null && break; sleep 1; _i=$((_i+1)); done
+  if ! ip addr show narcic-ovpn 2>/dev/null | grep -q 'inet '; then
+    if grep -q AUTH_FAILED /tmp/narcic/openvpn.log 2>/dev/null; then echo "Windscribe $_proto: سرور احراز هویت را رد کرد (AUTH_FAILED)؛ دوباره وارد حساب شوید یا سرور دیگری انتخاب کنید" >&2;
+    else echo "Windscribe $_proto: تونل بالا نیامد؛ لاگ OpenVPN را ببینید" >&2; fi
+    [ -f "$TMP/openvpn.pid" ] && kill "$(cat "$TMP/openvpn.pid")" 2>/dev/null; return 1; fi
+  tun_singbox_cfg narcic-ovpn /tmp/narcic/singbox-ovpn.json || return 1
+  sing-box check -c /tmp/narcic/singbox-ovpn.json >/dev/null 2>&1 || { echo "Windscribe: sing-box config رد شد" >&2; return 1; }
+  log_e INFO "windscribe $_proto openvpn tun narcic-ovpn up chain=$([ -n "$WS_SOCKS_PORT" ] && echo 1 || echo 0)"
+  echo "1818 /tmp/narcic/singbox-ovpn.json"
+}
 stop_all_engines(){
   ur_stop 2>/dev/null
   [ -f "$TMP/outline.pid" ] && kill "$(cat "$TMP/outline.pid")" 2>/dev/null
@@ -399,13 +543,16 @@ stop_all_engines(){
   [ -f "$TMP/nord-udp-fwd.pid" ] && kill "$(cat "$TMP/nord-udp-fwd.pid")" 2>/dev/null
   /opt/narcic/lantern/lantern disconnect >/dev/null 2>&1
   [ -f "$TMP/lantern.pid" ] && kill "$(cat "$TMP/lantern.pid")" 2>/dev/null
+  [ -f "$TMP/ws-wstunnel.pid" ] && kill "$(cat "$TMP/ws-wstunnel.pid")" 2>/dev/null
+  [ -f "$TMP/ws-tcp-fwd.pid" ] && kill "$(cat "$TMP/ws-tcp-fwd.pid")" 2>/dev/null
+  killall narcic-wstunnel openvpn openconnect 2>/dev/null
   /etc/init.d/narcic-geph stop >/dev/null 2>&1
-  swanctl --terminate --ike narcic >/dev/null 2>&1
+  swanctl --terminate --ike narcic >/dev/null 2>&1; killall charon 2>/dev/null; rm -f /etc/strongswan.d/nord-chain.conf
   sleep 1
   ip link del narcic-awg 2>/dev/null; ip link del narcic-oc 2>/dev/null
   ip link del narcic-ovpn 2>/dev/null; ip link del narcic-ipsec 2>/dev/null
   unpin_all
-  rm -f "$TMP/outline.pid" "$TMP/awg.pid" "$TMP/openconnect.pid" "$TMP/openvpn.pid" "$TMP/lantern.pid" "$TMP/active-engine"
+  rm -f "$TMP/outline.pid" "$TMP/awg.pid" "$TMP/openconnect.pid" "$TMP/openvpn.pid" "$TMP/lantern.pid" "$TMP/ws-wstunnel.pid" "$TMP/ws-tcp-fwd.pid" "$TMP/nord-udp-fwd.pid" "$TMP/active-engine" "$TMP/active-socks-port"
 }
 urldec(){ printf '%s' "$1" | sed 's/+/ /g;s/%/\\x/g' | xargs -0 printf '%b' 2>/dev/null || printf '%s' "$1"; }
 qparam(){ printf '%s' "$1" | tr '&' '\n' | sed -n "s/^$2=//p" | head -1; }
@@ -795,6 +942,17 @@ case "$1" in
   urnetwork-locations) ur_locations;;
   urnetwork-seed) ur_seed_show;;
   lantern-servers) lantern_servers;;
+  lantern-status) lantern_status_json;;
+  lantern-settings-save) lantern_settings_save;;
+  lantern-account) lantern_account "$2";;
+  lantern-update-config) lantern_ensure && /opt/narcic/lantern/lantern update-config && lantern_servers >/dev/null && echo "لیست Lantern تازه شد";;
+  lantern-features) lantern_ensure >/dev/null && /opt/narcic/lantern/lantern features;;
+  lantern-throughput) lantern_ensure >/dev/null && /opt/narcic/lantern/lantern throughput --json;;
+  lantern-split-list) lantern_ensure >/dev/null && /opt/narcic/lantern/lantern split-tunnel list;;
+  lantern-split-add) lantern_ensure >/dev/null && /opt/narcic/lantern/lantern split-tunnel add --type "$2" --value "$3";;
+  lantern-split-remove) lantern_ensure >/dev/null && /opt/narcic/lantern/lantern split-tunnel remove --type "$2" --value "$3";;
+  lantern-clear-cache) lantern_ensure >/dev/null && /opt/narcic/lantern/lantern clear-cache;;
+  start-ws-ovpn) start_ws_ovpn;;
   start-nord-ovpn) start_nord_ovpn;;
   stop-all) stop_all_engines; echo stopped;;
   xray-ping) xray_ping_one "$2";;

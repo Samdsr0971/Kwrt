@@ -1,0 +1,153 @@
+#!/bin/sh
+# Narcic core updates (Reza 2026-12-31): manual check/update only from
+# panel Settings. Official GitHub Release notes are shown before update.
+# No automatic update. Previous core is backed up; health check failure
+# rolls back automatically. Settings/accounts are never touched.
+BASE=/etc/narcic/cores; BIN=$BASE/bin; STATE=$BASE/state.json; STATUS=/tmp/narcic/cores-status.json
+mkdir -p "$BIN" "$BASE/backup" /tmp/narcic; chmod 700 "$BASE" 2>/dev/null
+[ -s "$STATE" ] || echo '{}' >"$STATE"
+log_c(){ /usr/sbin/narcic-ctl log-add "$1" cores "$2" >/dev/null 2>&1 || true; }
+# id|name|binary|repo|asset-regex|version-cmd|updatable|reason
+registry(){
+cat <<'EOF'
+sing-box|sing-box|/usr/bin/sing-box|SagerNet/sing-box|sing-box-.*-linux-arm64\.tar\.gz|sing-box version|1|
+xray|Xray (patterniha)|/usr/bin/xray|patterniha/Xray-core|Xray-linux-arm64-v8a\.zip|xray version|1|فورک patterniha لازم است (dialMode/finalmask/unsafe)؛ از XTLS رسمی آپدیت نمی‌شود
+aether|Aether|/usr/bin/aether|patterniha/Aether|aether-linux-aarch64-musl\.tar\.gz|strings|1|
+wstunnel|Windscribe WStunnel|/usr/bin/narcic-wstunnel|Windscribe/wstunnel||strings|0|باینری آماده arm64 در Release رسمی نیست؛ از سورس رسمی داخل ایمیج ساخته می‌شود
+geph|Geph|/opt/narcic/geph/geph5-client|geph-official/geph5||strings|0|Release رسمی باینری آماده arm64 برای جایگزینی مستقیم ندارد
+lantern|Lantern / Radiance|/opt/narcic/lantern/lanternd|getlantern/radiance||lantern-version|0|Release رسمی باینری آماده ندارد؛ از سورس رسمی داخل ایمیج ساخته می‌شود
+urnetwork|URnetwork|/opt/narcic/urnetwork/urnetwork|urnetwork/sdk||strings|0|هسته مودم سفارشی است؛ SDK رسمی جایگزین مستقیم نیست
+firefox|Firefox / Narcissus|/usr/bin/narcissus|||strings|0|هسته سفارشی Valid است؛ منبع آپدیت عمومی مستقیم ندارد
+psiphon|Psiphon|/usr/bin/pt/psiphon-tunnel-core|patterniha/Aether|aether-linux-aarch64-musl\.tar\.gz|strings|1|همراه پکیج Aether آپدیت می‌شود
+amneziawg|AmneziaWG|/usr/bin/amneziawg-go|amnezia-vpn/amneziawg-go||strings|0|Release رسمی باینری آماده arm64 ندارد
+openvpn|OpenVPN|/usr/sbin/openvpn|||openvpn-version|0|پکیج OpenWrt است؛ آپدیت امن از پنل بدون فید پکیج ممکن نیست
+strongswan|strongSwan / IKEv2|/usr/lib/ipsec/charon|||strings|0|پکیج OpenWrt است؛ آپدیت امن از پنل بدون فید پکیج ممکن نیست
+openconnect|OpenConnect|/usr/sbin/openconnect|||strings|0|پکیج OpenWrt است؛ آپدیت امن از پنل بدون فید پکیج ممکن نیست
+EOF
+}
+cur_version(){ # id binary cmd
+  _saved=$(jq -r --arg id "$1" '.[$id].version//""' "$STATE" 2>/dev/null)
+  [ -n "$_saved" ] && { echo "$_saved"; return; }
+  case "$3" in
+    sing-box*) sing-box version 2>/dev/null | head -1 | sed -n 's/.*\(v[0-9][0-9.]*\).*/\1/p';;
+    xray*) /usr/bin/xray version 2>/dev/null | head -1 | sed -n 's/.*\(v[0-9][0-9.]*\).*/\1/p';;
+    lantern-version) /opt/narcic/lantern/lantern version 2>/dev/null | head -1;;
+    openvpn-version) openvpn --version 2>/dev/null | head -1 | sed -n 's/.*OpenVPN \([0-9][0-9.]*\).*/\1/p';;
+    *) [ -x "$2" ] && echo "نصب است" || echo "نیست";;
+  esac
+}
+gh_latest(){ # repo outfile -- direct, then tunnel SOCKS ports
+  _url="https://api.github.com/repos/$1/releases/latest"
+  for _p in direct 1818 1822 1819 1823 1824; do
+    if [ "$_p" = direct ]; then curl -fsSL --connect-timeout 6 --max-time 25 -H 'Accept: application/vnd.github+json' -H 'User-Agent: NarcicGateway-OpenWrt' -o "$2" "$_url" 2>/dev/null && [ -s "$2" ] && return 0
+    else grep -qi ":$(printf '%04X' "$_p") " /proc/net/tcp 2>/dev/null || continue
+      curl -fsSL --connect-timeout 6 --max-time 25 -H 'Accept: application/vnd.github+json' -H 'User-Agent: NarcicGateway-OpenWrt' --socks5-hostname 127.0.0.1:$_p -o "$2" "$_url" 2>/dev/null && [ -s "$2" ] && return 0; fi
+  done; return 1
+}
+cores_json(){ # $1=check(1 fetch latest+notes, 0 local only)
+  _out='[]'; _tmp=/tmp/narcic/core-rel.json
+  registry | while IFS='|' read -r _id _name _bin _repo _asset _vcmd _upd _reason; do
+    _cur=$(cur_version "$_id" "$_bin" "$_vcmd"); [ -n "$_cur" ] || _cur="نامشخص"
+    _latest=""; _notes=""; _date=""; _url=""; _has=0
+    if [ "$1" = 1 ] && [ -n "$_repo" ] && gh_latest "$_repo" "$_tmp"; then
+      _latest=$(jq -r '.tag_name//""' "$_tmp"); _notes=$(jq -r '.body//""' "$_tmp" | head -c 6000)
+      _date=$(jq -r '.published_at//""' "$_tmp"); _url=$(jq -r '.html_url//""' "$_tmp")
+      [ -n "$_latest" ] && [ "$_latest" != "$_cur" ] && _has=1
+      case "$_notes" in ''|'.') _notes="توضیحات رسمی این Release خالی است.";; esac
+    elif [ "$1" = 1 ] && [ -n "$_repo" ]; then _latest="بررسی نشد (شبکه)"; fi
+    jq -nc --arg id "$_id" --arg name "$_name" --arg cur "$_cur" --arg latest "$_latest" \
+      --arg notes "$_notes" --arg date "$_date" --arg url "$_url" --arg reason "$_reason" \
+      --argjson upd "${_upd:-0}" --argjson has "$_has" \
+      '{id:$id,name:$name,current:$cur,latest:$latest,has_update:($has==1),updatable:($upd==1),reason:$reason,release_notes:$notes,release_date:$date,release_url:$url}'
+  done | jq -s '{cores:.,checked:('"$1"'==1)}'
+}
+set_status(){ jq -nc --arg id "$1" --argjson pct "$2" --arg msg "$3" --arg state "$4" \
+  '{id:$id,pct:$pct,msg:$msg,state:$state}' >"$STATUS"; }
+health(){ # id binary
+  case "$1" in
+    sing-box) "$2" version >/dev/null 2>&1 && "$2" check -c /etc/narcic/singbox.json >/dev/null 2>&1;;
+    xray) "$2" version >/dev/null 2>&1 && strings "$2" | grep -q dialMode && strings "$2" | grep -q finalmask;;
+    aether) strings "$2" | grep -q -- '--disable-extension-permutation';;
+    psiphon) [ -x "$2" ];;
+    *) [ -x "$2" ];;
+  esac
+}
+install_core(){ # id srcfile binary
+  _id=$1; _src=$2; _bin=$3; _cur=$(cur_version "$_id" "$_bin" x)
+  mkdir -p "$BASE/backup/$_id"; cp "$_bin" "$BASE/backup/$_id/prev" 2>/dev/null; chmod 700 "$BASE/backup/$_id/prev" 2>/dev/null
+  cp "$_src" "$BIN/$_id.new"; chmod 755 "$BIN/$_id.new"
+  if ! health "$_id" "$BIN/$_id.new"; then rm -f "$BIN/$_id.new"; return 2; fi
+  mv "$BIN/$_id.new" "$BIN/$_id"; cp "$BIN/$_id" "$_bin.new" && chmod 755 "$_bin.new" && mv "$_bin.new" "$_bin"
+  if ! health "$_id" "$_bin"; then
+    cp "$BASE/backup/$_id/prev" "$_bin" 2>/dev/null; chmod 755 "$_bin" 2>/dev/null; return 3
+  fi
+  return 0
+}
+cores_update(){ # id -- manual only, called from panel button
+  _want=$1; _line=$(registry | grep "^$_want|"); [ -n "$_line" ] || { echo "هسته ناشناخته"; return 1; }
+  IFS='|' read -r _id _name _bin _repo _asset _vcmd _upd _reason <<EOF
+$_line
+EOF
+  [ "$_upd" = 1 ] || { echo "$_name از پنل قابل آپدیت مستقیم نیست: $_reason"; return 1; }
+  set_status "$_id" 5 "بررسی آخرین Release رسمی $_name" running
+  gh_latest "$_repo" /tmp/narcic/core-rel.json || { set_status "$_id" 0 "به GitHub وصل نشد" error; echo "به GitHub وصل نشد؛ آپدیت انجام نشد"; return 1; }
+  _tag=$(jq -r '.tag_name//""' /tmp/narcic/core-rel.json)
+  _aurl=$(jq -r --arg re "$_asset" '.assets[]|select(.name|test($re))|.browser_download_url' /tmp/narcic/core-rel.json | head -1)
+  _aname=$(jq -r --arg re "$_asset" '.assets[]|select(.name|test($re))|.name' /tmp/narcic/core-rel.json | head -1)
+  [ -n "$_aurl" ] || { set_status "$_id" 0 "فایل arm64 در Release نیست" error; echo "در Release رسمی $_tag فایل arm64 مناسب نیست؛ آپدیت نمایشی انجام نمی‌شود"; return 1; }
+  set_status "$_id" 15 "دانلود $_name $_tag" running
+  _dl=/tmp/narcic/core-dl; rm -f "$_dl"
+  _ok=0
+  for _p in direct 1818 1822 1819 1823 1824; do
+    if [ "$_p" = direct ]; then curl -fL --connect-timeout 8 --max-time 300 -o "$_dl" "$_aurl" 2>/dev/null && [ -s "$_dl" ] && { _ok=1; break; }
+    else grep -qi ":$(printf '%04X' "$_p") " /proc/net/tcp 2>/dev/null || continue
+      curl -fL --connect-timeout 8 --max-time 300 --socks5-hostname 127.0.0.1:$_p -o "$_dl" "$_aurl" 2>/dev/null && [ -s "$_dl" ] && { _ok=1; break; }; fi
+  done
+  [ "$_ok" = 1 ] || { set_status "$_id" 0 "دانلود نشد" error; echo "دانلود $_name نشد؛ نسخه قبلی دست نخورده ماند"; return 1; }
+  set_status "$_id" 55 "باز کردن و بررسی فایل $_name" running
+  _x=/tmp/narcic/core-x; rm -rf "$_x"; mkdir -p "$_x"
+  case "$_aname" in
+    *.tar.gz) tar -xzf "$_dl" -C "$_x" 2>/dev/null || { set_status "$_id" 0 "فایل خراب است" error; echo "فایل دانلودشده باز نشد؛ نسخه قبلی ماند"; return 1; };;
+    *.zip) (cd "$_x" && unzip -o -q "$_dl") 2>/dev/null || { set_status "$_id" 0 "فایل خراب است" error; echo "فایل دانلودشده باز نشد؛ نسخه قبلی ماند"; return 1; };;
+  esac
+  case "$_id" in
+    sing-box) _src=$(find "$_x" -name sing-box -type f | head -1);;
+    xray) _src=$(find "$_x" -name xray -type f | head -1);;
+    aether) _src=$(find "$_x" -name aether -type f | head -1);;
+    psiphon) _src=$(find "$_x" -path '*pt/psiphon-tunnel-core' -type f | head -1);;
+  esac
+  [ -n "$_src" ] && [ -s "$_src" ] || { set_status "$_id" 0 "باینری داخل فایل نیست" error; echo "باینری $_name داخل فایل Release پیدا نشد؛ نسخه قبلی ماند"; return 1; }
+  set_status "$_id" 75 "نصب و بررسی سلامت $_name $_tag" running
+  install_core "$_id" "$_src" "$_bin"; _rc=$?
+  if [ $_rc != 0 ]; then
+    set_status "$_id" 100 "بررسی سلامت رد شد؛ برگشت خودکار به نسخه قبلی" error
+    log_c ERROR "core $_id update health failed rc=$_rc; rolled back"
+    echo "$_name $_tag بررسی سلامت را رد کرد؛ خودکار به نسخه قبلی برگشت و تنظیمات حفظ شد"; return 1
+  fi
+  # Aether archive also carries Psiphon/Tor PT cores: update together.
+  if [ "$_id" = aether ]; then
+    for _pt in psiphon-tunnel-core lyrebird; do
+      _ps=$(find "$_x" -path "*pt/$_pt" -type f | head -1)
+      [ -n "$_ps" ] && cp "$_ps" "/usr/bin/pt/$_pt.new" && chmod 755 "/usr/bin/pt/$_pt.new" && mv "/usr/bin/pt/$_pt.new" "/usr/bin/pt/$_pt"
+    done
+  fi
+  jq --arg id "$_id" --arg v "$_tag" '.[$id]={version:$v,updated_at:(now|floor)}' "$STATE" >"$STATE.tmp" && mv "$STATE.tmp" "$STATE" && chmod 600 "$STATE"
+  set_status "$_id" 100 "$_name به $_tag آپدیت شد و بررسی سلامت گذشت" ok
+  log_c INFO "core $_id updated to $_tag health OK settings preserved"
+  echo "$_name به $_tag آپدیت شد ✓ بررسی سلامت گذشت؛ تنظیمات و حساب‌ها حفظ شد"
+}
+cores_reconcile(){ # boot: re-apply persisted updated cores after sysupgrade
+  registry | while IFS='|' read -r _id _name _bin _repo _asset _vcmd _upd _reason; do
+    [ -s "$BIN/$_id" ] || continue
+    health "$_id" "$BIN/$_id" || continue
+    cp "$BIN/$_id" "$_bin.new" 2>/dev/null && chmod 755 "$_bin.new" && mv "$_bin.new" "$_bin" 2>/dev/null
+  done; echo ok
+}
+case "$1" in
+  json) cores_json 0;;
+  check) cores_json 1;;
+  update) cores_update "$2";;
+  status) [ -s "$STATUS" ] && cat "$STATUS" || echo '{"id":"","pct":0,"msg":"","state":"idle"}';;
+  reconcile) cores_reconcile;;
+  *) echo 'usage: narcic-cores json|check|update <id>|status|reconcile' >&2; exit 1;;
+esac

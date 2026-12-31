@@ -1417,7 +1417,7 @@ function initPanel(root) {
 			ring.classList.toggle('on', connected); ring.classList.toggle('off', !connected);
 			ring.setAttribute('aria-label', connected ? T.disconnect : T.connect);
 		}
-		if ($('#btn-connect-lbl')) $('#btn-connect-lbl').textContent = connected ? T.disconnect : (connecting ? ('در حال اتصال ' + (st.connect_pct || 0) + '%') : T.connect);
+		if ($('#btn-connect-lbl')) $('#btn-connect-lbl').textContent = connected ? T.disconnect : (connecting ? ('قطع / لغو اتصال ' + (st.connect_pct || 0) + '%') : T.connect);
 		if ($('#conn-hint')) $('#conn-hint').textContent = (st.enabled && st.crashed)
 			? ('موتور کرش کرده: ' + (st.error || 'جزئیات در صفحه لاگ'))
 			 : (connecting ? ((st.connect_msg || 'در حال اتصال…') + ' ' + (st.connect_pct || 0) + '%') : (connected ? T.hintOn : T.hintOff)) + (st.board_time ? ' · ساعت برد ' + st.board_time : '');
@@ -1480,6 +1480,18 @@ function initPanel(root) {
 		if ($('#route-proto')) $('#route-proto').textContent =
 			'پروتکل ' + (st.engine || '—') +
 			(active && active.aether === '1' ? ' · تیک Aether فعال' : '');
+		if (st.selection) {
+			var selTxt = [st.selection.name, st.selection.protocol,
+				st.selection.country || st.selection.server].filter(Boolean).join(' + ');
+			if ($('#route-badge')) $('#route-badge').textContent = st.selection.name || dashEngine;
+			if ($('#route-proto')) $('#route-proto').textContent = selTxt +
+				(st.selection.chain ? ' · زنجیره ' + (st.selection.carrier || '') : '');
+			var extra2 = $('#exit-extra');
+			if (extra2) extra2.textContent = (connected ? 'متصل: ' : 'انتخاب‌شده: ') + selTxt +
+				(extra2.textContent ? ' · ' + extra2.textContent : '');
+			var name2 = $('#exit-country');
+			if (name2 && !connected && st.selection.country) name2.textContent = st.selection.country;
+		}
 		/* Download/upload cards: real br-lan byte counters from backend
 		   (dl = to LAN clients, ul = from LAN clients), one decimal so
 		   the number visibly moves; bar = real recent rate between
@@ -1590,9 +1602,11 @@ function initPanel(root) {
 		   cancel the chain Reza just started (2026-12-28: tap at
 		   Connecting killed the just-connected Firefox->Windscribe). */
 		if (connectingNow && !connected) {
-			logPanel('INFO', 'panel-connect', 'سپر هنگام اتصال زده شد؛ فقط تازه‌سازی وضعیت');
-			Toast.show(root, 'در حال اتصال…');
-			NarcicAPI.getStatus().then(applyStatus).catch(function() {});
+			logPanel('INFO', 'panel-connect', 'Dashboard disconnect/cancel while connecting');
+			NarcicAPI.disconnect().then(function() {
+				Toast.show(root, 'اتصال لغو شد؛ اینترنت مستقیم برگشت');
+				return NarcicAPI.getStatus().then(applyStatus);
+			}).catch(function(e) { Toast.show(root, (e && e.message) || T.failed, true); });
 			return;
 		}
 		var wantOff = connected;
@@ -5405,3 +5419,363 @@ return view.extend({
 	handleSave: null,
 	handleReset: null
 });
+
+/* ===== v226: Windscribe Windows menu (all protocols), Lantern desktop
+   menu (free, all settings), Settings core updates, Dashboard selection.
+   Every control calls the real backend; no display-only buttons. ===== */
+(function(){
+function esc(x){return String(x==null?'':x).replace(/[&<>"']/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
+function el(id){return document.getElementById(id);}
+function sw(id,on){return '<label class="nord-switch"><input type="checkbox" id="'+id+'"'+(on?' checked':'')+'><i></i></label>';}
+function dragResize(app,top,key){
+  if(!app||app._dr)return; app._dr=1;
+  try{var saved=JSON.parse(localStorage.getItem(key)||'{}');
+    if(saved.w)app.style.width=saved.w+'px'; if(saved.x!=null)app.style.transform='translate('+saved.x+'px,'+(saved.y||0)+'px)';
+    app._x=saved.x||0; app._y=saved.y||0;}catch(e){app._x=0;app._y=0;}
+  function save(){try{localStorage.setItem(key,JSON.stringify({w:app.offsetWidth,x:app._x,y:app._y}));}catch(e){}}
+  if(top)top.addEventListener('pointerdown',function(ev){
+    if(ev.target.closest('button,input,select,textarea,a'))return;
+    var sx=ev.clientX,sy=ev.clientY,ox=app._x,oy=app._y;
+    function mv(e){app._x=ox+e.clientX-sx;app._y=oy+e.clientY-sy;app.style.transform='translate('+app._x+'px,'+app._y+'px)';}
+    function up(){document.removeEventListener('pointermove',mv);document.removeEventListener('pointerup',up);save();}
+    document.addEventListener('pointermove',mv);document.addEventListener('pointerup',up);});
+  app.querySelectorAll('.nord-rsz').forEach(function(h){
+    h.addEventListener('pointerdown',function(ev){ev.preventDefault();
+      var dir=h.getAttribute('data-rsz'),sx=ev.clientX,ow=app.offsetWidth;
+      function mv(e){var d=e.clientX-sx; if(dir.indexOf('e')>=0)app.style.width=Math.max(340,ow+d)+'px';
+        if(dir.indexOf('w')>=0)app.style.width=Math.max(340,ow-d)+'px';}
+      function up(){document.removeEventListener('pointermove',mv);document.removeEventListener('pointerup',up);save();}
+      document.addEventListener('pointermove',mv);document.addEventListener('pointerup',up);});});
+}
+var rsz='<div class="nord-rsz nord-rsz-e" data-rsz="e"></div><div class="nord-rsz nord-rsz-w" data-rsz="w"></div>'
+ +'<div class="nord-rsz nord-rsz-s" data-rsz="s"></div><div class="nord-rsz nord-rsz-n" data-rsz="n"></div>'
+ +'<div class="nord-rsz nord-rsz-se" data-rsz="se"></div><div class="nord-rsz nord-rsz-ne" data-rsz="ne"></div>'
+ +'<div class="nord-rsz nord-rsz-nw" data-rsz="nw"></div><div class="nord-rsz nord-rsz-sw" data-rsz="sw"></div>';
+
+/* ---------- Windscribe ---------- */
+var WS={st:{},servers:[],openCc:null,sort:'ping',carrier:'aether'};
+var WS_PROTO=[['wireguard','WireGuard'],['ikev2','IKEv2'],['openvpn_udp','OpenVPN UDP'],['openvpn_tcp','OpenVPN TCP'],['stealth','Stealth'],['wstunnel','WStunnel']];
+function wsMsg(t){var m=el('ws2-msg');if(m)m.textContent=t;}
+function wsHtml(){
+ return (typeof nordCss==='function'?nordCss():'')+'<style>.wsapp .nord-logo span{color:#00b67a}.wsapp .nord-bigbtn{background:#00a86b}.wsapp .nord-shield{border-color:#00b67a;color:#00b67a}</style>'
+ +'<div class="nordapp wsapp" id="ws2-app"><div class="nord-top" id="ws2-top"><div class="nord-logo">Wind<span>scribe</span></div>'
+ +'<div class="nord-status" id="ws2-account">…</div><div class="nord-sel" id="ws2-selected"></div></div>'
+ +'<div class="nord-grid" id="ws2-grid"><aside class="nord-side"><div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><h4 style="flex:1">کشورها</h4>'
+ +'<div class="nord-capsule"><button type="button" id="ws2-ping-all">⚡ تست همه سرورها</button>'
+ +'<select id="ws2-sort"><option value="ping">کمترین پینگ</option><option value="load">کمترین بار</option><option value="name">نام</option></select></div></div>'
+ +'<input class="nord-input" id="ws2-search" placeholder="جستجوی کشور یا شهر…"><div class="nord-scroll" id="ws2-countries"></div>'
+ +'<button class="nord-btn" id="ws2-refresh" type="button">به‌روزرسانی کشورها و سرورها</button></aside>'
+ +'<aside class="nord-subdrawer" id="ws2-drawer" style="display:none"><div style="display:flex;align-items:center;gap:8px"><h4 id="ws2-drawer-title">سرورها</h4>'
+ +'<button class="nord-btn" type="button" id="ws2-drawer-close">بستن ✕</button></div><div class="nord-sub" id="ws2-servers"></div></aside>'
+ +'<main class="nord-main"><div class="nord-hero"><div class="nord-shield" id="ws2-shield">🛡</div><h3>Windscribe</h3>'
+ +'<div class="nord-note" id="ws2-hero-sub">کشور را انتخاب کنید؛ سرورهایش در کشوی کناری باز می‌شوند</div>'
+ +'<button class="nord-bigbtn" id="ws2-connect" type="button">اتصال</button>'
+ +'<button class="nord-bigbtn danger" id="ws2-disconnect" type="button">قطع اتصال / لغو</button></div>'
+ +'<div class="nord-card"><h4>تنظیمات</h4>'
+ +'<div class="nord-setrow"><div style="flex:1"><b>پروتکل</b><div class="nord-note">هر شش پروتکل واقعی Windscribe</div></div>'
+ +'<select class="nord-input" id="ws2-protocol" style="width:210px;flex:none">'
+ +WS_PROTO.map(function(p){return '<option value="'+p[0]+'">'+p[1]+'</option>';}).join('')+'</select></div>'
+ +'<div class="nord-setrow"><div style="flex:1"><b>پورت</b><div class="nord-note">از PortMap رسمی Windscribe</div></div>'
+ +'<select class="nord-input" id="ws2-port" style="width:210px;flex:none"></select></div>'
+ +'<div class="nord-setrow"><div style="flex:1"><b>زنجیره</b><div class="nord-note">Windscribe از داخل حامل؛ خروجی نهایی Windscribe</div></div>'+sw('ws2-chain')+'</div>'
+ +'<div id="ws2-carrier-box" style="display:none;padding:8px 2px"><div class="nord-note" style="margin-bottom:6px">حامل زنجیره</div>'
+ +'<div class="nord-seg"><button type="button" id="ws2-carrier-aether">Aether</button><button type="button" id="ws2-carrier-firefox">Firefox</button></div></div>'
+ +'<div class="nord-setrow"><div style="flex:1"><b>Protocol Tweaks</b><div class="nord-note">ضدسانسور؛ WireGuard junk و padding برای Stealth/WStunnel</div></div>'+sw('ws2-tweaks')+'</div>'
+ +'<label class="nord-note" style="display:block;margin-top:12px">DNS سفارشی (خالی = خودکار)<input class="nord-input" id="ws2-dns" dir="ltr" placeholder="1.1.1.1" style="margin-top:6px"></label>'
+ +'<div class="nord-setrow"><div style="flex:1"><b>Kill Switch</b><div class="nord-note">اگر تونل قطع شد اینترنت LAN بسته بماند</div></div>'+sw('ws2-kill')+'</div>'
+ +'<div class="nord-setrow"><div style="flex:1"><b>اتصال خودکار</b><div class="nord-note">اتصال Windscribe هنگام روشن شدن مودم</div></div>'+sw('ws2-auto')+'</div>'
+ +'<label class="nord-note" style="display:block;margin-top:12px">API relay سفارشی<input class="nord-input" id="ws2-relay" dir="ltr" placeholder="https://… یا socks5://host:port" style="margin-top:6px"></label>'
+ +'<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px"><button class="nord-btn primary" id="ws2-save" type="button">ذخیره تنظیمات</button></div></div>'
+ +'<div class="nord-card"><h4>حساب Windscribe</h4><div class="nord-note" id="ws2-acc-note">رمز ذخیره نمی‌شود؛ فقط نشست روی مودم می‌ماند.</div>'
+ +'<input class="nord-input" id="ws2-user" dir="ltr" placeholder="Username" autocomplete="off" style="margin-top:8px">'
+ +'<input class="nord-input" id="ws2-pass" type="password" dir="ltr" placeholder="Password" autocomplete="off" style="margin-top:8px">'
+ +'<input class="nord-input" id="ws2-2fa" dir="ltr" placeholder="2FA (اگر فعال است)" autocomplete="off" style="margin-top:8px">'
+ +'<pre id="ws2-captcha" style="display:none;white-space:pre;font-size:11px;color:#fff"></pre>'
+ +'<input class="nord-input" id="ws2-captcha-in" placeholder="پاسخ CAPTCHA" style="display:none;margin-top:8px">'
+ +'<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px"><button class="nord-btn primary" id="ws2-login" type="button">ورود / جایگزینی حساب</button>'
+ +'<button class="nord-btn" id="ws2-signout" type="button">خروج از حساب</button></div>'
+ +'<input class="nord-input" id="ws2-email" dir="ltr" placeholder="Email (+10 GB)" style="margin-top:12px">'
+ +'<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px"><button class="nord-btn" id="ws2-add-email" type="button">افزودن ایمیل</button>'
+ +'<button class="nord-btn" id="ws2-resend" type="button">ارسال دوباره تأیید</button></div></div>'
+ +'<div class="nord-card"><h4>وارد کردن WireGuard .conf / لینک</h4>'
+ +'<textarea class="nord-input" id="ws2-import-text" rows="4" dir="ltr" placeholder="Paste WireGuard config or link"></textarea>'
+ +'<button class="nord-btn primary" id="ws2-import" type="button" style="margin-top:10px">وارد کردن</button></div>'
+ +'</main></div><div class="nord-msg" id="ws2-msg"></div>'+rsz+'</div>';
+}
+function wsCountries(){
+  var q=(el('ws2-search')?el('ws2-search').value:'').toLowerCase(), groups={};
+  WS.servers.forEach(function(s){var cc=s.cc||'??';(groups[cc]=groups[cc]||[]).push(s);});
+  var box=el('ws2-countries'); if(!box)return;
+  box.innerHTML=Object.keys(groups).sort().filter(function(cc){
+    var s=groups[cc][0];return !q||(cc+' '+(s.country||'')+' '+groups[cc].map(function(x){return x.city;}).join(' ')).toLowerCase().indexOf(q)>=0;
+  }).map(function(cc){var s=groups[cc][0];
+    return '<div class="nord-row'+(WS.openCc===cc?' open-head':'')+'" data-cc="'+esc(cc)+'">'+flagImg(cc)
+    +'<div class="grow"><b>'+esc(s.country||cc)+'</b><div class="nord-note">'+groups[cc].length+' سرور</div></div><span class="nord-chev">›</span></div>';
+  }).join('')||'<div class="nord-note" style="padding:10px">سروری نیست؛ اول وارد حساب شوید و به‌روزرسانی را بزنید.</div>';
+  box.querySelectorAll('[data-cc]').forEach(function(r){r.onclick=function(){WS.openCc=r.getAttribute('data-cc');wsCountries();wsServers();};});
+}
+function wsServers(){
+  var grid=el('ws2-grid'),dr=el('ws2-drawer'),box=el('ws2-servers'); if(!box)return;
+  if(!WS.openCc){dr.style.display='none';grid.classList.remove('sub-open');return;}
+  dr.style.display='';grid.classList.add('sub-open');
+  var list=WS.servers.filter(function(s){return s.cc===WS.openCc;}).slice();
+  list.sort(function(a,b){if(WS.sort==='name')return String(a.city).localeCompare(String(b.city));
+    if(WS.sort==='load')return (a.load||999)-(b.load||999);
+    var pa=a.ping==null||a.ping<0?999999:a.ping,pb=b.ping==null||b.ping<0?999999:b.ping;return pa-pb;});
+  el('ws2-drawer-title').textContent='سرورهای '+(list[0]?(list[0].country||WS.openCc):WS.openCc);
+  box.innerHTML=list.map(function(s){var on=String(s.id)===String(WS.st.selected);
+    return '<div class="nord-srow'+(on?' on':'')+'">'+flagImg(s.cc)
+    +'<div class="grow"><b>'+esc(s.city)+' · '+esc(s.nick)+'</b> <span class="nord-chip">load '+esc(s.load==null?'—':s.load)+'%</span>'
+    +(on?' <span class="nord-chip" style="color:#00b67a">انتخاب‌شده</span>':'')+'</div>'
+    +'<span class="nord-chip">'+(s.ping!=null?(s.ping<0?'fail':Math.round(s.ping)+' ms'):'')+'</span>'
+    +'<button class="nord-btn" type="button" data-ping="'+esc(s.id)+'">⚡</button>'
+    +'<button class="nord-btn '+(on?'':'primary')+'" type="button" data-sel="'+esc(s.id)+'">انتخاب</button></div>';}).join('');
+  box.querySelectorAll('[data-sel]').forEach(function(b){b.onclick=function(){
+    ctl(['ws-select',b.getAttribute('data-sel')]).then(function(){wsMsg('سرور انتخاب و ذخیره شد ✓');wsLoad();});};});
+  box.querySelectorAll('[data-ping]').forEach(function(b){b.onclick=function(){b.textContent='…';
+    ctl(['ws-ping',b.getAttribute('data-ping')]).then(function(o){wsMsg('پینگ: '+o+' ms');wsLoad();}).catch(function(e){wsMsg(String(e));});};});
+}
+function wsSave(){
+  var proto=el('ws2-protocol').value,port=el('ws2-port').value||'443';
+  return fs.write('/tmp/narcic-ws-relay.txt',el('ws2-relay').value||'').then(function(){
+    return ctl(['ws-settings',el('ws2-chain').checked?'1':'0',WS.carrier,el('ws2-tweaks').checked?'1':'0',
+      proto==='wireguard'?port:'443','saved-aether',proto,port,el('ws2-dns').value.trim(),
+      el('ws2-kill').checked?'1':'0',el('ws2-auto').checked?'1':'0']);});
+}
+function wsPaint(){
+  var st=WS.st;
+  el('ws2-account').innerHTML=st.signed_in?('<b>'+esc(st.username||'')+'</b> · '+(st.premium?'Pro':'Free')):'وارد نشده';
+  var sel=st.selected_server;
+  el('ws2-selected').textContent=sel?((sel.country||sel.cc)+' · '+sel.city+' · '+(WS_PROTO.filter(function(p){return p[0]===st.protocol;})[0]||[])[1]):'';
+  el('ws2-hero-sub').textContent=sel?('انتخاب‌شده: '+(sel.country||sel.cc)+' · '+sel.city+' · '+sel.nick):'کشور را انتخاب کنید';
+  el('ws2-protocol').value=st.protocol||'wireguard';
+  var ports=st.protocol_ports&&st.protocol_ports.length?st.protocol_ports:[st.protocol_port||443];
+  el('ws2-port').innerHTML=ports.map(function(p){return '<option value="'+p+'"'+(String(p)===String(st.protocol_port)?' selected':'')+'>'+p+'</option>';}).join('');
+  el('ws2-chain').checked=!!st.chain; el('ws2-tweaks').checked=!!st.tweaks;
+  el('ws2-kill').checked=!!st.kill_switch; el('ws2-auto').checked=!!st.auto_connect;
+  el('ws2-dns').value=st.custom_dns||''; el('ws2-relay').value=st.api_relay||'';
+  WS.carrier=st.carrier==='firefox'?'firefox':'aether';
+  el('ws2-carrier-box').style.display=st.chain?'':'none';
+  el('ws2-carrier-aether').className=WS.carrier==='aether'?'on':'';el('ws2-carrier-firefox').className=WS.carrier==='firefox'?'on':'';
+  el('ws2-shield').className='nord-shield'+(st.connected?' on':'');
+}
+function wsLoad(){
+  return ctl(['ws-status']).then(function(o){WS.st=JSON.parse(o);wsPaint();
+    return ctl(['ws-servers']);}).then(function(o){WS.servers=JSON.parse(o)||[];
+    if(!WS.openCc&&WS.st.selected_server)WS.openCc=WS.st.selected_server.cc;
+    wsCountries();wsServers();}).catch(function(e){wsMsg(String(e));});
+}
+function wsWire(){
+  el('ws2-search').addEventListener('input',wsCountries);
+  el('ws2-sort').onchange=function(){WS.sort=this.value;wsServers();};
+  el('ws2-drawer-close').onclick=function(){WS.openCc=null;wsCountries();wsServers();};
+  el('ws2-refresh').onclick=function(){wsMsg('در حال به‌روزرسانی…');
+    ctl(['ws-refresh']).then(function(o){wsMsg(String(o));wsLoad();})
+    .catch(function(){ctl(['ws-sync-public']).then(function(o){wsMsg(String(o));wsLoad();});});};
+  el('ws2-ping-all').onclick=function(){var b=this;b.disabled=true;wsMsg('تست همه سرورها…');
+    ctl(['ws-ping-all']).then(function(){var poll=function(){ctl(['ws-ping-all-status']).then(function(o){
+      var st=JSON.parse(o);b.textContent='⚡ '+(st.done||0)+'/'+(st.total||0);
+      if(st.running)setTimeout(poll,2000);else{b.disabled=false;b.textContent='⚡ تست همه سرورها';wsMsg('تست همه تمام شد');wsLoad();}
+    });};poll();}).catch(function(e){b.disabled=false;wsMsg(String(e));});};
+  el('ws2-chain').onchange=function(){el('ws2-carrier-box').style.display=this.checked?'':'none';wsSave().then(function(){wsMsg('زنجیره ذخیره شد ✓');});};
+  el('ws2-carrier-aether').onclick=function(){WS.carrier='aether';wsSave().then(wsLoad);};
+  el('ws2-carrier-firefox').onclick=function(){WS.carrier='firefox';wsSave().then(wsLoad);};
+  el('ws2-protocol').onchange=function(){wsSave().then(function(){wsMsg('پروتکل ذخیره شد ✓');wsLoad();});};
+  el('ws2-port').onchange=function(){wsSave().then(function(){wsMsg('پورت ذخیره شد ✓');});};
+  el('ws2-save').onclick=function(){wsSave().then(function(){wsMsg('تنظیمات Windscribe ذخیره شد ✓');wsLoad();}).catch(function(e){wsMsg(String(e));});};
+  el('ws2-connect').onclick=function(){wsSave().then(function(){return ctl(['engine-connect-bg','windscribe']);})
+    .then(function(o){wsMsg(String(o)+' — وضعیت در Dashboard');}).catch(function(e){wsMsg(String(e));});};
+  el('ws2-disconnect').onclick=function(){ctl(['dashboard-disconnect']).then(function(o){wsMsg(String(o));wsLoad();});};
+  el('ws2-login').onclick=function(){
+    var txt=[el('ws2-user').value,el('ws2-pass').value,el('ws2-2fa').value,el('ws2-captcha-in').value].join('\n');
+    fs.write('/tmp/narcic-ws-login.txt',txt).then(function(){return ctl(['ws-login']);}).then(function(o){
+      el('ws2-pass').value='';
+      if(String(o).indexOf('CAPTCHA_REQUIRED')>=0){return ctl(['ws-captcha']).then(function(c){
+        el('ws2-captcha').style.display='';el('ws2-captcha').textContent=c;
+        el('ws2-captcha-in').style.display='';wsMsg('CAPTCHA را جواب بده و دوباره ورود را بزن');});}
+      wsMsg(String(o));wsLoad();}).catch(function(e){el('ws2-pass').value='';wsMsg(String(e));});};
+  el('ws2-signout').onclick=function(){ctl(['ws-signout']).then(function(o){wsMsg(String(o));wsLoad();});};
+  el('ws2-add-email').onclick=function(){fs.write('/tmp/narcic-ws-email.txt',el('ws2-email').value)
+    .then(function(){return ctl(['ws-add-email']);}).then(function(o){wsMsg(String(o));});};
+  el('ws2-resend').onclick=function(){ctl(['ws-resend-email']).then(function(o){wsMsg(String(o));});};
+  el('ws2-import').onclick=function(){fs.write('/tmp/narcic-ws-import.txt',el('ws2-import-text').value)
+    .then(function(){return ctl(['ws-import']);}).then(function(o){wsMsg(String(o));wsLoad();});};
+  dragResize(el('ws2-app'),el('ws2-top'),'nrc-ws2-pos');
+}
+function ensureWs(){
+  var page=document.querySelector('[data-page="windscribe"]');
+  if(!page||page._ws2)return !!page;
+  page._ws2=1; page.innerHTML=wsHtml(); wsWire(); wsLoad(); return true;
+}
+
+/* ---------- Lantern (desktop-style, free) ---------- */
+var LT={st:{},servers:[]};
+function ltMsg(t){var m=el('lt-msg');if(m)m.textContent=t;}
+function ltHtml(){
+ return (typeof nordCss==='function'?nordCss():'')+'<style>.ltapp .nord-logo span{color:#ffb020}.ltapp .nord-bigbtn{background:#f59e0b;color:#1d1d27}.ltapp .nord-shield{border-color:#ffb020;color:#ffb020}</style>'
+ +'<div class="nordapp ltapp" id="lt-app"><div class="nord-top" id="lt-top"><div class="nord-logo">Lan<span>tern</span></div>'
+ +'<div class="nord-status" id="lt-account">رایگان · بدون نام کاربری و رمز</div><div class="nord-sel" id="lt-selected"></div></div>'
+ +'<div class="nord-grid"><aside class="nord-side"><h4>لوکیشن‌ها</h4>'
+ +'<input class="nord-input" id="lt-search" placeholder="جستجوی کشور یا شهر…"><div class="nord-scroll" id="lt-servers"></div>'
+ +'<button class="nord-btn" id="lt-refresh" type="button">به‌روزرسانی لوکیشن‌ها</button></aside>'
+ +'<main class="nord-main"><div class="nord-hero"><div class="nord-shield" id="lt-shield">🏮</div><h3>Lantern</h3>'
+ +'<div class="nord-note" id="lt-hero-sub">نسخه رایگان؛ ورود Pro اختیاری است</div>'
+ +'<button class="nord-bigbtn" id="lt-connect" type="button">اتصال</button>'
+ +'<button class="nord-bigbtn danger" id="lt-disconnect" type="button">قطع اتصال / لغو</button></div>'
+ +'<div class="nord-card"><h4>تنظیمات</h4>'
+ +[['smart-routing','Smart Routing','سایت‌های بدون فیلتر مستقیم بروند'],['proxyless','Proxyless','همراه Smart Routing بدون پروکسی'],
+   ['skip-direct-rules','Skip Direct Rules','نادیده گرفتن قوانین مستقیم سرور'],['ad-block','Block Ads','بستن تبلیغات'],
+   ['telemetry','Telemetry','ارسال داده تشخیصی'],['split-tunnel','Split Tunnel','فیلتر دامنه/برنامه'],
+   ['fetch-config','Fetch Config','گرفتن دوره‌ای کانفیگ Lantern']]
+   .map(function(r){return '<div class="nord-setrow"><div style="flex:1"><b>'+r[1]+'</b><div class="nord-note">'+r[2]+'</div></div>'+sw('lt-'+r[0])+'</div>';}).join('')
+ +'<div class="nord-setrow"><div style="flex:1"><b>Split Tunnel Policy</b></div>'
+ +'<select class="nord-input" id="lt-split-policy" style="width:210px;flex:none"><option value="exclude">Exclude</option><option value="include">Include</option></select></div>'
+ +'<div class="nord-setrow"><div style="flex:1"><b>Kill Switch</b></div>'+sw('lt-kill')+'</div>'
+ +'<div class="nord-setrow"><div style="flex:1"><b>اتصال خودکار هنگام روشن شدن مودم</b></div>'+sw('lt-auto')+'</div>'
+ +'<label class="nord-note" style="display:block;margin-top:12px">کشور (خالی = خودکار)<input class="nord-input" id="lt-country" dir="ltr" placeholder="IR" style="margin-top:6px"></label>'
+ +'<label class="nord-note" style="display:block;margin-top:12px">Log Level<select class="nord-input" id="lt-log-level" style="margin-top:6px">'
+ +['trace','debug','info','warn','error'].map(function(v){return '<option>'+v+'</option>';}).join('')+'</select></label>'
+ +'<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px"><button class="nord-btn primary" id="lt-save" type="button">ذخیره تنظیمات</button>'
+ +'<button class="nord-btn" id="lt-features" type="button">Features</button>'
+ +'<button class="nord-btn" id="lt-throughput" type="button">Throughput</button>'
+ +'<button class="nord-btn" id="lt-clear-cache" type="button">Clear Tunnel Cache</button></div>'
+ +'<pre id="lt-extra" style="white-space:pre-wrap;color:#a9a9bd;font-size:12px"></pre></div>'
+ +'<div class="nord-card"><h4>Split Tunnel Filters</h4>'
+ +'<div style="display:flex;gap:8px;flex-wrap:wrap"><select class="nord-input" id="lt-split-type" style="width:200px">'
+ +['domain','domain-suffix','domain-keyword','domain-regex','process-name','process-path'].map(function(v){return '<option>'+v+'</option>';}).join('')
+ +'</select><input class="nord-input" id="lt-split-value" dir="ltr" placeholder="example.com" style="flex:1;min-width:160px"></div>'
+ +'<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px"><button class="nord-btn" id="lt-split-add" type="button">افزودن فیلتر</button>'
+ +'<button class="nord-btn" id="lt-split-remove" type="button">حذف فیلتر</button>'
+ +'<button class="nord-btn" id="lt-split-list" type="button">لیست فیلترها</button></div>'
+ +'<pre id="lt-split-out" style="white-space:pre-wrap;color:#a9a9bd;font-size:12px"></pre></div>'
+ +'<div class="nord-card"><h4>حساب Pro (اختیاری)</h4><div class="nord-note">استفاده رایگان بدون حساب کار می‌کند؛ ورود فقط برای Pro است.</div>'
+ +'<input class="nord-input" id="lt-email" dir="ltr" placeholder="Email" autocomplete="off" style="margin-top:8px">'
+ +'<input class="nord-input" id="lt-pass" type="password" dir="ltr" placeholder="Password" autocomplete="off" style="margin-top:8px">'
+ +'<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px"><button class="nord-btn primary" id="lt-login" type="button">ورود Pro</button>'
+ +'<button class="nord-btn" id="lt-signup" type="button">ساخت حساب</button>'
+ +'<button class="nord-btn" id="lt-logout" type="button">خروج</button>'
+ +'<button class="nord-btn" id="lt-usage" type="button">Usage</button>'
+ +'<button class="nord-btn" id="lt-devices" type="button">Devices</button></div></div>'
+ +'</main></div><div class="nord-msg" id="lt-msg"></div>'+rsz+'</div>';
+}
+function ltRender(){
+  var q=(el('lt-search')?el('lt-search').value:'').toLowerCase(),box=el('lt-servers');if(!box)return;
+  var list=LT.servers.slice().sort(function(a,b){
+    var pa=a.selection_history&&a.selection_history.latest_success_delay_ms||999999;
+    var pb=b.selection_history&&b.selection_history.latest_success_delay_ms||999999;return pa-pb;});
+  box.innerHTML='<div class="nord-row'+(LT.st.selected==='auto'?' on':'')+'" data-tag="auto"><span style="font-size:22px">🌐</span>'
+   +'<div class="grow"><b>خودکار (بهترین)</b><div class="nord-note">Auto</div></div></div>'
+   +list.filter(function(s){var l=s.location||{};return !q||((s.tag||'')+' '+(l.city||'')+' '+(l.country||'')).toLowerCase().indexOf(q)>=0;})
+   .map(function(s){var l=s.location||{},cc=(l.country_code||l.country||'').toUpperCase();
+     var ping=s.selection_history&&s.selection_history.latest_success_delay_ms;
+     return '<div class="nord-row'+(LT.st.selected===s.tag?' on':'')+'" data-tag="'+esc(s.tag)+'">'
+     +(cc.length===2?flagImg(cc):'<span style="font-size:22px">🏮</span>')
+     +'<div class="grow"><b>'+esc(l.city||s.tag)+'</b><div class="nord-note">'+esc(l.country||'')+' · '+esc(s.type||'')+' · '+esc(s.tag)+'</div></div>'
+     +'<span class="nord-chip">'+(ping?Math.round(ping)+' ms':'')+'</span></div>';}).join('')
+   +(list.length?'':'<div class="nord-note" style="padding:10px">لوکیشنی هنوز نیامده؛ به‌روزرسانی را بزنید.</div>');
+  box.querySelectorAll('[data-tag]').forEach(function(r){r.onclick=function(){
+    LT.st.selected=r.getAttribute('data-tag');ltRender();ltSave().then(function(){ltMsg('لوکیشن Lantern انتخاب و ذخیره شد ✓');});};});
+  el('lt-selected').textContent='انتخاب‌شده: '+(LT.st.selected||'auto');
+}
+function ltSave(){
+  var lines=['server='+(LT.st.selected||'auto'),
+    'smart_routing='+(el('lt-smart-routing').checked?1:0),'proxyless='+(el('lt-proxyless').checked?1:0),
+    'skip_direct_rules='+(el('lt-skip-direct-rules').checked?1:0),'ad_block='+(el('lt-ad-block').checked?1:0),
+    'telemetry='+(el('lt-telemetry').checked?1:0),'split_tunnel='+(el('lt-split-tunnel').checked?1:0),
+    'split_tunnel_policy='+el('lt-split-policy').value,'fetch_config='+(el('lt-fetch-config').checked?1:0),
+    'log_level='+el('lt-log-level').value,'country='+el('lt-country').value.trim(),
+    'kill='+(el('lt-kill').checked?1:0),'auto='+(el('lt-auto').checked?1:0)];
+  return fs.write('/tmp/narcic-lantern.txt',lines.join('\n')).then(function(){return ctl(['lantern-settings-save']);});
+}
+function ltLoad(){
+  return ctl(['lantern-status']).then(function(o){LT.st=JSON.parse(o);
+    el('lt-smart-routing').checked=!!LT.st.smart_routing;el('lt-proxyless').checked=!!LT.st.proxyless;
+    el('lt-skip-direct-rules').checked=!!LT.st.skip_direct_rules;el('lt-ad-block').checked=!!LT.st.ad_block;
+    el('lt-telemetry').checked=!!LT.st.telemetry;el('lt-split-tunnel').checked=!!LT.st.split_tunnel;
+    el('lt-fetch-config').checked=!!LT.st.fetch_config;el('lt-split-policy').value=LT.st.split_tunnel_policy||'exclude';
+    el('lt-log-level').value=LT.st.log_level||'warn';el('lt-country').value=LT.st.country||'';
+    el('lt-kill').checked=!!LT.st.kill_switch;el('lt-auto').checked=!!LT.st.auto_connect;
+    return ctl(['lantern-servers']);}).then(function(o){LT.servers=JSON.parse(o)||[];ltRender();
+    ltMsg(LT.servers.length?('لوکیشن‌ها: '+LT.servers.length):'لوکیشنی نیامد؛ به‌روزرسانی را بزنید');})
+    .catch(function(e){ltMsg(String(e));});
+}
+function ltWire(){
+  el('lt-search').addEventListener('input',ltRender);
+  el('lt-refresh').onclick=function(){ltMsg('در حال گرفتن لوکیشن‌ها…');
+    ctl(['lantern-update-config']).then(function(o){ltMsg(String(o));ltLoad();}).catch(function(e){ltMsg(String(e));});};
+  el('lt-save').onclick=function(){ltSave().then(function(o){ltMsg(String(o));});};
+  el('lt-connect').onclick=function(){ltSave().then(function(){return ctl(['engine-connect-bg','lantern']);})
+    .then(function(o){ltMsg(String(o)+' — وضعیت در Dashboard');}).catch(function(e){ltMsg(String(e));});};
+  el('lt-disconnect').onclick=function(){ctl(['dashboard-disconnect']).then(function(o){ltMsg(String(o));});};
+  el('lt-features').onclick=function(){ctl(['lantern-features']).then(function(o){el('lt-extra').textContent=o;});};
+  el('lt-throughput').onclick=function(){ctl(['lantern-throughput']).then(function(o){el('lt-extra').textContent=o;});};
+  el('lt-clear-cache').onclick=function(){ctl(['lantern-clear-cache']).then(function(o){ltMsg(String(o));});};
+  el('lt-split-list').onclick=function(){ctl(['lantern-split-list']).then(function(o){el('lt-split-out').textContent=o;});};
+  el('lt-split-add').onclick=function(){ctl(['lantern-split-add',el('lt-split-type').value,el('lt-split-value').value])
+    .then(function(o){ltMsg('فیلتر اضافه شد');el('lt-split-out').textContent=o;});};
+  el('lt-split-remove').onclick=function(){ctl(['lantern-split-remove',el('lt-split-type').value,el('lt-split-value').value])
+    .then(function(o){ltMsg('فیلتر حذف شد');el('lt-split-out').textContent=o;});};
+  function acct(act){var txt=[el('lt-email').value,el('lt-pass').value,el('lt-pass').value].join('\n');
+    fs.write('/tmp/narcic-lantern-account.txt',txt).then(function(){return ctl(['lantern-account',act]);})
+    .then(function(o){el('lt-pass').value='';ltMsg(String(o));}).catch(function(e){el('lt-pass').value='';ltMsg(String(e));});}
+  el('lt-login').onclick=function(){acct('login');};
+  el('lt-signup').onclick=function(){acct('signup');};
+  el('lt-logout').onclick=function(){ctl(['lantern-account','logout']).then(function(o){ltMsg(String(o));});};
+  el('lt-usage').onclick=function(){ctl(['lantern-account','usage']).then(function(o){el('lt-extra').textContent=o;});};
+  el('lt-devices').onclick=function(){ctl(['lantern-account','devices']).then(function(o){el('lt-extra').textContent=o;});};
+  dragResize(el('lt-app'),el('lt-top'),'nrc-lt-pos');
+}
+function ensureLt(){
+  var page=document.getElementById('page-eng-lantern');
+  if(!page||page._lt)return !!page;
+  page._lt=1;page.innerHTML=ltHtml();ltWire();ltLoad();return true;
+}
+
+/* ---------- Settings: core updates ---------- */
+function coresCard(){
+  var page=document.querySelector('[data-page="settings"]');
+  if(!page||el('nrc-cores-card'))return;
+  var card=document.createElement('div');card.className='card';card.id='nrc-cores-card';
+  card.innerHTML='<div class="card-h">به‌روزرسانی هسته‌ها / پروتکل‌ها</div><div class="card-b">'
+   +'<div class="note">فقط با دکمه خودت آپدیت می‌شود؛ آپدیت خودکار نیست. توضیحات Release رسمی کنار هر هسته هست. اگر هسته خراب شد خودکار به نسخه قبلی برمی‌گردد و تنظیمات حفظ می‌شود.</div>'
+   +'<button class="btn primary" id="cores-check" type="button" style="margin:10px 0">بررسی آخرین نسخه‌ها</button>'
+   +'<div id="cores-list"></div><div class="note" id="cores-msg"></div></div>';
+  page.appendChild(card);
+  function render(data){
+    el('cores-list').innerHTML=(data.cores||[]).map(function(c){
+      return '<div style="border:1px solid var(--border,#ddd);border-radius:12px;padding:12px;margin:8px 0">'
+      +'<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><b style="flex:1">'+esc(c.name)+'</b>'
+      +(c.has_update?'<span class="chip" style="background:#dcfce7;color:#15803d">آپدیت هست</span>':'')
+      +'<span class="note">فعلی: '+esc(c.current)+(c.latest?' · آخرین: '+esc(c.latest):'')+'</span>'
+      +(c.updatable?'<button class="btn sm" type="button" data-core-update="'+esc(c.id)+'">آپدیت</button>'
+                    :'<span class="note">'+esc(c.reason||'')+'</span>')+'</div>'
+      +(c.release_notes?'<details style="margin-top:8px"><summary style="cursor:pointer">توضیحات Release رسمی'+(c.release_date?' · '+esc(c.release_date.slice(0,10)):'')+'</summary>'
+        +'<pre style="white-space:pre-wrap;font-size:12px;max-height:260px;overflow:auto">'+esc(c.release_notes)+'</pre>'
+        +(c.release_url?'<a href="'+esc(c.release_url)+'" target="_blank" rel="noopener">صفحه Release</a>':'')+'</details>':'')
+      +'<div class="core-prog" id="core-prog-'+esc(c.id)+'" style="display:none;margin-top:8px">'
+      +'<div style="height:10px;background:#e5e7eb;border-radius:999px;overflow:hidden"><div class="core-bar" style="height:100%;width:0;background:#22c55e"></div></div>'
+      +'<small class="core-pct"></small></div></div>';}).join('');
+    el('cores-list').querySelectorAll('[data-core-update]').forEach(function(b){
+      b.onclick=function(){var id=b.getAttribute('data-core-update');b.disabled=true;
+        var prog=el('core-prog-'+id);prog.style.display='';
+        var timer=setInterval(function(){ctl(['cores-status']).then(function(o){var st=JSON.parse(o);
+          if(st.id!==id)return;prog.querySelector('.core-bar').style.width=(st.pct||0)+'%';
+          prog.querySelector('.core-pct').textContent=(st.pct||0)+'% · '+(st.msg||'');}).catch(function(){});},1000);
+        ctl(['cores-update',id]).then(function(o){el('cores-msg').textContent=String(o);})
+        .catch(function(e){el('cores-msg').textContent=String(e);})
+        .then(function(){clearInterval(timer);b.disabled=false;
+          ctl(['cores-status']).then(function(o){var st=JSON.parse(o);
+            prog.querySelector('.core-bar').style.width=(st.pct||100)+'%';
+            prog.querySelector('.core-pct').textContent=(st.pct||100)+'% · '+(st.msg||'');});});};});
+  }
+  el('cores-check').onclick=function(){el('cores-msg').textContent='در حال بررسی Releaseهای رسمی…';
+    ctl(['cores-check']).then(function(o){render(JSON.parse(o));el('cores-msg').textContent='بررسی تمام شد';})
+    .catch(function(e){el('cores-msg').textContent=String(e);});};
+  ctl(['cores-json']).then(function(o){render(JSON.parse(o));}).catch(function(){});
+}
+var tries=0;
+var iv=setInterval(function(){tries++;
+  var a=ensureWs(),b=ensureLt();coresCard();
+  if((a&&b&&el('nrc-cores-card'))||tries>120)clearInterval(iv);
+},500);
+})();
