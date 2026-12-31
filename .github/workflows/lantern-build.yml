@@ -32,7 +32,7 @@ jobs:
           mkdir -p ../out
           TAGS="with_gvisor,with_quic,with_dhcp,with_wireguard,with_utls,with_acme"
           go build -tags "$TAGS" -trimpath -ldflags "-s -w" -o ../out/lanternd ./cmd/lanternd
-          go build -trimpath -ldflags "-s -w" -o ../out/lantern ./cmd/lantern
+          go build -tags "$TAGS" -trimpath -ldflags "-s -w" -o ../out/lantern ./cmd/lantern
           file ../out/lanternd ../out/lantern
           ls -lh ../out
           cd ../out && sha256sum lanternd lantern > sha256sums.txt && cat sha256sums.txt
