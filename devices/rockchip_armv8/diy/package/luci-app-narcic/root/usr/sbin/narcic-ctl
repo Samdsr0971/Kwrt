@@ -2524,7 +2524,7 @@ selection_json(){ # saved Dashboard selection: VPN + protocol + country/server
     firefox) _name=Firefox;; xray) _name=Xray;; aether) _name=Aether;; urnetwork) _name=URnetwork;; esac
   jq -nc --arg engine "$_e" --arg name "$_name" --arg protocol "$_proto" --arg country "$_country" \
     --arg server "$_server" --arg chain "${_chain:-0}" --arg carrier "$_carrier" \
-    '{engine:$engine,name:$name,protocol:$protocol,country:$country,server:($server|gsub("^ +| +$";"")),chain:($chain=="1"),carrier:$carrier}'
+    '{engine:$engine,name:$name,protocol:$protocol,country:$country,server:$server,chain:($chain=="1"),carrier:$carrier}'
 }
 
 shield_connect(){ # $1=engine
