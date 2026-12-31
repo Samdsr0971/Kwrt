@@ -32,11 +32,11 @@ api(){
     _url=$1; shift
     if [ "$_m" = GET ] || [ "$_m" = DELETE ]; then
       [ -n "$_params" ] && _url="$_url?$_params"
-      if [ -n "$_b" ]; then curl -s --max-time 20 -A 'Windscribe/4.4 (android)' -H "Authorization: Bearer $_b" "$@" "$_url" -o "$_out" 2>/dev/null
-      else curl -s --max-time 20 -A 'Windscribe/4.4 (android)' "$@" "$_url" -o "$_out" 2>/dev/null; fi
+      if [ -n "$_b" ]; then curl -s --max-time 12 -A 'Windscribe/4.4 (android)' -H "Authorization: Bearer $_b" "$@" "$_url" -o "$_out" 2>/dev/null
+      else curl -s --max-time 12 -A 'Windscribe/4.4 (android)' "$@" "$_url" -o "$_out" 2>/dev/null; fi
     else
-      if [ -n "$_b" ]; then curl -s --max-time 20 -A 'Windscribe/4.4 (android)' -H "Authorization: Bearer $_b" -H 'Content-Type: application/x-www-form-urlencoded' --data "$_params" "$@" "$_url" -o "$_out" 2>/dev/null
-      else curl -s --max-time 20 -A 'Windscribe/4.4 (android)' -H 'Content-Type: application/x-www-form-urlencoded' --data "$_params" "$@" "$_url" -o "$_out" 2>/dev/null; fi
+      if [ -n "$_b" ]; then curl -s --max-time 12 -A 'Windscribe/4.4 (android)' -H "Authorization: Bearer $_b" -H 'Content-Type: application/x-www-form-urlencoded' --data "$_params" "$@" "$_url" -o "$_out" 2>/dev/null
+      else curl -s --max-time 12 -A 'Windscribe/4.4 (android)' -H 'Content-Type: application/x-www-form-urlencoded' --data "$_params" "$@" "$_url" -o "$_out" 2>/dev/null; fi
     fi
     [ -s "$_out" ] && jq -e . "$_out" >/dev/null 2>&1
   }
@@ -45,6 +45,9 @@ api(){
     socks5://*|socks://*) _try2 "https://api.windscribe.com/$_p" --socks5-hostname "${_relay#*://}" && { cat "$_out"; return 0; } ;;
     http://*) _try2 "https://api.windscribe.com/$_p" -x "$_relay" && { cat "$_out"; return 0; } ;;
   esac
+  # Carrier first: direct Windscribe API is filtered; Aether/Firefox SOCKS before direct (Reza 2026-12-31)
+  if netstat -lnt 2>/dev/null | grep -q '127.0.0.1:1819'; then _try2 "https://api.windscribe.com/$_p" --socks5-hostname 127.0.0.1:1819 && { cat "$_out"; return 0; }; fi
+  if netstat -lnt 2>/dev/null | grep -q '127.0.0.1:1823'; then _try2 "https://api.windscribe.com/$_p" --socks5-hostname 127.0.0.1:1823 && { cat "$_out"; return 0; }; fi
   _host=api.windscribe.com; [ "$6" = assets ] && _host=assets.windscribe.com
   _try2 "https://$_host/$_p" && { cat "$_out"; return 0; }
   _host2=api.totallyacdn.com; [ "$6" = assets ] && _host2=assets.totallyacdn.com
@@ -228,6 +231,8 @@ api_raw(){ # METHOD PATH BEARER PARAMS OUTFILE -- like api() but body may be non
     socks5://*|socks://*) _tryraw "https://api.windscribe.com/$_p" --socks5-hostname "${_relay#*://}" && return 0;;
     http://*) _tryraw "https://api.windscribe.com/$_p" -x "$_relay" && return 0;;
   esac
+  if netstat -lnt 2>/dev/null | grep -q '127.0.0.1:1819'; then _tryraw "https://api.windscribe.com/$_p" --socks5-hostname 127.0.0.1:1819 && return 0; fi
+  if netstat -lnt 2>/dev/null | grep -q '127.0.0.1:1823'; then _tryraw "https://api.windscribe.com/$_p" --socks5-hostname 127.0.0.1:1823 && return 0; fi
   _tryraw "https://api.windscribe.com/$_p" && return 0
   _tryraw "https://api.totallyacdn.com/$_p" && return 0
   if netstat -lnt 2>/dev/null | grep -q '127.0.0.1:1819'; then _tryraw "https://api.windscribe.com/$_p" --socks5-hostname 127.0.0.1:1819 && return 0; fi
@@ -357,6 +362,7 @@ ws_endpoint_ping(){ # id proto -> ms or -1 (real endpoint reachability)
 
 case "$1" in
  login)
+  ensure_aether_carrier
   # file lines: username password 2fa captcha_answer ; deleted at once
   _f=/tmp/narcic-ws-login.txt; [ -f "$_f" ] || { echo 'login file missing'; exit 1; }
   _user=$(sed -n '1p' "$_f"); _pass=$(sed -n '2p' "$_f"); _2fa=$(sed -n '3p' "$_f"); _cap=$(sed -n '4p' "$_f")
@@ -393,6 +399,7 @@ case "$1" in
   ;;
  captcha) cat /tmp/narcic/ws-captcha.txt 2>/dev/null || echo '' ;;
  refresh)
+  ensure_aether_carrier
   [ -f "$ACC" ] || { echo 'Sign in first / اول وارد شوید'; exit 1; }
   _tok=$(jq -r .session "$ACC")
   _r=$(api GET Session "$_tok" "" 1) || { echo 'Could not reach Windscribe / وصل نشد'; exit 1; }
@@ -666,7 +673,7 @@ case "$1" in
          + (if $dialer!="" then {streamSettings:{sockopt:{dialerProxy:"carrier"}}} else {} end)] else [] end)),
      routing:{domainStrategy:"ForceIPv4"}}'
   ;;
- prepare) ws_prepare ;;
+ prepare) ensure_aether_carrier; ws_prepare ;;
  protocol) echo "$(ws_protocol) $(ws_port "$(ws_protocol)")" ;;
  *) echo 'usage: narcic-ws login|refresh|status-json|servers-json|select|settings|import|ping|ping-all|ping-all-status|gen-config|prepare|signout' >&2; exit 1 ;;
 esac
