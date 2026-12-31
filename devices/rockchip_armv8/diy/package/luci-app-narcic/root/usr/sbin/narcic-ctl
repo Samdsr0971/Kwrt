@@ -141,7 +141,7 @@ psiphon_entries_file(){
 wan_ip(){ ip -4 addr show dev "$(ip route show default 2>/dev/null | awk '{print $5; exit}')" 2>/dev/null | awk '/inet /{sub(/\/.*/,"",$2); print $2; exit}'; }
 aether_pid(){ pidof aether 2>/dev/null; }
 port_open(){ netstat -lnt 2>/dev/null | grep -q '127.0.0.1:1819' || ss -lnt 2>/dev/null | grep -q ':1819'; }
-active_socks_port(){ _p=$(cat /tmp/narcic/active-socks-port 2>/dev/null); case "$_p" in 1818|1819|1822|1823|10930|10940|10970) echo "$_p";; *) echo 1819;; esac; }
+active_socks_port(){ _p=$(cat /tmp/narcic/active-socks-port 2>/dev/null); case "$_p" in *[!0-9]*|"") echo 1819;; *) echo "$_p";; esac; }
 exit_ip(){ # LAN DNS is ipv4_only, so browsers/CheckHost see the IPv4
   # exit; a domain probe through SOCKS may exit IPv6 (Firefox SE
   # v6 vs CheckHost SE v4 confused Reza). Report the IPv4 exit:
@@ -396,6 +396,7 @@ bridge_pair_restore(){
 # firewall reload happens only if the bridge table is actually gone.
 bridge_reconcile(){
   [ "$(uci_get bridge_enabled)" = 1 ] || return 0
+  [ -e /lib/ld-linux-aarch64.so.1 ] || ln -sf /lib/ld-musl-aarch64.so.1 /lib/ld-linux-aarch64.so.1 2>/dev/null
   bridge_ssh_key_apply
   bridge_pair_restore
   if command -v tailscale >/dev/null 2>&1 && [ ! -f /tmp/narcic/ts-ssh-off ]; then
@@ -2947,12 +2948,8 @@ upd_status(){ printf '%s %s\n' "$1" "$(date +%s)" >/tmp/narcic/update.status; }
 update_apply(){
   if [ -f /tmp/narcic/update.lock ]; then
     started=$(cat /tmp/narcic/update.lock 2>/dev/null || echo 0); now=$(date +%s)
-    # Stale lock: no download/install process alive -> clear it instead of
-    # blocking updates for 15 minutes after a power cut or a killed curl.
-    if [ $((now-started)) -ge 60 ] && ! ps w 2>/dev/null | grep -E 'curl .*fw\.img\.gz|sysupgrade /tmp/narcic/fw\.img\.gz' | grep -v grep >/dev/null; then
-      rm -f /tmp/narcic/update.lock
-    elif [ $((now-started)) -lt 3600 ]; then echo "$(msg 'Update already in progress' 'آپدیت در حال انجام است')"; return 0
-    else rm -f /tmp/narcic/update.lock; fi
+    if [ $((now-started)) -lt 900 ]; then echo "$(msg 'Update already in progress' 'آپدیت در حال انجام است')"; return 0; fi
+    rm -f /tmp/narcic/update.lock
   fi
   update_check >/dev/null || { upd_status "error:check-failed"; echo "$(msg 'Update check failed; see Log' 'بررسی آپدیت نشد؛ لاگ را ببینید')"; return 1; }
   tag=$(sed -n 1p /tmp/narcic/update.info); url=$(sed -n 2p /tmp/narcic/update.info)
@@ -2962,10 +2959,7 @@ update_apply(){
   date +%s >/tmp/narcic/update.lock
   ( trap 'rm -f /tmp/narcic/update.lock' EXIT
     upd_status "downloading:$tag:0"
-    # Keep a partial download of THIS release for resume; drop it only if
-    # it is larger than the release asset (corrupt / different release).
-    _got=$(wc -c </tmp/narcic/fw.img.gz 2>/dev/null || echo 0)
-    if [ -n "$size" ] && [ "$_got" -gt "$size" ] 2>/dev/null; then rm -f /tmp/narcic/fw.img.gz; fi
+    rm -f /tmp/narcic/fw.img.gz
     # Download with hard timeouts; progress written by size watcher below.
     ( while [ -f /tmp/narcic/update.lock ]; do
         got=$(wc -c </tmp/narcic/fw.img.gz 2>/dev/null || echo 0)
@@ -2973,35 +2967,16 @@ update_apply(){
         case "$(cat /tmp/narcic/update.status 2>/dev/null)" in downloading:*) upd_status "downloading:$tag:$pct";; *) break;; esac
         sleep 2
       done ) &
-    # Tunnel first when an engine is connected: direct GitHub from Iran
-    # ran ~14KB/s and timed out at ~5% (2026-12-31), while the tunnel
-    # did ~256KB/s. Every attempt RESUMES (-C -) the same partial file;
-    # never --retry, which truncated the partial file back to zero.
-    # A path slower than 16KB/s for 45s is cut and the next path resumes.
     _dl_ok=0
-    if connected_any; then _paths="tunnel direct tunnel"; else _paths="direct tunnel direct"; fi
-    for _path in $_paths; do
-      _got=$(wc -c </tmp/narcic/fw.img.gz 2>/dev/null || echo 0)
-      if [ -n "$size" ] && [ "$_got" = "$size" ]; then _dl_ok=1; break; fi
-      if [ "$_path" = tunnel ]; then
-        connected_any || continue
-        log_add INFO update "downloading $tag via tunnel resume_from=$_got"
-        curl -fL -C - --connect-timeout 15 --max-time 1800 --speed-limit 16384 --speed-time 45 --socks5-hostname 127.0.0.1:$(active_socks_port) -o /tmp/narcic/fw.img.gz "$url" >>"$LOGF" 2>&1 && _dl_ok=1
-      else
-        log_add INFO update "downloading $tag direct resume_from=$_got"
-        curl -fL -C - --connect-timeout 15 --max-time 1800 --speed-limit 16384 --speed-time 45 -o /tmp/narcic/fw.img.gz "$url" >>"$LOGF" 2>&1 && _dl_ok=1
-      fi
-      _got=$(wc -c </tmp/narcic/fw.img.gz 2>/dev/null || echo 0)
-      if [ -n "$size" ] && [ "$_got" = "$size" ]; then _dl_ok=1; break; fi
-      [ "$_dl_ok" = 1 ] && break
-      log_add WARN update "download path $_path incomplete got=$_got want=$size; resuming on next path"
-    done
-    if [ "$_dl_ok" != 1 ]; then upd_status "error:download-failed"; log_add ERROR update "download failed for $tag"; exit 1; fi
+    if connected_any; then curl -fL -C - --connect-timeout 15 --max-time 1800 --speed-limit 16384 --speed-time 45 --socks5-hostname 127.0.0.1:$(active_socks_port) -o /tmp/narcic/fw.img.gz "$url" >>"$LOGF" 2>&1 && _dl_ok=1; fi
+    if [ "$_dl_ok" != 1 ]; then curl -fL -C - --connect-timeout 15 --max-time 1800 --speed-limit 16384 --speed-time 45 -o /tmp/narcic/fw.img.gz "$url" >>"$LOGF" 2>&1 && _dl_ok=1; fi
+    if [ "$_dl_ok" != 1 ] && connected_any; then curl -fL -C - --connect-timeout 15 --max-time 1800 --socks5-hostname 127.0.0.1:$(active_socks_port) -o /tmp/narcic/fw.img.gz "$url" >>"$LOGF" 2>&1 && _dl_ok=1; fi
+    [ "$_dl_ok" = 1 ] || { upd_status "error:download-failed"; log_add ERROR update "download failed for $tag"; exit 1; }
     got=$(wc -c </tmp/narcic/fw.img.gz 2>/dev/null || echo 0)
-    if [ -n "$size" ] && [ "$got" != "$size" ]; then upd_status "error:size-mismatch"; log_add ERROR update "size mismatch got=$got want=$size"; rm -f /tmp/narcic/fw.img.gz; exit 1; fi
+    if [ -n "$size" ] && [ "$got" != "$size" ]; then upd_status "error:size-mismatch"; log_add ERROR update "size mismatch got=$got want=$size"; exit 1; fi
     if [ -n "$digest" ]; then
       actual=$(sha256sum /tmp/narcic/fw.img.gz | awk '{print $1}')
-      if [ "$actual" != "$digest" ]; then upd_status "error:sha256-mismatch"; log_add ERROR update "sha256 mismatch for $tag"; rm -f /tmp/narcic/fw.img.gz; exit 1; fi
+      if [ "$actual" != "$digest" ]; then upd_status "error:sha256-mismatch"; log_add ERROR update "sha256 mismatch for $tag"; exit 1; fi
     fi
     # Pre-flight: /tmp RAM + overlay space, config backup (no secrets in log)
     freekb=$(df -k /tmp 2>/dev/null | awk 'NR==2{print $4}'); needkb=$(( ${size:-0} / 1024 + 8192 ))
@@ -3049,7 +3024,7 @@ update_apply(){
       /etc/init.d/tailscale stop >/dev/null 2>&1; killall tailscaled 2>/dev/null
       log_add WARN update "bridge daemon stopped for update only; bridge_enabled and stored key preserved"
     fi
-    printf '/etc/config/narcic\n/etc/narcic/aether-keys/\n/etc/narcic/psiphon/\n/etc/narcic/profiles/\n/etc/narcic/backup/\n/etc/narcic/windscribe/\n/etc/narcic/firefox/\n/etc/narcic/snapshots/\n/etc/config/wireless\n/etc/narcic-ap.done\n/etc/narcic/tailscale/\n/etc/config/firewall\n/etc/config/luci\n/etc/config/system\n/etc/config/network\n/etc/config/dhcp\n/etc/config/uhttpd\n/etc/config/dropbear\n/etc/config/rpcd\n/etc/passwd\n/etc/shadow\n/etc/group\n/etc/dropbear/\n' >>/etc/sysupgrade.conf
+    printf '/etc/config/narcic\n/etc/narcic/aether-keys/\n/etc/narcic/psiphon/\n/etc/narcic/profiles/\n/etc/narcic/backup/\n/etc/narcic/windscribe/\n/etc/narcic/firefox/\n/etc/narcic/snapshots/\n/etc/config/wireless\n/etc/narcic-ap.done\n/etc/narcic/tailscale/\n/etc/tailscale/\n/etc/narcic/cores/\n/etc/narcic/geph/\n/etc/config/tailscale\n/etc/config/firewall\n/etc/config/luci\n/etc/config/system\n/etc/config/network\n/etc/config/dhcp\n/etc/config/uhttpd\n/etc/config/dropbear\n/etc/config/rpcd\n/etc/passwd\n/etc/shadow\n/etc/group\n/etc/dropbear/\n' >>/etc/sysupgrade.conf
     sync
     sysupgrade /tmp/narcic/fw.img.gz >>"$LOGF" 2>&1
     # sysupgrade reboots on success; reaching here means it failed.
