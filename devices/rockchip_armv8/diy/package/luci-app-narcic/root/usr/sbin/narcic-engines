@@ -635,7 +635,7 @@ link_to_xray(){
        outbounds:[{tag:"proxy",protocol:"hysteria",
          settings:{version:2,address:$host,port:$hport},
          streamSettings:{network:"hysteria",security:"tls",
-           tlsSettings:{serverName:$sni,allowInsecure:($insecure=="1")},
+           tlsSettings:{serverName:$sni},
            hysteriaSettings:{version:2,auth:$pass}}},
         {tag:"direct",protocol:"freedom"}]}' >"$_out" ;;
   anytls)
