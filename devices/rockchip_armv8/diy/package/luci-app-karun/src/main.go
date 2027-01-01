@@ -28,13 +28,48 @@ import (
 //   - transports auto-probed, first working one wins
 
 type Config struct {
-	Transports []string `json:"transports"` // e.g. tls://host:443 ws://host:80 socks5://127.0.0.1:1080 http://.. direct
+	Transports []string `json:"transports"`
 	SNI        string   `json:"sni"`
 	Insecure   bool     `json:"insecure"`
 	SocksListen string  `json:"socks_listen"`
-	TUN        string   `json:"tun"` // interface name, "" = off
+	TUN        string   `json:"tun"`
 	ProbeAddr  string   `json:"probe_addr"`
 	WarpState  string   `json:"warp_state"`
+	// Aether-style options (original Karun implementation)
+	Mode         string `json:"mode"`          // auto|masque|wireguard|gool|gool-foreign|warp-in-warp|masque-in-masque|wg-over-masque
+	Transport    string `json:"transport"`     // h3|h2
+	HandshakeVia string `json:"handshake_via"` // direct|masque|warp|psiphon|tor
+	H2Peer       string `json:"h2_peer"`
+	DataCheck    bool   `json:"data_check"`
+	ValidateSecs int    `json:"validate_secs"`
+	StartupSecs  int    `json:"startup_secs"`
+	ReconnectSecs int   `json:"reconnect_secs"`
+	DNS          string `json:"dns"`
+	SNIMode      string `json:"sni_mode"` // free|auto
+	Fragment     bool   `json:"fragment"`
+	FragmentSize int    `json:"fragment_size"`  // 8-16
+	FragmentDelay int   `json:"fragment_delay"` // 2-10 ms
+	ECH          string `json:"ech"`            // off|auto|manual
+	ECHDomain    string `json:"ech_domain"`
+	ECHDNS       string `json:"ech_dns"`
+	ECHGrease    bool   `json:"ech_grease"`
+	Scan         string `json:"scan"` // turbo|balanced|thorough|verified|ironclad
+	IPVersion    string `json:"ip_version"` // v4|v6|both
+	Noize        string `json:"noize"`      // off|light|medium|heavy|burst|stealth
+	Opener       string `json:"opener"`     // auto|stun|quic-v2|off
+	Fingerprint  string `json:"fingerprint"` // chrome|firefox|safari|edge|random
+	Endpoint     string `json:"endpoint"`
+	GoolEndpoint string `json:"gool_endpoint"`
+	ExitLoc      string `json:"exit_loc"` // auto|NL|GB|FI|US|DE|FR|...
+	NAT64        string `json:"nat64"`    // off|NL|GB|FI|US
+	CarrierProfile string `json:"carrier_profile"`
+	PsiphonTick  bool   `json:"psiphon_tick"`
+	PsiphonMode  string `json:"psiphon_mode"` // chain|reverse|only
+	TorTick      bool   `json:"tor_tick"`
+	TorMode      string `json:"tor_mode"` // chain|reverse|only
+	ZeroTrustJWT string `json:"zerotrust_jwt"`
+	LanBypass    bool   `json:"lan_bypass"`
+	KillSwitch   bool   `json:"kill_switch"`
 }
 
 func loadConfig(path string) Config {
@@ -42,8 +77,30 @@ func loadConfig(path string) Config {
 	if b, err := os.ReadFile(path); err == nil {
 		json.Unmarshal(b, &cfg)
 	}
+	switch cfg.Mode {
+	case "masque":
+		cfg.Transports = []string{"masque"}
+	case "wireguard":
+		cfg.Transports = []string{"warp"}
+	case "gool", "warp-in-warp":
+		cfg.Transports = []string{"gool"}
+	case "gool-foreign":
+		cfg.Transports = []string{"gool", "masque"}
+	case "masque-in-masque":
+		cfg.Transports = []string{"masque-in-masque"}
+	case "wg-over-masque":
+		cfg.Transports = []string{"wg-masque"}
+	case "auto":
+		cfg.Transports = []string{"masque", "warp", "gool", "wg-masque", "xray", "psiphon", "tor", "direct"}
+	}
+	if cfg.PsiphonTick && cfg.PsiphonMode == "only" {
+		cfg.Transports = []string{"psiphon"}
+	}
+	if cfg.TorTick && cfg.TorMode == "only" {
+		cfg.Transports = []string{"tor"}
+	}
 	if len(cfg.Transports) == 0 {
-		cfg.Transports = []string{"warp", "direct"}
+		cfg.Transports = []string{"masque", "warp", "direct"}
 	}
 	return cfg
 }
@@ -51,7 +108,22 @@ func loadConfig(path string) Config {
 func makeDialer(spec string, cfg Config) (Dialer, error) {
 	switch {
 	case spec == "warp":
-		return &warpDialer{statePath: cfg.WarpState}, nil
+		return &warpDialer{statePath: cfg.WarpState, cfg: cfg}, nil
+	case spec == "masque" || strings.HasPrefix(spec, "masque://"):
+		return masqueTransportCfg(cfg), nil
+	case spec == "gool":
+		// Warp-in-Warp: inner WARP (own account) inside outer WARP.
+		return &warpDialer{statePath: "/etc/karun-gool.json", label: "gool",
+			outer: &warpDialer{statePath: cfg.WarpState, cfg: cfg}, cfg: cfg}, nil
+	case spec == "masque-in-masque":
+		return &warpDialer{statePath: "/etc/karun-mim.json", label: "masque-in-masque",
+			outer: masqueTransportCfg(cfg), cfg: cfg}, nil
+	case spec == "tor":
+		return torTransport(), nil
+	case spec == "wg-masque":
+		// WireGuard (WARP account) carried inside MASQUE CONNECT-IP.
+		return &warpDialer{statePath: "/etc/karun-wg-masque.json", label: "wg-masque",
+			outer: masqueTransportCfg(cfg), cfg: cfg}, nil
 	case spec == "xray" || strings.HasPrefix(spec, "xray://"):
 		return xrayTransport(strings.TrimPrefix(spec, "xray://")), nil
 	case spec == "psiphon" || strings.HasPrefix(spec, "psiphon://"):

@@ -131,3 +131,80 @@ func psiphonTransport(cfgPath string) Dialer {
 		args: []string{"-config", cfgPath}, socks: "127.0.0.1:10809",
 	}
 }
+
+// MASQUE: Cloudflare WARP CONNECT-IP over HTTP/3 (RFC 9484), via the
+// bundled usque core (/usr/bin/usque, upstream binary like Xray).
+// Karun registers a MASQUE device on first use and runs its SOCKS5
+// (TCP+UDP) on 127.0.0.1:1822. Original Karun integration code.
+func masqueTransport(cfgPath string) Dialer {
+	if cfgPath == "" {
+		cfgPath = "/etc/karun-masque.json"
+	}
+	return &externalSocks{
+		name: "masque", bin: "/usr/bin/usque",
+		args:  []string{"-c", cfgPath, "socks", "-b", "127.0.0.1", "-p", "1822"},
+		socks: "127.0.0.1:1822",
+		prepare: func() error {
+			if _, err := os.Stat(cfgPath); err == nil {
+				return nil
+			}
+			cmd := exec.Command("/usr/bin/usque", "-c", cfgPath, "register")
+			cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+			if err := cmd.Run(); err != nil {
+				return fmt.Errorf("masque register: %w", err)
+			}
+			return nil
+		},
+	}
+}
+
+// Tor: external tor daemon (/usr/bin/tor) with generated torrc,
+// SOCKS5 on 127.0.0.1:1820. Tor carries TCP only; UDP fails loudly
+// in probe (DNS over TCP), never silently.
+func torTransport() Dialer {
+	torrc := "/tmp/karun-torrc"
+	return &externalSocks{
+		name: "tor", bin: "/usr/bin/tor",
+		args:  []string{"-f", torrc},
+		socks: "127.0.0.1:1820",
+		prepare: func() error {
+			os.MkdirAll("/tmp/karun-tor", 0700)
+			return os.WriteFile(torrc, []byte(
+				"SocksPort 127.0.0.1:1820\nDataDirectory /tmp/karun-tor\nLog notice stdout\n"), 0600)
+		},
+	}
+}
+
+func masqueTransportCfg(cfg Config) Dialer {
+	sni := cfg.SNI
+	if cfg.SNIMode == "auto" || sni == "" {
+		sni = sniAutoList[0]
+	}
+	args := []string{"-c", "/etc/karun-masque.json", "socks",
+		"-b", "127.0.0.1", "-p", "1822", "-s", sni}
+	if cfg.IPVersion == "v6" {
+		args = append(args, "-6")
+	}
+	if cfg.DNS != "" {
+		args = append(args, "-d", cfg.DNS)
+	}
+	return &externalSocks{
+		name: "masque", bin: "/usr/bin/usque",
+		args: args, socks: "127.0.0.1:1822",
+		prepare: func() error {
+			if _, err := os.Stat("/etc/karun-masque.json"); err == nil {
+				return nil
+			}
+			reg := []string{"-c", "/etc/karun-masque.json", "register", "-a", "-n", "Karun"}
+			if cfg.ZeroTrustJWT != "" {
+				reg = append(reg, "--jwt", cfg.ZeroTrustJWT)
+			}
+			cmd := exec.Command("/usr/bin/usque", reg...)
+			cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+			if err := cmd.Run(); err != nil {
+				return fmt.Errorf("masque register: %w", err)
+			}
+			return nil
+		},
+	}
+}

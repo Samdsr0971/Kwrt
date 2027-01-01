@@ -805,10 +805,11 @@ function initPanel(root) { try{window.__nordCss=nordCss;}catch(e){}
 			var page = document.createElement('section');
 			page.className = 'page'; page.setAttribute('data-page', 'karun');
 			page.innerHTML = '<div class="card"><div class="card-h"><div><h3>Karun — کارون</h3>'
-				+ '<small>TUN + SOCKS5 (TCP+UDP) · WARP / Xray / Psiphon · MTU 1200 · no silent drops</small></div></div>'
-				+ '<div class="card-b"><p class="note">همه پروتکل‌های TCP/UDP از داخلش رد می‌شن: WireGuard/NordLynx, OpenVPN UDP/TCP, IKEv2 (UDP 500/4500), L2TP, SSTP, Xray. ESP/GRE خام (IPsec بدون NAT-T و PPTP) از تونل TCP/UDP رد نمی‌شن.</p>'
+				+ '<small>TUN + SOCKS5 (TCP+UDP) · MASQUE / WireGuard / gool / Xray / Psiphon / Tor · MTU 1200</small></div></div>'
+				+ '<div class="card-b"><label>Mode <select id="k-mode" class="input"><option value="auto">Auto</option><option value="masque">MASQUE</option><option value="wireguard">WireGuard</option><option value="gool">gool خروج خارجی</option><option value="warp-in-warp">WARP-in-WARP</option><option value="masque-in-masque">MASQUE-in-MASQUE</option><option value="wg-over-masque">WG over MASQUE</option></select></label> <label>Transport <select id="k-transport" class="input"><option value="h3">HTTP/3</option><option value="h2">HTTP/2</option></select></label> <label>Handshake via <select id="k-handshake_via" class="input"><option value="direct">Direct</option><option value="masque">MASQUE</option><option value="warp">WARP</option><option value="psiphon">Psiphon</option><option value="tor">Tor</option></select></label> <label>Scan <select id="k-scan" class="input"><option value="turbo">Turbo</option><option value="balanced">Balanced</option><option value="thorough">Thorough</option><option value="verified">Verified</option><option value="ironclad">Ironclad</option></select></label> <label>IP <select id="k-ip_version" class="input"><option value="both">IPv4+IPv6</option><option value="v4">IPv4</option><option value="v6">IPv6</option></select></label> <label>Noize <select id="k-noize" class="input"><option value="off">Off</option><option value="light">Light</option><option value="medium">Medium</option><option value="heavy">Heavy</option><option value="burst">Burst</option><option value="stealth">Stealth</option></select></label> <label>Opener <select id="k-opener" class="input"><option value="auto">Auto</option><option value="stun">STUN</option><option value="quic-v2">QUICv2</option><option value="off">Off</option></select></label> <label>TLS fingerprint <select id="k-fingerprint" class="input"><option value="chrome">Chrome</option><option value="firefox">Firefox</option><option value="safari">Safari</option><option value="edge">Edge</option><option value="random">Random</option></select></label> <label>ECH <select id="k-ech" class="input"><option value="auto">Auto</option><option value="off">Off</option><option value="manual">Manual</option></select></label> <label>Exit location <select id="k-exit_loc" class="input"><option value="auto">Auto (non-IR)</option><option value="NL">NL</option><option value="GB">GB</option><option value="FI">FI</option><option value="US">US</option><option value="DE">DE</option><option value="FR">FR</option></select></label> <label>NAT64 <select id="k-nat64" class="input"><option value="off">Off</option><option value="NL">NL</option><option value="GB">GB</option><option value="FI">FI</option><option value="US">US</option></select></label> <label>Psiphon mode <select id="k-psiphon_mode" class="input"><option value="chain">Chain</option><option value="reverse">Reverse</option><option value="only">Only</option></select></label> <label>Tor mode <select id="k-tor_mode" class="input"><option value="chain">Chain</option><option value="reverse">Reverse</option><option value="only">Only</option></select></label> <label>SNI <input id="k-sni" class="input" value="chatgpt.com"></label> <label>Endpoint <input id="k-endpoint" class="input" value="162.159.199.2:8095"></label> <label>DNS <input id="k-dns" class="input" value="1.1.1.1"></label> <label>Carrier Profile <input id="k-carrier_profile" class="input" value="default"></label> <label>Fragment size <input id="k-fragment_size" type="number" min="8" max="16" value="12" class="input"></label> <label>Fragment delay <input id="k-fragment_delay" type="number" min="2" max="10" value="5" class="input"></label> <label><input id="k-fragment" type="checkbox" checked> Fragment</label> <label><input id="k-psiphon_tick" type="checkbox"> Psiphon</label> <label><input id="k-tor_tick" type="checkbox"> Tor</label> <label><input id="k-data_check" type="checkbox" checked> Data check</label> <label><input id="k-lan_bypass" type="checkbox" checked> LAN bypass</label> <label><input id="k-kill_switch" type="checkbox"> Kill switch</label>'
+				+ '<div><button class="btn" id="karun-save-btn" type="button">Save</button> '
 				+ '<button class="btn" id="karun-status-btn" type="button">Status</button> '
-				+ '<button class="btn" id="karun-probe-btn" type="button">Probe</button>'
+				+ '<button class="btn" id="karun-probe-btn" type="button">Probe</button></div>'
 				+ '<pre id="karun-out" dir="ltr" style="white-space:pre-wrap"></pre></div></div>';
 			if (content) content.appendChild(page);
 			function karunRun(args) {
@@ -819,6 +820,21 @@ function initPanel(root) { try{window.__nordCss=nordCss;}catch(e){}
 			}
 			page.querySelector('#karun-status-btn').addEventListener('click', function() { karunRun(['status']); });
 			page.querySelector('#karun-probe-btn').addEventListener('click', function() { karunRun(['probe']); });
+			page.querySelector('#karun-save-btn').addEventListener('click', function() {
+				var cfg = { transports: [], socks_listen: '0.0.0.0:1819', probe_addr: '1.1.1.1:53', warp_state: '/etc/karun-warp.json' };
+				['mode','transport','handshake_via','scan','ip_version','noize','opener','fingerprint','ech','exit_loc','nat64','psiphon_mode','tor_mode','sni','endpoint','dns','carrier_profile'].forEach(function(k) {
+					var el = page.querySelector('#k-' + k); if (el) cfg[k] = el.value;
+				});
+				cfg.fragment_size = parseInt(page.querySelector('#k-fragment_size').value, 10) || 12;
+				cfg.fragment_delay = parseInt(page.querySelector('#k-fragment_delay').value, 10) || 5;
+				['fragment','psiphon_tick','tor_tick','data_check','lan_bypass','kill_switch'].forEach(function(k) {
+					cfg[k] = page.querySelector('#k-' + k).checked;
+				});
+				var out = page.querySelector('#karun-out');
+				fs.write('/etc/karun.json', JSON.stringify(cfg)).then(function() {
+					out.textContent = 'Karun settings saved';
+				}).catch(function(e) { out.textContent = '' + e; });
+			});
 			b.addEventListener('click', function() {
 				document.querySelectorAll('.nav-btn').forEach(function(x) { x.classList.toggle('on', x === b); });
 				document.querySelectorAll('.page').forEach(function(pg) { pg.classList.toggle('on', pg.getAttribute('data-page') === 'karun'); });

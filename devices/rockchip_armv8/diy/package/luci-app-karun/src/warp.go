@@ -149,13 +149,73 @@ type warpDialer struct {
 	dev       *device.Device
 	endpoint  string
 	addrV4    string
+	outer     Dialer // gool / wg-over-masque: inner WG inside outer tunnel
+	label     string
+	cfg       Config
 }
 
-func (w *warpDialer) Name() string {
-	if w.endpoint != "" {
-		return "warp(" + w.endpoint + ")"
+// packetBind is a WireGuard conn.Bind over a single PacketConn
+// (used for gool: inner WG packets ride the outer tunnel's UDP).
+type packetBind struct {
+	pc net.PacketConn
+}
+
+func (b *packetBind) Open(port uint16) ([]conn.ReceiveFunc, uint16, error) {
+	fn := func(packets [][]byte, sizes []int, eps []conn.Endpoint) (int, error) {
+		n, addr, err := b.pc.ReadFrom(packets[0])
+		if err != nil {
+			return 0, err
+		}
+		sizes[0] = n
+		eps[0] = &packetEndpoint{addr: addr}
+		return 1, nil
 	}
-	return "warp"
+	return []conn.ReceiveFunc{fn}, 0, nil
+}
+func (b *packetBind) Close() error              { return b.pc.Close() }
+func (b *packetBind) SetMark(mark uint32) error { return nil }
+func (b *packetBind) BatchSize() int            { return 1 }
+func (b *packetBind) ParseEndpoint(s string) (conn.Endpoint, error) {
+	a, err := net.ResolveUDPAddr("udp", s)
+	if err != nil {
+		return nil, err
+	}
+	return &packetEndpoint{addr: a}, nil
+}
+func (b *packetBind) Send(bufs [][]byte, ep conn.Endpoint) error {
+	for _, p := range bufs {
+		if _, err := b.pc.WriteTo(p, ep.(*packetEndpoint).addr); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type packetEndpoint struct{ addr net.Addr }
+
+func (e *packetEndpoint) ClearSrc()           {}
+func (e *packetEndpoint) SrcToString() string { return "" }
+func (e *packetEndpoint) DstToString() string { return e.addr.String() }
+func (e *packetEndpoint) DstToBytes() []byte  { return []byte(e.addr.String()) }
+func (e *packetEndpoint) DstIP() netip.Addr {
+	if a, ok := e.addr.(*net.UDPAddr); ok {
+		if ip, ok := netip.AddrFromSlice(a.IP); ok {
+			return ip
+		}
+	}
+	return netip.Addr{}
+}
+func (e *packetEndpoint) SrcIP() netip.Addr { return netip.Addr{} }
+
+func (w *warpDialer) Name() string {
+	name := w.label
+	if name == "" {
+		name = "warp"
+	}
+	if w.endpoint != "" {
+		return name + "(" + w.endpoint + ")"
+	}
+	return name
 }
 
 func (w *warpDialer) connect() (*netstack.Net, error) {
@@ -192,7 +252,15 @@ func (w *warpDialer) connect() (*netstack.Net, error) {
 				ep = net.JoinHostPort(ips[0].String(), port)
 			}
 		}
-		dev := device.NewDevice(tunDev, &reservedBind{conn.NewDefaultBind(), st.Reserved},
+		var bind conn.Bind = conn.NewDefaultBind()
+		if w.outer != nil {
+			pc, err := w.outer.DialUDP()
+			if err != nil {
+				return nil, fmt.Errorf("gool outer: %w", err)
+			}
+			bind = &packetBind{pc: pc}
+		}
+		dev := device.NewDevice(tunDev, &reservedBind{bind, st.Reserved},
 			device.NewLogger(device.LogLevelError, "karun-warp: "))
 		ipc := fmt.Sprintf("private_key=%s\npublic_key=%s\nendpoint=%s\nallowed_ip=0.0.0.0/0\nallowed_ip=::/0\npersistent_keepalive_interval=25\n",
 			hex.EncodeToString(priv), hex.EncodeToString(peer), ep)
@@ -201,13 +269,22 @@ func (w *warpDialer) connect() (*netstack.Net, error) {
 			lastErr = err
 			continue
 		}
+		if w.cfg.Opener != "" && w.cfg.Opener != "off" || w.cfg.Noize != "" && w.cfg.Noize != "off" {
+			if ua, err := net.ResolveUDPAddr("udp", ep); err == nil {
+				if pc, err := net.ListenUDP("udp", nil); err == nil {
+					sendOpener(w.cfg.Opener, pc, ua)
+					sendNoize(w.cfg.Noize, pc, ua)
+					pc.Close()
+				}
+			}
+		}
 		if err := dev.Up(); err != nil {
 			dev.Close()
 			lastErr = err
 			continue
 		}
 		// endpoint scan/probe: TCP to 1.1.1.1:53 through the tunnel
-		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), scanFor(w.cfg.Scan).Timeout*2)
 		c, err := tnet.DialContext(ctx, "tcp", "1.1.1.1:53")
 		cancel()
 		if err != nil {
