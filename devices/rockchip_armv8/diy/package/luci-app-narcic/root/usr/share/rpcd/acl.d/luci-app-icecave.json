@@ -1,0 +1,61 @@
+{
+  "luci-app-icecave": {
+    "description": "IceCave",
+    "read": {
+      "file": {
+        "/etc/icecave.json": [
+          "read"
+        ],
+        "/usr/bin/icecave": [
+          "exec"
+        ],
+        "/usr/sbin/narcic-ctl": [
+          "exec"
+        ],
+        "/tmp/icecave-scan.log": [
+          "read"
+        ],
+        "/tmp/icecave.log": [
+          "read"
+        ],
+        "/usr/sbin/icecave-dash *": [
+          "exec"
+        ]
+      },
+      "ubus": {
+        "file": [
+          "exec",
+          "read"
+        ],
+        "luci": [
+          "getFeatures"
+        ]
+      }
+    },
+    "write": {
+      "file": {
+        "/etc/icecave.json": [
+          "write"
+        ],
+        "/usr/bin/icecave": [
+          "exec"
+        ],
+        "/usr/sbin/narcic-ctl": [
+          "exec"
+        ],
+        "/usr/sbin/icecave-dash *": [
+          "exec"
+        ]
+      },
+      "ubus": {
+        "file": [
+          "exec",
+          "write"
+        ],
+        "luci": [
+          "getFeatures"
+        ]
+      }
+    }
+  }
+}

@@ -1,0 +1,1 @@
+{"admin/services/narcic/icecave": {"action": {"path": "icecave/main-v5", "type": "view"}, "depends": {"acl": ["luci-app-icecave"]}, "order": 65, "title": "IceCave"}}

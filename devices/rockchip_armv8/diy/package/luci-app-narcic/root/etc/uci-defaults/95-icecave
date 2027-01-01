@@ -1,0 +1,8 @@
+#!/bin/sh
+# IceCave: default config only if absent (never overwrite user settings),
+# and preserve IceCave config/identities across online sysupgrade.
+[ -f /etc/icecave.json ] || { cp /usr/share/icecave/icecave.json.default /etc/icecave.json; chmod 600 /etc/icecave.json; }
+for p in /etc/icecave.json /etc/icecave-masque.json /etc/icecave-gool.json /etc/icecave-warp.json /etc/icecave-mim.json /etc/icecave-wg-masque.json /etc/narcic/icecave-singbox.json; do
+  grep -qx "$p" /etc/sysupgrade.conf 2>/dev/null || echo "$p" >> /etc/sysupgrade.conf
+done
+exit 0

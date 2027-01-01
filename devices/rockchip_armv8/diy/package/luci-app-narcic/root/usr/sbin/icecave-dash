@@ -1,0 +1,189 @@
+#!/bin/sh
+# IceCave dashboard backend for Narcic Gateway (dashboard-v246).
+# narcic-ctl does not know IceCave ("bad engine"), so the dashboard
+# calls this helper for IceCave connect/disconnect/status instead.
+# Manual connect only: no init script, no rc.d link, auto_connect
+# stays false, narcic.main.enabled is never set (no boot connect).
+# Routing mirrors the Aether chain: sing-box (TCP redirect 12345,
+# DNS 5353/5354, TUN for UDP) with SOCKS outbound 127.0.0.1:1818 (dedicated, Aether keeps 1819),
+# which is IceCave MASQUE. UDP is marked into the TUN, never rejected.
+STATE=/tmp/icecave-dash.state
+LOG=/tmp/icecave-dash.log
+SINGCFG=/etc/narcic/icecave-singbox.json
+SINGPID=/tmp/icecave-singbox.pid
+MARK=0x1c9
+SOCKSPORT=1818
+TUNDEV=icecave-udp
+TABLE=199
+ENDPOINT="162.159.199.2:8095"
+
+log() { echo "$(date '+%Y-%m-%d %H:%M:%S') [icecave-dash] $*" >> "$LOG"; echo "$(date '+%Y-%m-%d %H:%M:%S') [INFO] [icecave] $*" >> /etc/narcic/narcic.log 2>/dev/null; }
+set_state() { # pct state msg exit_ip exit_loc
+	printf "pct=%s\nstate=%s\nmsg='%s'\nexit_ip=%s\nexit_loc=%s\nsince=%s\n" "$1" "$2" "$3" "$4" "$5" "$(date +%s)" > "$STATE"
+}
+get_state() { [ -f "$STATE" ] && . "$STATE"; }
+
+ice_running() { pidof icecave >/dev/null 2>&1; }
+sing_running() { [ -f "$SINGPID" ] && kill -0 "$(cat "$SINGPID" 2>/dev/null)" 2>/dev/null; }
+routed() { nft list table inet icecave_dash >/dev/null 2>&1; }
+
+status_json() {
+	get_state
+	en=0; [ "$state" = "ok" ] && ice_running && sing_running && routed && en=1
+	[ "$state" = "ok" ] && [ "$en" = "0" ] && state=error msg="IceCave routing down"
+	now=$(date +%s); up=0; [ "$en" = "1" ] && [ -n "$since" ] && up=$((now-since))
+	dl=$(cat /sys/class/net/br-lan/statistics/rx_bytes 2>/dev/null || echo 0)
+	ul=$(cat /sys/class/net/br-lan/statistics/tx_bytes 2>/dev/null || echo 0)
+	sel=0; [ "$(uci -q get narcic.main.dashboard_engine)" = "icecave" ] && sel=1
+	printf '{"selected":%s,"enabled":%s,"connect_state":"%s","connect_pct":%s,"connect_msg":"%s","engine":"icecave","profile":"icecave","dashboard_engine":"icecave","wan_ip":"%s","exit_ip":"%s","exit_loc":"%s","exit_city":"","exit_org":"Cloudflare WARP","uptime_s":%s,"dl_bytes":%s,"ul_bytes":%s,"engines":{"icecave":%s},"selection":{"engine":"icecave","name":"IceCave","protocol":"MASQUE","country":"Auto","country_code":"","server":"%s","chain":false,"carrier":""}}\n' \
+		"$sel" "$en" "${state:-idle}" "${pct:-0}" "${msg:-}" "$(ip -4 -o addr show eth0 2>/dev/null | awk '{print $4}' | cut -d/ -f1)" "${exit_ip:-}" "${exit_loc:-}" "$up" "$dl" "$ul" "$en" "$ENDPOINT"
+}
+
+apply_routing() {
+	# sing-box config: same shape as the Aether chain config, outbound
+	# renamed to icecave (SOCKS 127.0.0.1:1818 = IceCave MASQUE; Aether keeps 1819).
+	jq --argjson sp "$SOCKSPORT" '(.outbounds[] | select(.tag=="aether") | .tag) = "icecave"
+	    | (.outbounds[] | select(.tag=="icecave") | .server_port) = $sp
+	    | (.dns.servers[] | select(.detour=="aether") | .detour) = "icecave"
+	    | .route.final = "icecave"
+	    | .inbounds = [.inbounds[] | if .type=="tun" then .interface_name="icecave-udp" | .address=["172.19.0.5/30"] else . end]' \
+		/etc/narcic/singbox.json > "$SINGCFG.tmp" && mv "$SINGCFG.tmp" "$SINGCFG"
+	sing-box check -c "$SINGCFG" >>"$LOG" 2>&1 || return 1
+	if sing_running; then kill "$(cat "$SINGPID")" 2>/dev/null; sleep 1; fi
+	sing-box run -c "$SINGCFG" >> /tmp/icecave-singbox.log 2>&1 &
+	echo $! > "$SINGPID"
+	i=0; while [ $i -lt 30 ]; do
+		 netstat -tln 2>/dev/null | grep -q ':12345' && ip link show $TUNDEV >/dev/null 2>&1 && break
+		sleep 1; i=$((i+1))
+	done
+	ip link show $TUNDEV >/dev/null 2>&1 || { log "IceCave TUN $TUNDEV did not come up"; return 1; }
+	sing_running || { log "IceCave sing-box died during startup"; return 1; }
+	nft delete table inet icecave_dash 2>/dev/null
+	nft -f - <<EOF
+table inet icecave_dash {
+	chain prerouting {
+		type nat hook prerouting priority dstnat - 5; policy accept;
+		iifname != "br-lan" return
+		ip daddr { 10.0.0.0/24, 192.168.0.0/16, 172.16.0.0/12, 127.0.0.0/8, 224.0.0.0/4, 255.255.255.255 } return
+		udp dport 53 counter redirect to :5353
+		tcp dport 53 counter redirect to :5354
+		meta l4proto tcp counter redirect to :12345
+	}
+	chain forward {
+		type filter hook forward priority -10; policy accept;
+		iifname "br-lan" oifname "$TUNDEV" counter accept
+		iifname "$TUNDEV" oifname "br-lan" counter accept
+	}
+	chain udp_mark {
+		type filter hook prerouting priority mangle; policy accept;
+		iifname != "br-lan" return
+		ip daddr { 10.0.0.0/24, 192.168.0.0/16, 172.16.0.0/12, 127.0.0.0/8, 224.0.0.0/4, 255.255.255.255 } return
+		udp dport { 53, 67, 68 } return
+		meta l4proto udp counter meta mark set $MARK
+	}
+}
+EOF
+	# fw4 forward policy is drop and a separate base chain accept does
+	# not stop it: LAN<->icecave0 must be accepted inside fw4 itself.
+	nft list chain inet fw4 forward 2>/dev/null | grep -q "oifname \"$TUNDEV\"" || nft insert rule inet fw4 forward iifname "br-lan" oifname "$TUNDEV" counter accept
+	nft list chain inet fw4 forward 2>/dev/null | grep -q "iifname \"$TUNDEV\"" || nft insert rule inet fw4 forward iifname "$TUNDEV" oifname "br-lan" counter accept
+	ip rule del fwmark $MARK table $TABLE 2>/dev/null
+	ip rule add fwmark $MARK table $TABLE priority 100
+	ip route replace default dev $TUNDEV table $TABLE
+	# Board DNS through sing-box/IceCave too (like Aether routing);
+	# previous value saved for disconnect restore.
+	if [ ! -f /tmp/icecave-dns-prev ]; then
+		uci -q get dhcp.@dnsmasq[0].server > /tmp/icecave-dns-prev 2>/dev/null || echo "" > /tmp/icecave-dns-prev
+		uci -q get dhcp.@dnsmasq[0].noresolv > /tmp/icecave-dns-prev-noresolv 2>/dev/null || echo "" > /tmp/icecave-dns-prev-noresolv
+	fi
+	uci -q delete dhcp.@dnsmasq[0].server; uci add_list dhcp.@dnsmasq[0].server='127.0.0.1#5353'
+	uci set dhcp.@dnsmasq[0].noresolv='1'
+	uci commit dhcp
+	/etc/init.d/dnsmasq reload >/dev/null 2>&1 || kill -HUP "$(pidof dnsmasq)" 2>/dev/null
+	log "LAN routing on: TCP->12345 DNS->5353 UDP mark $MARK -> $TUNDEV TUN -> IceCave SOCKS $SOCKSPORT"
+}
+
+remove_routing() {
+	nft delete table inet icecave_dash 2>/dev/null
+	for h in $(nft -a list chain inet fw4 forward 2>/dev/null | grep -E "$TUNDEV|icecave0" | sed -n 's/.*handle \([0-9]*\).*/\1/p'); do nft delete rule inet fw4 forward handle $h 2>/dev/null; done
+	ip rule del fwmark $MARK table $TABLE 2>/dev/null
+	ip route flush table $TABLE 2>/dev/null
+	if sing_running; then kill "$(cat "$SINGPID")" 2>/dev/null; fi
+	rm -f "$SINGPID"
+	if [ -f /tmp/icecave-dns-prev ]; then
+		prev=$(cat /tmp/icecave-dns-prev); prevnr=$(cat /tmp/icecave-dns-prev-noresolv 2>/dev/null)
+		uci -q delete dhcp.@dnsmasq[0].server; [ -n "$prev" ] && uci add_list dhcp.@dnsmasq[0].server="$prev"
+		if [ -n "$prevnr" ]; then uci set dhcp.@dnsmasq[0].noresolv="$prevnr"; else uci -q delete dhcp.@dnsmasq[0].noresolv; fi
+		uci commit dhcp; rm -f /tmp/icecave-dns-prev /tmp/icecave-dns-prev-noresolv
+		/etc/init.d/dnsmasq reload >/dev/null 2>&1 || kill -HUP "$(pidof dnsmasq)" 2>/dev/null
+	fi
+	log "LAN routing off, dnsmasq upstream restored"
+}
+
+connect() {
+	if ! mkdir /tmp/icecave-dash.lockdir 2>/dev/null; then log "connect already running"; return 0; fi
+	trap 'rmdir /tmp/icecave-dash.lockdir 2>/dev/null' EXIT INT TERM
+	if [ "$(uci -q get narcic.main.enabled)" = "1" ]; then
+		set_state 0 error "IceCave: another Narcic engine is connected; disconnect it first" "" ""
+		log "connect refused: narcic main engine enabled"; return 1
+	fi
+	prev=$(uci -q get narcic.main.dashboard_engine)
+	[ -n "$prev" ] && [ "$prev" != "icecave" ] && echo "$prev" > /tmp/icecave-prev-engine
+	set_state 10 connecting "IceCave + MASQUE + Auto: starting engine $ENDPOINT" "" ""
+	log "dashboard connect IceCave+MASQUE+Auto endpoint $ENDPOINT"
+	# Real settings: best scanned endpoint, MASQUE, Auto exit, manual only.
+	jq --arg ep "$ENDPOINT" --arg sl "127.0.0.1:$SOCKSPORT" '.endpoint=$ep | .port=8095 | .mode="masque" | .exit_loc="auto" | .auto_connect=false | .tun="icecave0" | .socks_listen=$sl' \
+		/etc/icecave.json > /tmp/icecave.json.tmp && mv /tmp/icecave.json.tmp /etc/icecave.json
+	# Restart engine so endpoint/settings really apply (old usque may
+	# hold 1822 with the previous endpoint).
+	set_state 25 connecting "IceCave + MASQUE + Auto: engine restart, endpoint $ENDPOINT" "" ""
+	icecave disconnect >/dev/null 2>&1
+	killall icecave usque 2>/dev/null; sleep 2
+	icecave connect >>"$LOG" 2>&1
+	i=0; ok=""
+	while [ $i -lt 45 ]; do
+		pct=$((30 + i)); [ $pct -gt 70 ] && pct=70
+		set_state $pct connecting "IceCave + MASQUE + Auto: MASQUE handshake $ENDPOINT" "" ""
+		trace=$(curl -s --max-time 8 --socks5-hostname 127.0.0.1:$SOCKSPORT https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null)
+		if echo "$trace" | grep -q '^warp=on'; then ok=1; break; fi
+		sleep 2; i=$((i+1))
+	done
+	if [ -z "$ok" ]; then
+		set_state 0 error "IceCave MASQUE failed: no warp exit via SOCKS $SOCKSPORT (see /tmp/icecave.log)" "" ""
+		log "connect FAILED: no warp exit"; return 1
+	fi
+	exit_ip=$(echo "$trace" | sed -n 's/^ip=//p'); exit_loc=$(echo "$trace" | sed -n 's/^loc=//p')
+	set_state 75 connecting "IceCave + MASQUE + Auto: exit $exit_ip, applying LAN routing" "$exit_ip" "$exit_loc"
+	if ! apply_routing; then
+		set_state 0 error "IceCave sing-box/routing failed (see $LOG)" "$exit_ip" "$exit_loc"
+		remove_routing; return 1
+	fi
+	set_state 92 connecting "IceCave + MASQUE + Auto: verifying YouTube/UDP" "$exit_ip" "$exit_loc"
+	yt=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 --socks5-hostname 127.0.0.1:$SOCKSPORT https://www.youtube.com/generate_204)
+	log "verify exit=$exit_ip loc=$exit_loc youtube204=$yt"
+	uci set narcic.main.dashboard_engine=icecave; uci commit narcic
+	set_state 100 ok "IceCave + MASQUE + Auto connected, exit $exit_ip, YouTube $yt, UDP via IceCave TUN" "$exit_ip" "$exit_loc"
+	log "dashboard connect OK exit=$exit_ip loc=$exit_loc yt=$yt"
+}
+
+disconnect() {
+	set_state 0 idle "IceCave disconnected" "" ""
+	remove_routing
+	icecave disconnect >/dev/null 2>&1
+	killall icecave usque 2>/dev/null
+	if [ -f /tmp/icecave-prev-engine ] && [ "$(uci -q get narcic.main.dashboard_engine)" = "icecave" ]; then
+		uci set narcic.main.dashboard_engine="$(cat /tmp/icecave-prev-engine)"; uci commit narcic
+		rm -f /tmp/icecave-prev-engine
+	fi
+	log "dashboard disconnect done"
+	echo "IceCave disconnected, LAN direct"
+}
+
+case "$1" in
+	select) uci set narcic.main.dashboard_engine=icecave; uci commit narcic; echo "IceCave + MASQUE + Auto selected" ;;
+	connect-bg) set_state 5 connecting "IceCave + MASQUE + Auto: starting" "" ""; ( "$0" connect >>"$LOG" 2>&1 & ) ; echo "IceCave connecting in background" ;;
+	connect) connect ;;
+	disconnect|stop) disconnect ;;
+	status-json) status_json ;;
+	*) echo "usage: icecave-dash connect-bg|connect|disconnect|status-json"; exit 2 ;;
+esac

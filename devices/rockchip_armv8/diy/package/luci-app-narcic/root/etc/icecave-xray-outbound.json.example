@@ -1,0 +1,1 @@
+{"protocol":"vless","settings":{"vnext":[{"address":"YOUR_SERVER","port":443,"users":[{"id":"YOUR_UUID","encryption":"none"}]}]},"streamSettings":{"network":"tcp","security":"tls"}}
