@@ -851,3 +851,46 @@ html[data-rail="pinned"] .nrc2[dir="ltr"] .sidebar{left:var(--rail-w-pinned,0px)
 .nrc2 .page{display:none!important}
 .nrc2 .page.on{display:flex!important}
 .nrc2 img{max-width:100%!important;height:auto!important}
+
+/* 2027-01-01 Reza: wider server/exit box, flag pinned far left, no overlap */
+.nrc2 .exit-box{max-width:min(640px,100%);width:100%;box-sizing:border-box;padding:14px 18px 14px 10px;direction:ltr;text-align:left}
+.nrc2 .exit-box-l1{direction:ltr;justify-content:flex-start}
+.nrc2 .exit-box .exit-flag{margin:0;flex:none;transform:none}
+.nrc2 .exit-box .exit-flag img{display:block;width:64px;height:48px;object-fit:cover;border-radius:6px}
+.nrc2 .exit-box-l2,.nrc2 .exit-box-l3{text-align:left}
+
+/* 2027-01-01 Reza: dashboard flag bigger, still far left, no overlap with text */
+.nrc2 .exit-box{max-width:min(780px,100%)!important;padding:16px 20px 16px 12px!important}
+.nrc2 .exit-box-l1{gap:18px!important;align-items:center!important}
+.nrc2 .exit-box .exit-flag{margin:0!important;flex:none!important;transform:none!important}
+.nrc2 .exit-box .exit-flag img{display:block!important;width:120px!important;height:90px!important;max-width:120px!important;object-fit:cover!important;border-radius:8px!important}
+
+
+/* 2027-01-01 Reza photo: native select dropdown options were black with dark
+   unreadable text (Nord protocol drawer). Options get explicit readable
+   colours matching the closed select; nothing else restyled. */
+.nrc2 select option,.nrc2 select optgroup{background-color:#ffffff;color:#182430}
+.nrc2 select option:checked{background:#1769e0 linear-gradient(0deg,#1769e0 0%,#1769e0 100%);color:#ffffff}
+.nrc2[data-theme="light"] .nordapp select,.nrc2[data-theme="light"] .wsapp select,.nrc2[data-theme="light"] .ltapp select{color-scheme:light}
+.nrc2[data-theme="dark"] select option,.nrc2[data-theme="dark"] select optgroup{background-color:#101823;color:#e8eff7}
+.nrc2[data-theme="dark"] select option:checked{background:#1769e0 linear-gradient(0deg,#1769e0 0%,#1769e0 100%);color:#ffffff}
+.nrc2[data-theme="dark"] .nordapp select,.nrc2[data-theme="dark"] .wsapp select,.nrc2[data-theme="dark"] .ltapp select{color-scheme:dark}
+
+/* 2027-01-01 Reza: day/light mode native dropdown popup was black with
+   pale-blue unreadable text (injected Nord/Windscribe/Lantern styles load
+   after this file and win on equal specificity). Light theme only: every
+   select + option is light with dark readable text. Dark theme untouched. */
+.nrc2[data-theme="light"] select,.nrc2[data-theme="light"] .nordapp select,.nrc2[data-theme="light"] .wsapp select,.nrc2[data-theme="light"] .ltapp select,.nrc2[data-theme="light"] .nord-capsule select{color-scheme:light !important;background-color:#ffffff !important;color:#182430 !important;-webkit-text-fill-color:#182430 !important}
+.nrc2[data-theme="light"] select option,.nrc2[data-theme="light"] select optgroup,.nrc2[data-theme="light"] .nordapp select option,.nrc2[data-theme="light"] .wsapp select option,.nrc2[data-theme="light"] .ltapp select option,.nrc2[data-theme="light"] .nord-capsule select option{background-color:#ffffff !important;color:#182430 !important}
+.nrc2[data-theme="light"] select option:checked{background:#1769e0 linear-gradient(0deg,#1769e0 0%,#1769e0 100%) !important;color:#ffffff !important}
+
+/* Panel themes (Settings > تم) — skins only recolour variables;
+   dark/light mode and all function stay exactly as before. */
+.nrc2[data-skin="ocean"][data-theme="dark"]{--accent:#4da3ff;--accent-strong:#1f7ae0;--accent-soft:rgba(77,163,255,.13);--accent-line:rgba(77,163,255,.38);--bg:#08111d;--surface:#0e1a2b;--surface-2:#0a1523;--surface-3:#15263c;--border:#1d3350;--border-2:#2a4a73;--map-dot:rgba(77,163,255,.34);--map-bg:rgba(77,163,255,.05)}
+.nrc2[data-skin="ocean"][data-theme="light"]{--accent:#1464c8;--accent-strong:#0f53a8;--accent-soft:rgba(20,100,200,.1);--accent-line:rgba(20,100,200,.3);--bg:#eaf2fb;--map-dot:rgba(20,100,200,.3);--map-bg:rgba(20,100,200,.05)}
+.nrc2[data-skin="violet"][data-theme="dark"]{--accent:#b388ff;--accent-strong:#7c4dff;--accent-soft:rgba(179,136,255,.14);--accent-line:rgba(179,136,255,.4);--bg:#100a1d;--surface:#1a1230;--surface-2:#140e26;--surface-3:#251a42;--border:#322257;--border-2:#46317a;--map-dot:rgba(179,136,255,.34);--map-bg:rgba(179,136,255,.05)}
+.nrc2[data-skin="violet"][data-theme="light"]{--accent:#673ab7;--accent-strong:#512da8;--accent-soft:rgba(103,58,183,.1);--accent-line:rgba(103,58,183,.3);--bg:#f1ebfb;--map-dot:rgba(103,58,183,.3);--map-bg:rgba(103,58,183,.05)}
+.nrc2[data-skin="crimson"][data-theme="dark"]{--accent:#ff6b5e;--accent-strong:#d93025;--accent-soft:rgba(255,107,94,.13);--accent-line:rgba(255,107,94,.38);--bg:#170b0b;--surface:#241111;--surface-2:#1c0e0e;--surface-3:#331818;--border:#4a2222;--border-2:#663030;--map-dot:rgba(255,107,94,.34);--map-bg:rgba(255,107,94,.05)}
+.nrc2[data-skin="crimson"][data-theme="light"]{--accent:#c62828;--accent-strong:#a51f1f;--accent-soft:rgba(198,40,40,.1);--accent-line:rgba(198,40,40,.3);--bg:#fbf0ef;--map-dot:rgba(198,40,40,.3);--map-bg:rgba(198,40,40,.05)}
+.nrc2[data-skin="gold"][data-theme="dark"]{--accent:#f2c94c;--accent-strong:#c49002;--accent-soft:rgba(242,201,76,.13);--accent-line:rgba(242,201,76,.38);--bg:#161106;--surface:#221a0c;--surface-2:#1a1409;--surface-3:#302512;--border:#45351a;--border-2:#5f4a24;--map-dot:rgba(242,201,76,.34);--map-bg:rgba(242,201,76,.05)}
+.nrc2[data-skin="gold"][data-theme="light"]{--accent:#9a7200;--accent-strong:#7d5c00;--accent-soft:rgba(154,114,0,.1);--accent-line:rgba(154,114,0,.3);--bg:#faf4e3;--map-dot:rgba(154,114,0,.3);--map-bg:rgba(154,114,0,.05)}

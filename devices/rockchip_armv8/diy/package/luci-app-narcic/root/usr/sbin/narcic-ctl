@@ -155,7 +155,77 @@ xray_connected(){ port_open && [ -n "$(xray_pid)" ]; }
 ff_connected(){ [ -f /tmp/narcic/ff-active ] && netstat -lnt 2>/dev/null | grep -q '127.0.0.1:1823'; }
 extra_connected(){ [ -s /tmp/narcic/active-engine ] && [ -s /tmp/narcic/active-socks-port ] && netstat -lnt 2>/dev/null | grep -q "127.0.0.1:$(cat /tmp/narcic/active-socks-port)"; }
 connected_any(){ connected || xray_connected || ff_connected || extra_connected; }
-dashboard_engine(){ _e=$(uci_get dashboard_engine); case "$_e" in urnetwork|xray|windscribe|tor|psiphon|auto|firefox|lantern|nordvpn|amneziawg|anytls|xhttp-reality|geph|proton|outline|openconnect|ikev2|openvpn) echo "$_e";; *) echo aether;; esac; }
+dashboard_engine(){ _e=$(uci_get dashboard_engine); case "$_e" in aether|urnetwork|xray|windscribe|tor|psiphon|auto|firefox|lantern|nordvpn|amneziawg|anytls|xhttp-reality|geph|proton|outline|openconnect|ikev2|openvpn) echo "$_e";; *) echo aether;; esac; }
+fast_sleep(){ timeout "$1" sleep 1 2>/dev/null || true; }
+aether_carrier_fingerprint(){
+  printf '%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' \
+    "$(uci_get aether_protocol)" "$(uci_get aether_transport)" "$(uci_get aether_scan)" \
+    "$(uci_get aether_sni)" "$(uci_get aether_opener)" "$(uci_get aether_ip)" \
+    "$(uci_get aether_nat64)" "$(uci_get aether_exit_loc)" "$(uci_get aether_fragment)" \
+    "$(uci_get aether_fragment_size)" "$(uci_get aether_fragment_delay)" "$(uci_get aether_ech)" \
+    "$(uci_get aether_server)" "$(uci_get aether_port)" "$(uci_get aether_dns)" \
+    "$(uci_get aether_fingerprint)" "$(uci_get aether_noize)" \
+    "$(uci_get aether_psiphon_tick)" "$(uci_get aether_psiphon_mode)" "$(uci_get aether_psiphon_region)" \
+    "$(uci_get aether_tor_tick)" "$(uci_get aether_tor_mode)" "$(uci_get aether_tor_region)"
+}
+aether_warm_carrier_ok(){
+  [ "$(uci_get ws_chain)" = 1 ] && [ "$(uci_get ws_carrier)" = aether ] || return 1
+  [ "$(uci_get aether_psiphon_tick)" != 1 ] && [ "$(uci_get aether_tor_tick)" != 1 ] || return 1
+  _ap=$(aether_pid | awk '{print $1}'); [ -n "$_ap" ] && port_open || return 1
+  _fp=$(aether_carrier_fingerprint)
+  if [ -s /tmp/narcic/aether-carrier-fingerprint ]; then
+    [ "$(cat /tmp/narcic/aether-carrier-fingerprint)" = "$_fp" ] || { log_add INFO chain "warm carrier rejected: Aether settings changed since carrier start; cold restart"; return 1; }
+  else
+    _cmd=$(tr '\0' ' ' <"/proc/$_ap/cmdline" 2>/dev/null)
+    case "$_cmd" in *"--bind 127.0.0.1:1819"*) ;; *) return 1;; esac
+    case "$(uci_get aether_protocol)" in
+      masque) _coreproto=masque;; wg) _coreproto=wg;; gool|wiw|wg-over-masque) _coreproto=gool;; mim) _coreproto=mim;; *) return 1;;
+    esac
+    case "$_cmd" in *"--protocol $_coreproto"*) ;; *) return 1;; esac
+    case "$_cmd" in *"--masque-sni $(uci_get aether_sni)"*) ;; *) return 1;; esac
+    case "$_cmd" in *"--scan $(uci_get aether_scan)"*) ;; *) return 1;; esac
+    if [ -n "$(uci_get aether_server)" ]; then
+      case "$_cmd" in *"--peer $(uci_get aether_server):$(uci_get aether_port)"*) ;; *) return 1;; esac
+    fi
+    if [ "$(uci_get aether_ech)" = 1 ]; then
+      case "$_cmd" in *"--ech"*) ;; *) return 1;; esac
+    else
+      case "$_cmd" in *"--ech"*) return 1;; esac
+    fi
+    printf '%s\n' "$_fp" >/tmp/narcic/aether-carrier-fingerprint
+  fi
+  _trace=$(curl -4 -s --max-time 3 --socks5-hostname 127.0.0.1:1819 https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null)
+  _tip=$(printf '%s' "$_trace" | sed -n 's/^ip=//p' | head -1)
+  [ -n "$_tip" ] || { log_add WARN chain "warm carrier rejected: Aether SOCKS did not pass real traffic; cold restart"; return 1; }
+  log_add INFO chain "warm carrier reuse: Aether pid=$_ap already up and passing traffic; skipping carrier restart/routing/diag (Valid fast chain)"
+  return 0
+}
+engine_clean_stop_keep_aether(){
+  ROUTE_KEEP_DNSMASQ=1 ROUTE_FAST=1 routing_down
+  _xp=$(cat /tmp/narcic/xray.pid 2>/dev/null); [ -n "$_xp" ] && kill "$_xp" 2>/dev/null
+  for _pf in openvpn.pid ws-wstunnel.pid; do
+    [ -f "/tmp/narcic/$_pf" ] && kill "$(cat "/tmp/narcic/$_pf")" 2>/dev/null
+  done
+  killall openvpn narcic-wstunnel 2>/dev/null
+  _i=0; while pidof openvpn >/dev/null 2>&1 && [ $_i -lt 10 ]; do fast_sleep 0.1; _i=$((_i+1)); done
+  ip link del narcic-ovpn 2>/dev/null
+  [ -f /tmp/narcic/urnetwork.pid ] && /usr/sbin/narcic-engines stop-urnetwork >/dev/null 2>&1
+  rm -f /tmp/narcic/active-engine /tmp/narcic/xray.pid /tmp/narcic/exit_ip /tmp/narcic/exit_loc /tmp/narcic/since /tmp/narcic/ping_ms /tmp/narcic/wg-active /tmp/narcic/ws-active /tmp/narcic/active-socks-port
+  dns_cache_flush
+  log_add INFO shield "warm clean stop done (${1:-shield}): final engine/routing cleared, Aether carrier kept warm"
+}
+shield_verify_fast(){
+  rm -f /tmp/narcic/verify-exit /tmp/narcic/verify-yt
+  ( exit_ip >/tmp/narcic/verify-exit ) & _vp1=$!
+  ( curl -s -o /dev/null --max-time 6 --socks5-hostname "127.0.0.1:$(active_socks_port)" -w '%{http_code}' https://www.youtube.com/generate_204 >/tmp/narcic/verify-yt 2>/dev/null ) & _vp2=$!
+  wait "$_vp1" 2>/dev/null; wait "$_vp2" 2>/dev/null
+  _vex=$(cat /tmp/narcic/verify-exit 2>/dev/null); _vyt=$(cat /tmp/narcic/verify-yt 2>/dev/null)
+  case "$_vyt" in 200|204|301|302) ;; *) log_add WARN shield "fast verify failed: YouTube=${_vyt:-none}; falling back to full verify"; return 1;; esac
+  [ -n "$_vex" ] || { log_add WARN shield "fast verify failed: no exit IP; falling back to full verify"; return 1; }
+  printf '%s' "$_vex" >/tmp/narcic/exit_ip
+  log_add INFO shield "fast verify OK: real exit + YouTube=$_vyt through tunnel (parallel)"
+  return 0
+}
 
 # Real exit info refresh: Psiphon/Tor auto exits can move after connect,
 # so the connect-time exit_loc goes stale. Re-probe THROUGH the tunnel at
@@ -170,7 +240,7 @@ exit_info_refresh(){
   else
     [ $((_now-_ts)) -lt 10 ] && return 0
   fi
-  [ -f /tmp/narcic/exit-info.lock ] && return 0
+  if [ -f /tmp/narcic/exit-info.lock ]; then _lt=$(date -r /tmp/narcic/exit-info.lock +%s 2>/dev/null || echo 0); [ $((_now-_lt)) -lt 120 ] && return 0; rm -f /tmp/narcic/exit-info.lock; fi
   echo "$_now" >/tmp/narcic/exit-info.ts
   (
     touch /tmp/narcic/exit-info.lock
@@ -422,6 +492,7 @@ xray_save(){
     uci set "narcic.main.xray_$_k=$_v"
     _i=$((_i+1))
   done
+  uci set narcic.main.dashboard_engine=xray
   uci commit narcic
   log_add INFO xray "Xray settings saved protocol=$(uci_get xray_protocol) network=$(uci_get xray_network) security=$(uci_get xray_security) fingerprint=$(uci_get xray_fingerprint) dialMode=$([ -n "$(uci_get xray_dialmode)" ] && echo set || echo empty) finalMask=$([ -n "$(uci_get xray_finalmask)" ] && echo set || echo empty)"
   echo "Xray settings saved"
@@ -906,7 +977,7 @@ routing_up(){
   # every stage below logs its own failure in Persian + English.
   ROUTE_STAGE=singbox-config
   if [ -f "$ROUTE_CFG" ]; then cp "$ROUTE_CFG" /tmp/narcic/singbox-base.json; cp "$ROUTE_CFG" /tmp/narcic/singbox.json
-  else log_add ERROR routing "singbox.json missing in image"; return 1; fi
+  else log_add ERROR routing "singbox.json missing in image cfg=$ROUTE_CFG"; return 1; fi
   command -v sing-box >/dev/null || { log_add ERROR routing "sing-box binary not found"; return 1; }
   # v1.0.33 Psiphon/Tor chain DNS, from NarcicGateway source (not web):
   # DohPresets.kt DoH servers are DOMAIN names (cloudflare-dns.com,
@@ -1097,7 +1168,7 @@ case "$1" in
     # Muse voice direct-Windscribe split (see voice_direct_ensure):
     # only in Windscribe chain mode; Discord/other traffic untouched.
     if [ -f /etc/narcic/voice-direct-ws ] && { { [ "$ROUTE_NAME" = Windscribe ] && { [ "$_route_port" = 1822 ] || [ "${ROUTE_CHAIN:-0}" = 1 ]; }; } || { [ "$ROUTE_NAME" = nordvpn ] && [ "$(uci_get nord_chain)" = 1 ]; }; }; then
-      voice_direct_ensure
+      if [ "${ROUTE_FAST:-0}" = 1 ]; then ( voice_direct_ensure ) >/dev/null 2>&1 & else voice_direct_ensure; fi
       jq '.outbounds += [{"type":"socks","tag":"ws-direct","server":"127.0.0.1","server_port":1824,"version":"5"}]
           | .route.rules |= (.[0:2] + [
               {"domain_suffix":["meta.ai","muse.ai"],"outbound":"ws-direct"},
@@ -1108,8 +1179,9 @@ case "$1" in
   }
   if [ $_use_cands = 1 ]; then if [ "$ROUTE_NAME" = Windscribe ]; then _cands="ws-dns udp-route doh-google-hosts doh-cf-hosts tcp-google udp-google"; else _cands="udp-route doh-google-hosts doh-cf-hosts tcp-google udp-google"; fi; else _cands="base"; fi
   case "${ROUTE_DNS:-}" in ''|*[!0-9.]*) ;; *) _cands="custom-dns $_cands"; log_add INFO routing "custom DNS $ROUTE_DNS first candidate via tunnel (real answer required)";; esac
+  if [ "${ROUTE_FAST:-0}" = 1 ] && [ -s /tmp/narcic/dns-candidate ]; then _cached=$(cat /tmp/narcic/dns-candidate); case " $_cands " in *" $_cached "*) _new="$_cached"; for _c in $_cands; do [ "$_c" = "$_cached" ] || _new="$_new $_c"; done; _cands=$_new;; esac; log_add INFO routing "fast routing: cached DNS candidate $_cached first, carrier diag skipped"; fi
   _dns_chosen=""
-  if [ $_use_cands = 1 ]; then carrier_probe; fi
+  if [ $_use_cands = 1 ] && [ "${ROUTE_FAST:-0}" != 1 ]; then carrier_probe; fi
   for _cand in $_cands; do
     if [ $_use_cands = 1 ]; then
       if [ $_rchain = 1 ]; then progress 86 "در حال اتصال؛ بررسی DNS زنجیره"; else progress 86 "در حال اتصال؛ بررسی DNS از تونل"; fi
@@ -1122,14 +1194,14 @@ case "$1" in
     fi
     log_add INFO routing "sing-box config OK candidate=$_cand ($(sing-box version 2>/dev/null | head -1))"
     ROUTE_STAGE=singbox-start
-    killall sing-box 2>/dev/null; sleep 1
+    _sbp=$(cat /tmp/narcic/singbox.pid 2>/dev/null); [ -n "$_sbp" ] && kill $_sbp 2>/dev/null; for _p in $(pidof sing-box 2>/dev/null); do grep -q "singbox.json" /proc/$_p/cmdline 2>/dev/null && kill $_p 2>/dev/null; done; _i=0; while [ $_i -lt 10 ]; do _alive=0; for _p in $(pidof sing-box 2>/dev/null); do grep -q "singbox.json" /proc/$_p/cmdline 2>/dev/null && _alive=1; done; [ $_alive = 0 ] && break; fast_sleep 0.1; _i=$((_i+1)); done
     if [ $_use_cands = 1 ]; then mkdir -p /tmp/narcic; : >/tmp/narcic/singbox.log; sing-box run -c /tmp/narcic/singbox.json >>/tmp/narcic/singbox.log 2>&1 & else sing-box run -c /tmp/narcic/singbox.json >>"$LOGF" 2>&1 & fi
     echo $! >/tmp/narcic/singbox.pid
     # 12345 = 0x3039, 5353 = 0x14E9 in /proc/net/{tcp,udp}; avoids netstat/ss quirks
-    i=0; while [ $i -lt 10 ]; do
+    i=0; while [ $i -lt 50 ]; do
       grep -qi ':3039 ' /proc/net/tcp /proc/net/tcp6 2>/dev/null && grep -qi ':14E9 ' /proc/net/udp /proc/net/udp6 2>/dev/null && break
-      pidof sing-box >/dev/null 2>&1 || [ $i -lt 3 ] || break
-      sleep 1; i=$((i+1)); done
+      pidof sing-box >/dev/null 2>&1 || [ $i -lt 30 ] || break
+      fast_sleep 0.1; i=$((i+1)); done
     if ! grep -qi ':3039 ' /proc/net/tcp /proc/net/tcp6 2>/dev/null; then
       log_add ERROR routing "sing-box did not listen on 12345 candidate=$_cand (see sing-box lines above)"
       [ $_use_cands = 1 ] && continue || return 1
@@ -1264,7 +1336,7 @@ NFT
   # accept mark 1 only; unmarked direct UDP still rejected (no leak).
   ip route replace default dev narcic-udp table 101 2>/dev/null
   ip rule del fwmark 1 table 101 priority 5208 2>/dev/null; ip rule add fwmark 1 table 101 priority 5208 2>/dev/null
-  nft list chain inet fw4 forward >/dev/null 2>&1 && nft insert rule inet fw4 forward meta mark 1 counter accept 2>/dev/null
+  nft list chain inet fw4 forward 2>/dev/null | grep -q 'meta mark 0x00000001' || nft insert rule inet fw4 forward meta mark 1 counter accept 2>/dev/null
   log_add INFO routing "nft rules applied: $(nft list table inet narcic 2>/dev/null | wc -l) lines; UDP via sing-box TUN narcic-udp table 101"
   ROUTE_STAGE=verify-dns
   # Acceptance: real DNS answers through the tunnel for the YouTube
@@ -1282,9 +1354,13 @@ NFT
     # Windscribe WG inside Aether: parallel DNS probes overload the
     # nested tunnel and time out although single queries answer.
     # Sequential with more bounded retries, same real-answer gate.
+    if [ "${ROUTE_FAST:-0}" = 1 ]; then
+      echo 0 >/tmp/narcic/dns1; echo 0 >/tmp/narcic/dns2; echo 0 >/tmp/narcic/dns3
+    else
     dns_probe youtube.com 4; echo $? >/tmp/narcic/dns1
     dns_probe www.youtube.com 4; echo $? >/tmp/narcic/dns2
     dns_probe redirector.googlevideo.com 4; echo $? >/tmp/narcic/dns3
+    fi
   elif [ "$_dns_chosen" = udp-route ]; then
     ( dns_probe_udp youtube.com 2; echo $? >/tmp/narcic/dns1 ) & _dp1=$!
     ( dns_probe_udp www.youtube.com 2; echo $? >/tmp/narcic/dns2 ) & _dp2=$!
@@ -1321,7 +1397,9 @@ NFT
     case "$yt_code" in 200|204|301|302) ;; *) yt_code=$(curl -s --max-time 12 --socks5-hostname 127.0.0.1:18080 -o /dev/null -w '%{http_code}' https://www.youtube.com/generate_204 2>/dev/null);; esac
     log_add INFO routing "YouTube HTTP fetch via sing-box+carrier chain: generate_204 code=${yt_code:-none} dns_candidate=$_dns_chosen"
   else
+    if [ "${ROUTE_SKIP_YT:-0}" = 1 ]; then yt_code=204; log_add INFO routing "YouTube gate deferred to shield fast verify (warm chain, no duplicate fetch)"; else
     yt_code=$(curl -s --max-time 8 --socks5-hostname 127.0.0.1:$ROUTE_SOCKS -o /dev/null -w '%{http_code}' https://www.youtube.com/generate_204 2>/dev/null)
+    fi
     log_add INFO routing "YouTube HTTP fetch via tunnel: generate_204 code=${yt_code:-none} dns_candidate=$_dns_chosen"
   fi
   case "$yt_code" in 200|204|301|302) ;; *) log_add ERROR routing "YouTube HTTP fetch failed code=${yt_code:-none}"; return 1;; esac
@@ -1337,6 +1415,11 @@ NFT
 # hijack-dns 127.0.0.1#5353 (real answers via tunnel); routing_down
 # restores the modem resolver so direct internet DNS works again.
 dnsmasq_tunnel_on(){
+  if [ "$(uci -q get dhcp.@dnsmasq[0].server 2>/dev/null)" = "127.0.0.1#5353" ] && [ -f /tmp/narcic/dnsmasq-tunnel ]; then
+    killall -HUP dnsmasq 2>/dev/null
+    log_add INFO routing "dnsmasq already points to sing-box 127.0.0.1#5353; restart skipped (warm chain)"
+    return 0
+  fi
   uci set dhcp.@dnsmasq[0].noresolv=1 2>/dev/null
   uci -q delete dhcp.@dnsmasq[0].server 2>/dev/null
   uci add_list dhcp.@dnsmasq[0].server='127.0.0.1#5353' 2>/dev/null
@@ -1362,9 +1445,22 @@ dnsmasq_tunnel_off(){
   log_add INFO routing "dnsmasq upstream restored to modem resolver (routing down/disconnect)"
 }
 routing_down(){
-  # Log redirect counters so the Log proves whether LAN traffic hit us.
-  nft list table inet narcic 2>/dev/null | grep -E 'counter packets' | while IFS= read -r l; do log_add INFO routing "nft counter: $l"; done
-  dnsmasq_tunnel_off; nft delete table inet narcic 2>/dev/null; while ip rule del fwmark 1 table 100 2>/dev/null; do :; done; ip route del local default dev lo table 100 2>/dev/null; while ip rule del fwmark 1 table 101 2>/dev/null; do :; done; ip route flush table 101 2>/dev/null; ip route flush table 100 2>/dev/null; killall sing-box 2>/dev/null; }
+  if [ "${ROUTE_FAST:-0}" != 1 ]; then
+    nft list table inet narcic 2>/dev/null | grep -E 'counter packets' | while IFS= read -r l; do log_add INFO routing "nft counter: $l"; done
+  fi
+  if [ "${ROUTE_KEEP_DNSMASQ:-0}" = 1 ]; then
+    log_add INFO routing "dnsmasq upstream kept on sing-box during warm reconnect (no restart)"
+  else
+    dnsmasq_tunnel_off
+  fi
+  nft delete table inet narcic 2>/dev/null
+  while ip rule del fwmark 1 table 100 2>/dev/null; do :; done
+  ip route del local default dev lo table 100 2>/dev/null
+  while ip rule del fwmark 1 table 101 2>/dev/null; do :; done
+  ip route flush table 101 2>/dev/null; ip route flush table 100 2>/dev/null
+  _sbp=$(cat /tmp/narcic/singbox.pid 2>/dev/null); [ -n "$_sbp" ] && kill $_sbp 2>/dev/null
+  for _p in $(pidof sing-box 2>/dev/null); do grep -q "singbox.json" /proc/$_p/cmdline 2>/dev/null && kill $_p 2>/dev/null; done
+}
 killswitch_on(){
   [ "$(uci_get kill_switch)" = 1 ] || return 0
   cat >/tmp/narcic/ks.nft <<'NFT'
@@ -1403,6 +1499,7 @@ killswitch_armed(){ nft list table inet narcic_ks >/dev/null 2>&1 && echo 1 || e
 # (no Iran leak) until Reza presses disconnect. The kill_switch
 # SETTING itself is never changed by the guard.
 leakguard_on(){
+  if [ -f /tmp/narcic/manual-off ] && [ "$(uci_get enabled)" != 1 ]; then log_add INFO leakguard "leak guard NOT armed: manual disconnect in effect (direct internet stays free)"; return 0; fi
   cat >/tmp/narcic/guard.nft <<'NFT'
 table inet narcic_guard {
  chain forward {
@@ -1826,6 +1923,7 @@ start_aether(){
   [ $ok = 1 ] || { log_add ERROR aether "selected protocol $proto failed (transport=$transport exit_loc=$exit_loc); NOT falling back to another protocol - change protocol/exit or see log"; [ "$proto" = masque ] && conn_status "error:MASQUE وصل نشد؛ لاگ را ببین یا gool (خروج خارجی) را انتخاب کن"; killall aether psiphon-tunnel-core lyrebird 2>/dev/null; }
   if [ $ok = 1 ]; then
     ex=$(cat /tmp/narcic/exit_ip); exloc=$(cat /tmp/narcic/exit_loc 2>/dev/null)
+    aether_carrier_fingerprint >/tmp/narcic/aether-carrier-fingerprint
     progress 85 "در حال اتصال؛ مسیریابی LAN و DNS"
     if ! routing_up; then
       echo routing >/tmp/narcic/last-fail-stage
@@ -1969,6 +2067,14 @@ upnp_ensure(){
 # domains, TURN/STUN UDP 3478/5349) exits via a second DIRECT
 # Windscribe WireGuard (socks 1824, Frankfurt) without the Aether
 # layer, because large voice UDP dies inside the double chain.
+voice_direct_kill_all(){
+  _pat='/usr/bin/xray run -c /etc/narcic/ws-direct-xray'
+  for _d in /proc/[0-9]*; do
+    _c=$(tr '\0' ' ' <"$_d/cmdline" 2>/dev/null)
+    case "$_c" in *"$_pat"*) kill "${_d#/proc/}" 2>/dev/null;; esac
+  done
+  sleep 1
+}
 voice_direct_ensure(){
   [ -f /etc/narcic/voice-direct-ws ] || return 0
   [ "$(uci_get ws_chain)" = 1 ] || [ "$(uci_get nord_chain)" = 1 ] || return 0
@@ -1983,6 +2089,14 @@ voice_direct_ensure(){
     rm -f /etc/narcic/ws-direct-xray.json
     [ -f /tmp/narcic/ws-direct.pid ] && kill "$(cat /tmp/narcic/ws-direct.pid)" 2>/dev/null; sleep 1
   fi
+  # Account re-login rotates WireGuard keys: a direct config older
+  # than the account file is stale and handshakes forever (Muse call
+  # dead, watchdog restarting every ~33s). Regenerate it.
+  if [ -s /etc/narcic/ws-direct-xray.json ] && [ /etc/narcic/windscribe/account.json -nt /etc/narcic/ws-direct-xray.json ]; then
+    log_add WARN windscribe "Muse voice ws-direct config older than Windscribe account; regenerating with current keys"
+    rm -f /etc/narcic/ws-direct-xray.json
+    voice_direct_kill_all
+  fi
   if [ ! -s /etc/narcic/ws-direct-xray.json ]; then
     _sid=228; [ "$(uci_get ws_server_id)" = 228 ] && _sid=113
     WS_DIRECT=1 /usr/sbin/narcic-ws gen-config "$_sid" 1824 >/tmp/narcic/ws-direct-xray.json.tmp 2>/dev/null       && mv /tmp/narcic/ws-direct-xray.json.tmp /etc/narcic/ws-direct-xray.json       && chmod 600 /etc/narcic/ws-direct-xray.json || return 0
@@ -1990,8 +2104,9 @@ voice_direct_ensure(){
   if netstat -lnt 2>/dev/null | grep -q '127.0.0.1:1824'; then
     curl -s -o /dev/null --max-time 6 --socks5-hostname 127.0.0.1:1824 https://www.google.com/generate_204 && return 0
     log_add WARN windscribe "Muse voice direct Windscribe (1824) listening but dead; restarting"
-    [ -f /tmp/narcic/ws-direct.pid ] && kill "$(cat /tmp/narcic/ws-direct.pid)" 2>/dev/null; sleep 1
+    voice_direct_kill_all
   fi
+  voice_direct_kill_all
   setsid /usr/bin/xray run -c /etc/narcic/ws-direct-xray.json >>/tmp/narcic/ws-direct.log 2>&1 </dev/null &
   echo $! >/tmp/narcic/ws-direct.pid
   log_add INFO windscribe "Muse voice direct Windscribe (1824) started; call traffic bypasses Aether layer only"
@@ -2002,6 +2117,7 @@ watchdog_run(){
   while [ -f /tmp/narcic/watchdog.want ] && [ "$(uci_get enabled)" = 1 ]; do
     sleep 25
     fw4_udp_accept_ensure
+    upnp_ensure
     bridge_reconcile
     voice_direct_ensure
     [ -f /tmp/narcic/watchdog.want ] || break
@@ -2102,11 +2218,11 @@ engine_clean_stop(){ # $1=reason
   [ -f /tmp/narcic/nord-udp-fwd.pid ] && kill "$(cat /tmp/narcic/nord-udp-fwd.pid)" 2>/dev/null
   for _op in $(pidof openvpn 2>/dev/null); do kill "$_op" 2>/dev/null; done
   ip link del narcic-ovpn 2>/dev/null
-  /usr/sbin/narcic-engines stop-urnetwork >/dev/null 2>&1
+  [ -f /tmp/narcic/urnetwork.pid ] && /usr/sbin/narcic-engines stop-urnetwork >/dev/null 2>&1
   rm -f /tmp/narcic/active-engine
   rm -f /tmp/narcic/xray.pid /tmp/narcic/exit_ip /tmp/narcic/exit_loc /tmp/narcic/since /tmp/narcic/ping_ms /tmp/narcic/wg-active /tmp/narcic/ws-active /tmp/narcic/active-socks-port
   dns_cache_flush
-  log_add INFO shield "clean stop done (${1:-shield}): engines stopped, routing/DNS cleared"
+  rm -f /tmp/narcic/aether-carrier-fingerprint; log_add INFO shield "clean stop done (${1:-shield}): engines stopped, routing/DNS cleared"
 }
 shield_verify(){ # real traffic gate before Connected
   _vex=""; _vyt=""; _vi=0
@@ -2273,34 +2389,41 @@ ws_connect(){
   _chain=$(uci_get ws_chain); _carrier=$(uci_get ws_carrier)
   # Source CarrierChain: Aether/Firefox only. Legacy Tor value migrates to Aether; Tor is not used.
   [ "$_carrier" = tor ] && { _carrier=aether; uci set narcic.main.ws_carrier=aether; uci commit narcic; log_add INFO windscribe "legacy Tor carrier setting migrated to Aether chain; Tor not used"; }
+  _warm=0; if [ "$_chain" = 1 ] && [ "$_carrier" = aether ] && [ "${NARCIC_WARM_CARRIER:-0}" = 1 ] && [ -n "$(aether_pid)" ] && port_open; then _warm=1; log_add INFO windscribe "warm Aether carrier reused; carrier connect/routing/diag skipped"; fi
   _wsproto=$(uci_get ws_protocol); case "$_wsproto" in ikev2|openvpn_udp|openvpn_tcp|stealth|wstunnel)
     _cport=""
     if [ "$_chain" = 1 ]; then
       case "$_carrier" in
         aether) progress 15 "در حال اتصال؛ حامل Aether اول وصل می‌شود"
+          if [ "$_warm" != 1 ]; then
           _save_psi_tick=$(uci_get aether_psiphon_tick); _save_tor_tick=$(uci_get aether_tor_tick)
           uci set narcic.main.aether_psiphon_tick=0; uci set narcic.main.aether_tor_tick=0; uci commit narcic
-          connect_flow; _crc=$?
-          uci set "narcic.main.aether_psiphon_tick=${_save_psi_tick:-0}"; uci set "narcic.main.aether_tor_tick=${_save_tor_tick:-0}"; uci commit narcic
+          fi
+          if [ "$_warm" = 1 ]; then _crc=0; else connect_flow; _crc=$?; fi
+          if [ "$_warm" != 1 ]; then           uci set "narcic.main.aether_psiphon_tick=${_save_psi_tick:-0}"; uci set "narcic.main.aether_tor_tick=${_save_tor_tick:-0}"; uci commit narcic; fi
           [ $_crc = 0 ] || { echo "Aether carrier failed / حامل Aether وصل نشد"; return 1; }
-          routing_down; _cport=1819;;
+          if [ "$_warm" != 1 ]; then routing_down; fi; _cport=1819;;
         firefox) ff_carrier_connect >/tmp/narcic/ff-carrier.out 2>&1 || { echo "Firefox carrier failed / حامل Firefox وصل نشد: $(tail -n 1 /tmp/narcic/ff-carrier.out)"; return 1; }
           _cport=1823;;
         *) echo "bad Windscribe carrier"; return 1;;
       esac
     fi
     progress 45 "در حال اتصال؛ ساخت کانفیگ Windscribe $_wsproto"
+    if [ "$_warm" = 1 ] && [ -s /etc/narcic/windscribe/active-meta.json ] && [ -s /etc/narcic/profiles/windscribe/config.txt ] && [ "$(jq -r .protocol /etc/narcic/windscribe/active-meta.json 2>/dev/null)" = "$_wsproto" ] && [ "$(jq -r .server_id /etc/narcic/windscribe/active-meta.json 2>/dev/null)" = "$(uci_get ws_server_id)" ]; then
+      log_add INFO windscribe "warm config cache reused protocol=$_wsproto server_id=$(uci_get ws_server_id); prepare skipped"
+    else
     /usr/sbin/narcic-ws prepare >/tmp/narcic/ws-prepare.out 2>&1 || { echo "Windscribe $_wsproto config failed: $(tail -n 1 /tmp/narcic/ws-prepare.out)"; log_add ERROR windscribe "$_wsproto prepare failed"; return 1; }
+    fi
     if [ "$_wsproto" = ikev2 ]; then
       _out=$(IKE_PROFILE=windscribe-ikev2 NORD_SOCKS_PORT="$_cport" /usr/sbin/narcic-engines start-ikev2 2>/tmp/narcic/eng-windscribe.log); _rc=$?
     else
       _out=$(WS_SOCKS_PORT="$_cport" /usr/sbin/narcic-engines start-ws-ovpn 2>/tmp/narcic/eng-windscribe.log); _rc=$?
     fi
     if [ $_rc != 0 ] || [ -z "$_out" ]; then echo "Windscribe $_wsproto start failed: $(tail -n 1 /tmp/narcic/eng-windscribe.log)"; log_add ERROR windscribe "$_wsproto start failed"; return 1; fi
-    set -- $_out; _rport=$1; _rcfg=$2
+    _out=$(printf "%s\n" "$_out" | tail -n 1); set -- $_out; _rport=$1; _rcfg=$2
     echo windscribe >/tmp/narcic/ws-active; echo windscribe >/tmp/narcic/active-engine; echo "$_rport" >/tmp/narcic/active-socks-port
     uci set narcic.main.dashboard_engine=windscribe; uci set narcic.main.enabled=1; uci commit narcic
-    ROUTE_CHAIN=${_chain:-0} ROUTE_DNS="$(uci_get ws_dns)" ROUTE_CFG="$_rcfg" ROUTE_SOCKS="$_rport" ROUTE_NAME=Windscribe routing_up || { echo "Windscribe $_wsproto tunnel OK but LAN routing failed"; return 1; }
+    ROUTE_SKIP_YT=${_warm:-0} ROUTE_FAST=1 ROUTE_CHAIN=${_chain:-0} ROUTE_DNS="$(uci_get ws_dns)" ROUTE_CFG="$_rcfg" ROUTE_SOCKS="$_rport" ROUTE_NAME=Windscribe routing_up || { echo "Windscribe $_wsproto tunnel OK but LAN routing failed"; return 1; }
     conn_status "ok:100:Windscribe $_wsproto connected"; exit_info_refresh
     log_add INFO windscribe "connected protocol=$_wsproto chain=$_chain carrier=$_carrier"
     echo "Windscribe $_wsproto connected"
@@ -2309,6 +2432,7 @@ ws_connect(){
   if [ "$_chain" = 1 ]; then
     case "$_carrier" in
       aether) progress 15 "در حال اتصال؛ حامل Aether اول وصل می‌شود"
+          if [ "$_warm" != 1 ]; then
            _save_psi_tick=$(uci_get aether_psiphon_tick); _save_tor_tick=$(uci_get aether_tor_tick)
            # v1.0.91 TOR_REVERSE_WS: carrier is the selected Aether
            # profile as-is for Tor Reverse (Tor around Aether/MASQUE,
@@ -2320,9 +2444,10 @@ ws_connect(){
              log_add INFO windscribe "carrier Aether profile Tor=Reverse kept: Tor around Aether/MASQUE, Windscribe inside Aether"
            else
              uci set narcic.main.aether_psiphon_tick=0; uci set narcic.main.aether_tor_tick=0; uci commit narcic
+          fi
            fi
-           connect_flow; _crc=$?
-           uci set "narcic.main.aether_psiphon_tick=${_save_psi_tick:-0}"; uci set "narcic.main.aether_tor_tick=${_save_tor_tick:-0}"; uci commit narcic
+           if [ "$_warm" = 1 ]; then _crc=0; else connect_flow; _crc=$?; fi
+          if [ "$_warm" != 1 ]; then            uci set "narcic.main.aether_psiphon_tick=${_save_psi_tick:-0}"; uci set "narcic.main.aether_tor_tick=${_save_tor_tick:-0}"; uci commit narcic; fi
            [ $_crc = 0 ] || { echo "Aether carrier failed / حامل Aether وصل نشد"; return 1; }
            log_add INFO windscribe "Aether carrier first up on 1819; Windscribe WireGuard inside Aether, final exit Windscribe"
            WS_SPORT=1822 ;;
@@ -2374,7 +2499,7 @@ ws_connect(){
   printf '%s' "$_ex" >/tmp/narcic/exit_ip; rm -f /tmp/narcic/exit_loc /tmp/narcic/exit_city /tmp/narcic/exit_org /tmp/narcic/exit-info.ts
   date +%s >/tmp/narcic/since
   uci set narcic.main.dashboard_engine=windscribe; uci set narcic.main.enabled=1; uci commit narcic
-  ROUTE_CHAIN=${_chain:-0} ROUTE_DNS="$(uci_get ws_dns)" ROUTE_SOCKS=$_sport ROUTE_NAME=Windscribe routing_up || { echo "Windscribe tunnel OK but LAN routing failed"; return 1; }
+  ROUTE_SKIP_YT=${_warm:-0} ROUTE_FAST=1 ROUTE_CHAIN=${_chain:-0} ROUTE_DNS="$(uci_get ws_dns)" ROUTE_SOCKS=$_sport ROUTE_NAME=Windscribe routing_up || { echo "Windscribe tunnel OK but LAN routing failed"; return 1; }
   conn_status "ok:100:Windscribe connected"; exit_info_refresh
   log_add INFO windscribe "connected real exit + YouTube=$_yt chain=$_chain carrier=$_carrier tweaks=$(uci_get ws_tweaks)"
   echo "Windscribe connected exit=$_ex YouTube=$_yt"
@@ -2430,6 +2555,8 @@ nord_chain_carrier(){ # starts Aether/Firefox carrier, sets NORD_CPORT
     NORD_CPORT=1823
   else
     progress 15 "در حال اتصال؛ حامل Aether اول وصل می‌شود، بعد Nord از داخل آن"
+    _ncp=$(uci_get nord_carrier_profile)
+    if [ -n "$_ncp" ]; then aether_profile_apply "$_ncp" nord >/dev/null 2>&1 || log_add WARN nordvpn "saved Nord carrier profile apply failed id=$_ncp"; fi
     _save_psi_tick=$(uci_get aether_psiphon_tick); _save_tor_tick=$(uci_get aether_tor_tick)
     uci set narcic.main.aether_psiphon_tick=0; uci set narcic.main.aether_tor_tick=0; uci commit narcic
     connect_flow; _crc=$?
@@ -2453,7 +2580,7 @@ extra_engine_connect(){ # $1 engine; real start + routing, shield verifies
     return $? ;;
   proton|nordvpn)
     _proto=nordlynx; [ "$_ee" = nordvpn ] && _proto=$(uci_get nord_protocol)
-    if [ "$_ee" = nordvpn ] && [ "$(uci_get nord_chain)" != 1 ]; then
+    if [ "$_ee" = nordvpn ] && { [ "$(uci_get nord_chain)" != 1 ] || [ "$_proto" = nordlynx ]; }; then
       # Config for the saved protocol/server is prepared here (connect
       # time), so saving protocol/server in the menu stays instant.
       /usr/sbin/narcic-nord nord-generate >/tmp/narcic/nord-gen.log 2>&1 \
@@ -2500,7 +2627,7 @@ extra_engine_connect(){ # $1 engine; real start + routing, shield verifies
   return 1
 }
 selection_json(){ # saved Dashboard selection: VPN + protocol + country/server
-  _e=$(dashboard_engine); _proto=""; _country=""; _server=""; _chain=0; _carrier=""
+  _e=$(dashboard_engine); _proto=""; _country=""; _cc=""; _server=""; _chain=0; _carrier=""
   case "$_e" in
     windscribe) _proto=$(uci_get ws_protocol); [ -n "$_proto" ] || _proto=wireguard
       _sid=$(uci_get ws_server_id)
@@ -2511,69 +2638,131 @@ selection_json(){ # saved Dashboard selection: VPN + protocol + country/server
       _chain=$(uci_get ws_chain); _carrier=$(uci_get ws_carrier);;
     nordvpn) _proto=$(uci_get nord_protocol); _country=$(uci_get nord_country_name); _server="$(uci_get nord_city) $(uci_get nord_server_name)"
       _chain=$(uci_get nord_chain); _carrier=$(uci_get nord_carrier);;
-    lantern) _proto=Lantern; _server=$(uci_get lantern_server); [ -n "$_server" ] || _server=auto;;
-    firefox) _proto=Firefox;;
+    lantern) _proto=Lantern; _server=$(uci_get lantern_server); [ -n "$_server" ] || _server=auto
+      if [ -s /etc/narcic/profiles/lantern/servers.json ]; then
+        _lrow=$(jq -c --arg t "$_server" 'map(select(.tag==$t))|.[0]//empty' /etc/narcic/profiles/lantern/servers.json 2>/dev/null)
+        if [ -n "$_lrow" ]; then
+          _country=$(printf '%s' "$_lrow" | jq -r '.location.country//""')
+          _cc=$(printf '%s' "$_lrow" | jq -r '.location.country_code//""')
+          _proto=$(printf '%s' "$_lrow" | jq -r '.type//"Lantern"')
+          _server="$(printf '%s' "$_lrow" | jq -r '.location.city//""') $_proto"
+        fi
+      fi;;
+    firefox) _proto=Firefox; _country=$(uci_get firefox_location); case "$_country" in [A-Z][A-Z]) _cc=$_country;; ""|auto|recommended|Recommended) _country="پیش‌فرض Firefox";; esac;;
     xray) _proto=$(uci_get xray_protocol); _server=$(uci_get xray_address);;
     aether) _proto=$(uci_get aether_protocol); _country=$(uci_get aether_exit_loc);;
     urnetwork) _proto=URnetwork; _country=$(uci_get urnetwork_country);;
     *) _proto=$_e;;
   esac
+  if [ -z "$_cc" ] && [ "$_e" = windscribe ] && [ -s /etc/narcic/windscribe/servers.json ]; then _cc=$(jq -r --arg id "$(uci_get ws_server_id)" 'map(select(.id==$id))|.[0]|(.cc//"")' /etc/narcic/windscribe/servers.json 2>/dev/null); fi
+  if [ -z "$_cc" ] && [ "$_e" = nordvpn ]; then _cc=$(uci_get nord_country_code); fi
   case "$_proto" in wireguard) _proto=WireGuard;; ikev2) _proto=IKEv2;; openvpn_udp) _proto='OpenVPN UDP';;
     openvpn_tcp) _proto='OpenVPN TCP';; stealth) _proto=Stealth;; wstunnel) _proto=WStunnel;;
     nordlynx) _proto=NordLynx;; esac
   _name=$_e; case "$_e" in windscribe) _name=Windscribe;; nordvpn) _name=NordVPN;; lantern) _name=Lantern;;
     firefox) _name=Firefox;; xray) _name=Xray;; aether) _name=Aether;; urnetwork) _name=URnetwork;; esac
   jq -nc --arg engine "$_e" --arg name "$_name" --arg protocol "$_proto" --arg country "$_country" \
-    --arg server "$_server" --arg chain "${_chain:-0}" --arg carrier "$_carrier" \
-    '{engine:$engine,name:$name,protocol:$protocol,country:$country,server:$server,chain:($chain=="1"),carrier:$carrier}'
+    --arg server "$_server" --arg cc "$_cc" --arg chain "${_chain:-0}" --arg carrier "$_carrier" \
+    '{engine:$engine,name:$name,protocol:$protocol,country:$country,country_code:$cc,server:$server,chain:($chain=="1"),carrier:$carrier}'
 }
 
 shield_connect(){ # $1=engine
+  rm -f /tmp/narcic/manual-off
   _eng="$1"; case "$_eng" in urnetwork|xray|windscribe|tor|psiphon|auto|firefox|lantern|nordvpn|amneziawg|anytls|xhttp-reality|geph|proton|outline|openconnect|ikev2|openvpn) ;; *) _eng=aether;; esac
   uci set "narcic.main.dashboard_engine=$_eng"; uci commit narcic
-  progress 3 "در حال اتصال؛ ری‌استارت کامل موتور $_eng (توقف تمیز + پاک‌سازی routing/DNS)"
-  log_add INFO shield "shield connect: full restart of $_eng with saved settings"
-  leakguard_on
-  engine_clean_stop shield-connect
+  _warm=0
+  if [ "$_eng" = windscribe ] && aether_warm_carrier_ok; then _warm=1; fi
+  if [ $_warm = 1 ]; then
+    progress 10 "در حال اتصال؛ حامل Aether گرم است، فقط Windscribe وصل می‌شود"
+    log_add INFO shield "shield connect: warm Aether carrier kept; final Windscribe restart only (Valid fast chain)"
+    leakguard_on
+    engine_clean_stop_keep_aether shield-warm-connect
+  else
+    progress 3 "در حال اتصال؛ ری‌استارت کامل موتور $_eng (توقف تمیز + پاک‌سازی routing/DNS)"
+    log_add INFO shield "shield connect: full restart of $_eng with saved settings"
+    leakguard_on
+    engine_clean_stop shield-connect
+  fi
   if [ "$_eng" = auto ]; then auto_connect; return $?; fi
-  if [ "$_eng" = xray ]; then xray_connect; _rc=$?;
-  elif [ "$_eng" = windscribe ]; then ws_connect; _rc=$?;
-  elif [ "$_eng" = firefox ]; then ff_connect; _rc=$?;
-  elif [ "$_eng" = tor ] || [ "$_eng" = psiphon ]; then carrier_engine_connect "$_eng"; _rc=$?;
-  elif [ "$_eng" = urnetwork ] || [ "$_eng" = lantern ] || [ "$_eng" = nordvpn ] || [ "$_eng" = amneziawg ] || [ "$_eng" = anytls ] || [ "$_eng" = xhttp-reality ] || [ "$_eng" = geph ] || [ "$_eng" = proton ] || [ "$_eng" = outline ] || [ "$_eng" = openconnect ] || [ "$_eng" = ikev2 ]; then extra_engine_connect "$_eng"; _rc=$?;
-  else connect_flow; _rc=$?; fi
-  progress 92 "در حال اتصال؛ بررسی ترافیک واقعی"
-  rm -f /tmp/narcic/exit_loc /tmp/narcic/exit_city /tmp/narcic/exit_org /tmp/narcic/exit-info.ts
-  if [ $_rc -ne 0 ] || ! shield_verify; then
+  _rc=1; _vrc=1; _warm_used=$_warm
+  while :; do
+    if [ "$_eng" = xray ]; then xray_connect; _rc=$?;
+    elif [ "$_eng" = windscribe ]; then NARCIC_WARM_CARRIER=$_warm ws_connect; _rc=$?;
+    elif [ "$_eng" = firefox ]; then ff_connect; _rc=$?;
+    elif [ "$_eng" = tor ] || [ "$_eng" = psiphon ]; then carrier_engine_connect "$_eng"; _rc=$?;
+    elif [ "$_eng" = urnetwork ] || [ "$_eng" = lantern ] || [ "$_eng" = nordvpn ] || [ "$_eng" = amneziawg ] || [ "$_eng" = anytls ] || [ "$_eng" = xhttp-reality ] || [ "$_eng" = geph ] || [ "$_eng" = proton ] || [ "$_eng" = outline ] || [ "$_eng" = openconnect ] || [ "$_eng" = ikev2 ] || [ "$_eng" = openvpn ]; then extra_engine_connect "$_eng"; _rc=$?;
+    else connect_flow; _rc=$?; fi
+    progress 92 "در حال اتصال؛ بررسی ترافیک واقعی"
+    rm -f /tmp/narcic/exit_loc /tmp/narcic/exit_city /tmp/narcic/exit_org /tmp/narcic/exit-info.ts
+    _vrc=1
+    if [ $_rc -eq 0 ]; then
+      if [ $_warm = 1 ]; then shield_verify_fast || shield_verify; _vrc=$?; else shield_verify; _vrc=$?; fi
+    fi
+    [ $_rc -eq 0 ] && [ $_vrc -eq 0 ] && break
+    if [ $_warm = 1 ]; then
+      log_add WARN shield "warm chain attempt failed rc=$_rc verify=$_vrc; falling back once to full cold restart"
+      _warm=0; leakguard_on; engine_clean_stop shield-warm-fallback; continue
+    fi
+    break
+  done
+  if [ $_rc -ne 0 ] || [ $_vrc -ne 0 ]; then
     engine_clean_stop shield-connect-failed
     uci set narcic.main.enabled=0; uci commit narcic
-    if [ "$(uci_get kill_switch)" = 1 ]; then killswitch_on; else killswitch_off; fi
-    conn_status "error:اتصال $_eng تأیید نشد؛ برای جلوگیری از نشت ایران اینترنت LAN بسته ماند، برای برگشت اینترنت مستقیم قطع اتصال را بزنید"
+    rm -f /tmp/narcic/watchdog.want; _wp=$(cat /tmp/narcic/watchdog.pid 2>/dev/null); [ -n "$_wp" ] && kill_tree "$_wp"; rm -f /tmp/narcic/watchdog.pid
+    if [ "$(uci_get kill_switch)" = 1 ]; then killswitch_on; conn_status "error:اتصال $_eng تأیید نشد؛ Kill Switch روشن است و اینترنت LAN بسته ماند، برای برگشت اینترنت مستقیم قطع اتصال را بزنید"; else killswitch_off; leakguard_off; conn_status "error:اتصال $_eng تأیید نشد؛ موتورها بسته شدند و اینترنت مستقیم آزاد شد"; fi
     log_add ERROR shield "shield connect $_eng FAILED rc=$_rc; engines stopped, no connected claim"
     return 1
   fi
   uci set narcic.main.enabled=1; uci commit narcic
   rm -f /tmp/narcic/exit-info.ts; exit_info_refresh
-  conn_status "ok:100:$_eng connected (shield full restart verified)"
-  log_add INFO shield "shield connect $_eng OK: Connected after real traffic + YouTube verify"
-  echo "$_eng connected - shield full restart verified, YouTube OK"
+  if [ $_warm_used = 1 ] && [ $_warm = 1 ]; then
+    conn_status "ok:100:$_eng connected (warm Aether carrier verified)"
+    log_add INFO shield "shield connect $_eng OK: warm carrier, Connected after real traffic + YouTube verify"
+    echo "$_eng connected - warm Aether carrier verified, YouTube OK"
+  else
+    conn_status "ok:100:$_eng connected (shield full restart verified)"
+    log_add INFO shield "shield connect $_eng OK: Connected after real traffic + YouTube verify"
+    echo "$_eng connected - shield full restart verified, YouTube OK"
+  fi
   return 0
 }
 manual_disconnect(){
-  # v1.0.105: enabled=0 FIRST so a status poll cannot relaunch the
-  # watchdog mid-disconnect and reconnect the engine (Reza: disconnect
-  # did not disconnect / no internet after disconnect). Then stop
-  # watchdog+connect, clean engines, release leakguard+killswitch,
-  # restore modem DNS, verify direct internet honestly in log.
+  # Reza 2027-01-01: after disconnect natural internet must return
+  # IMMEDIATELY (was blocked ~2 min). Full reset: enabled=0 + manual-off
+  # stamp first (nothing may re-arm leakguard/watchdog), kill watchdog
+  # and every connect tree, stop engines/carriers, delete guard/
+  # killswitch/routing tables, flush policy tables 100/101, remove
+  # VPN server host-routes and leftover TUN/WG ifaces, flush conntrack
+  # (stale NAT kept LAN flows dead), restart dnsmasq on modem DNS,
+  # kill leftover Servers test processes. Selection/settings preserved.
+  _t0=$(date +%s)
   uci set narcic.main.enabled=0; uci commit narcic
+  mkdir -p /tmp/narcic; touch /tmp/narcic/manual-off
   rm -f /tmp/narcic/watchdog.want; _wp=$(cat /tmp/narcic/watchdog.pid 2>/dev/null); [ -n "$_wp" ] && kill_tree "$_wp"; rm -f /tmp/narcic/watchdog.pid
   kill_connect_bg
   engine_clean_stop manual-disconnect
-  killswitch_off; leakguard_off; dnsmasq_tunnel_off
+  /usr/sbin/narcic-engines stop-all >/dev/null 2>&1
+  for _pf in /tmp/narcic/extra-*.pid; do [ -f "$_pf" ] && kill "$(cat "$_pf" 2>/dev/null)" 2>/dev/null; rm -f "$_pf"; done
+  killall openvpn lantern geph-client urnetwork 2>/dev/null
+  voice_direct_kill_all
+  for _h in $(nft -a list chain inet fw4 forward 2>/dev/null | awk '/meta mark 0x00000001/{print $NF}'); do nft delete rule inet fw4 forward handle "$_h" 2>/dev/null; done
+  nft delete table inet narcic_guard 2>/dev/null
+  nft delete table inet narcic_ks 2>/dev/null
+  nft delete table inet narcic 2>/dev/null
+  while ip rule del fwmark 1 table 100 2>/dev/null; do :; done
+  while ip rule del fwmark 1 table 101 2>/dev/null; do :; done
+  ip route flush table 100 2>/dev/null; ip route flush table 101 2>/dev/null
+  for _if in narcic-udp narcic-ovpn tun0 wg-narcic narcic-wg; do ip link del "$_if" 2>/dev/null; done
+  ip route show table main | awk '$2=="via" && $1 ~ /\// {next} $2=="via" {print $1}' | while read -r _hr; do case "$_hr" in default|10.*|192.168.*|172.1[6-9].*|172.2[0-9].*|172.3[01].*) ;; *) ip route del "$_hr" 2>/dev/null;; esac; done
+  if command -v conntrack >/dev/null 2>&1; then conntrack -F >/dev/null 2>&1; elif [ -w /proc/net/nf_conntrack ]; then echo f >/proc/net/nf_conntrack 2>/dev/null; fi
+  dnsmasq_tunnel_off
+  /etc/init.d/dnsmasq restart >/dev/null 2>&1
+  rm -f /tmp/narcic/exit_ip /tmp/narcic/exit_loc /tmp/narcic/exit_city /tmp/narcic/exit_org /tmp/narcic/exit-info.ts /tmp/narcic/since /tmp/narcic/active-engine /tmp/narcic/active-socks-port /tmp/narcic/ff-active /tmp/narcic/ff-carrier
   conn_status 'idle:'
-  _dc=$(curl -s -o /dev/null --max-time 8 -w '%{http_code}' http://connectivitycheck.gstatic.com/generate_204 2>/dev/null)
+  _dc=$(curl -s -o /dev/null --max-time 5 -w "%{http_code}" https://www.google.com/generate_204 2>/dev/null)
   _dns=$(nslookup connectivitycheck.gstatic.com 127.0.0.1 2>/dev/null | grep -c 'Address')
-  log_add INFO shield "manual disconnect: ALL engines/carriers/watchdog stopped, leakguard/killswitch released, modem DNS restored, direct check http=${_dc:-000} dns_lines=${_dns:-0} (kill switch setting kept, selection preserved)"
+  _dt=$(( $(date +%s) - _t0 ))
+  log_add INFO shield "manual disconnect FULL RESET done in ${_dt}s: guard/killswitch/routing deleted, conntrack flushed, host-routes/TUN removed, dnsmasq restarted on modem DNS, direct check http=${_dc:-000} dns_lines=${_dns:-0} (selection preserved)"
   if [ "$_dc" = 204 ] || [ "$_dc" = 200 ]; then echo "$(msg 'Disconnected - direct internet restored' 'قطع شد؛ اینترنت مستقیم برگشت ✓')"
   else echo "$(msg 'Disconnected - engines stopped, direct internet check failed; check WAN/modem' 'قطع شد؛ همه موتورها خاموش شدند ولی بررسی اینترنت مستقیم جواب نداد؛ WAN/مودم را چک کنید')"; fi
 }
@@ -2645,6 +2834,137 @@ scan_log_lines(){
   _m=$(cat /tmp/narcic/scan-mark 2>/dev/null); case "$_m" in ''|*[!0-9]*) _m=0;; esac
   tail -n +$((_m+1)) "$LOGF" 2>/dev/null | grep -E '\[(scan|aether|chain)\]|aether::|candidate|best gateway|selected .*gateway|selected .*endpoint|using cloudflare edge|hunting|prober|gateway .*failed|no usable|no clean|exit location|scan (start|failed|best|candidate|button)' | tail -n 200 | sanitize_log
 }
+# --- Aether profiles (Valid Servers -> Add Aether manually) ---
+# Multiple named profiles live in preserved /etc/narcic/profiles/.
+# The selected Carrier Profile is applied to the live aether_* UCI
+# settings, so Dashboard/Windscribe use exactly that profile/endpoint.
+AEPROF=$BASE/profiles/aether-profiles.json
+aether_profile_current_json(){ # id
+  jq -n --arg id "$1" \
+    --arg name "$(uci_get aether_name)" --arg protocol "$(uci_get aether_protocol)" \
+    --arg transport "$(uci_get aether_transport)" --arg sni "$(uci_get aether_sni)" \
+    --arg fragment "$(uci_get aether_fragment)" --arg fragment_size "$(uci_get aether_fragment_size)" \
+    --arg fragment_delay "$(uci_get aether_fragment_delay)" --arg ech "$(uci_get aether_ech)" \
+    --arg scan "$(uci_get aether_scan)" --arg obf "$(uci_get aether_noize)" \
+    --arg opener "$(uci_get aether_opener)" --arg fingerprint "$(uci_get aether_fingerprint)" \
+    --arg server "$(uci_get aether_server)" --arg port "$(uci_get aether_port)" \
+    --arg ip "$(uci_get aether_ip)" --arg nat64 "$(uci_get aether_nat64)" \
+    --arg exit_loc "$(uci_get aether_exit_loc)" --arg dns "$(uci_get aether_dns)" \
+    --arg psiphon_tick "$(uci_get aether_psiphon_tick)" --arg psiphon_mode "$(uci_get aether_psiphon_mode)" \
+    --arg psiphon_region "$(uci_get aether_psiphon_region)" --arg tor_tick "$(uci_get aether_tor_tick)" \
+    --arg tor_mode "$(uci_get aether_tor_mode)" --arg tor_region "$(uci_get aether_tor_region)" \
+    --arg psiphon_cdn_ips "$(uci_get aether_psiphon_cdn_ips)" \
+    --arg psiphon_cdn_sni "$(uci_get aether_psiphon_cdn_sni)" \
+    --arg psiphon_conn "$(uci_get aether_psiphon_conn)" \
+    '{id:$id,name:$name,protocol:$protocol,transport:$transport,sni:$sni,fragment:$fragment,fragment_size:$fragment_size,fragment_delay:$fragment_delay,ech:$ech,scan:$scan,obf:$obf,opener:$opener,fingerprint:$fingerprint,server:$server,port:$port,ip:$ip,nat64:$nat64,exit_loc:$exit_loc,dns:$dns,psiphon_tick:$psiphon_tick,psiphon_mode:$psiphon_mode,psiphon_region:$psiphon_region,tor_tick:$tor_tick,tor_mode:$tor_mode,tor_region:$tor_region,psiphon_cdn_ips:$psiphon_cdn_ips,psiphon_cdn_sni:$psiphon_cdn_sni,psiphon_conn:$psiphon_conn}'
+}
+aether_profiles_ensure(){
+  mkdir -p "$BASE/profiles"
+  if ! jq -e 'type=="array" and length>0' "$AEPROF" >/dev/null 2>&1; then
+    _sel=$(uci_get ws_carrier_profile); [ -n "$_sel" ] || _sel=saved-aether
+    aether_profile_current_json "$_sel" | jq '[.]' >"$AEPROF.tmp" && mv "$AEPROF.tmp" "$AEPROF" && chmod 600 "$AEPROF"
+  fi
+  _sel=$(uci_get ws_carrier_profile); [ -n "$_sel" ] || _sel=saved-aether
+  if ! jq -e --arg id "$_sel" 'map(select(.id==$id))|length>0' "$AEPROF" >/dev/null 2>&1; then
+    _cur=$(aether_profile_current_json "$_sel")
+    jq --argjson p "$_cur" '.+[$p]' "$AEPROF" >"$AEPROF.tmp" && mv "$AEPROF.tmp" "$AEPROF" && chmod 600 "$AEPROF"
+  fi
+}
+aether_profile_sync_current(){ # id: store live UCI settings into profile
+  _id=$1; [ -n "$_id" ] || _id=$(uci_get ws_carrier_profile); [ -n "$_id" ] || _id=saved-aether
+  aether_profiles_ensure
+  _cur=$(aether_profile_current_json "$_id")
+  jq --arg id "$_id" --argjson p "$_cur" 'map(select(.id!=$id))+[$p]' "$AEPROF" >"$AEPROF.tmp" \
+    && mv "$AEPROF.tmp" "$AEPROF" && chmod 600 "$AEPROF"
+}
+aether_profile_apply(){ # id: apply profile to live UCI + select as carrier
+  _id=$1; aether_profiles_ensure
+  _p=$(jq -c --arg id "$_id" 'map(select(.id==$id))|.[0]//empty' "$AEPROF")
+  [ -n "$_p" ] || { echo 'Aether profile not found / پروفایل Aether پیدا نشد'; return 1; }
+  _g(){ printf '%s' "$_p" | jq -r --arg k "$1" '.[$k]//""'; }
+  uci set narcic.main.aether_name="$(_g name)"; uci set narcic.main.aether_protocol="$(_g protocol)"
+  uci set narcic.main.aether_transport="$(_g transport)"; uci set narcic.main.aether_sni="$(_g sni)"
+  uci set narcic.main.aether_fragment="$(_g fragment)"; uci set narcic.main.aether_fragment_size="$(_g fragment_size)"
+  uci set narcic.main.aether_fragment_delay="$(_g fragment_delay)"; uci set narcic.main.aether_ech="$(_g ech)"
+  uci set narcic.main.aether_scan="$(_g scan)"; uci set narcic.main.aether_noize="$(_g obf)"
+  uci set narcic.main.aether_opener="$(_g opener)"; uci set narcic.main.aether_fingerprint="$(_g fingerprint)"
+  uci set narcic.main.aether_server="$(_g server)"; uci set narcic.main.aether_port="$(_g port)"
+  uci set narcic.main.aether_ip="$(_g ip)"; uci set narcic.main.aether_nat64="$(_g nat64)"
+  uci set narcic.main.aether_exit_loc="$(_g exit_loc)"; uci set narcic.main.aether_dns="$(_g dns)"
+  uci set narcic.main.aether_psiphon_tick="$(_g psiphon_tick)"; uci set narcic.main.aether_psiphon_mode="$(_g psiphon_mode)"
+  uci set narcic.main.aether_psiphon_region="$(_g psiphon_region)"; uci set narcic.main.aether_tor_tick="$(_g tor_tick)"
+  uci set narcic.main.aether_tor_mode="$(_g tor_mode)"; uci set narcic.main.aether_tor_region="$(_g tor_region)"
+  uci set narcic.main.aether_psiphon_cdn_ips="$(_g psiphon_cdn_ips)"
+  uci set narcic.main.aether_psiphon_cdn_sni="$(_g psiphon_cdn_sni)"
+  uci set narcic.main.aether_psiphon_conn="$(_g psiphon_conn)"
+  if [ "$2" != nord ]; then uci set narcic.main.ws_carrier_profile="$_id"; fi
+  # Only an explicit Carrier Profile selection turns the chain on.
+  # Editing/deleting a profile must not override Reza manual
+  # direct/no-chain selection back to Automatic Aether chain.
+  if [ "$2" = carrier ]; then
+    uci set narcic.main.ws_chain=1
+    uci set narcic.main.ws_carrier=aether; uci set narcic.main.dashboard_engine=windscribe
+  fi
+  if [ "$2" = nord ]; then
+    uci set narcic.main.nord_chain=1
+    uci set narcic.main.nord_carrier=aether
+    uci set narcic.main.nord_carrier_profile="$_id"
+    uci set narcic.main.dashboard_engine=nordvpn
+  fi
+  uci commit narcic
+  log_add INFO aether "Carrier Profile selected id=$_id name=$(_g name) proto=$(_g protocol) endpoint_saved=$([ -n "$(_g server)" ] && echo yes || echo no)"
+}
+aether_profile_save_file(){ # id, fields in /tmp/narcic-aether.txt
+  _id=$1; case "$_id" in ''|*[!A-Za-z0-9_-]*) echo 'bad profile id'; return 1;; esac
+  n=0; while IFS= read -r line || [ -n "$line" ]; do n=$((n+1))
+    case $n in 1) ae_v1=$line;; 2) ae_v2=$line;; 3) ae_v3=$line;; 4) ae_v4=$line;; 5) ae_v5=$line;; 6) ae_v6=$line;; 7) ae_v7=$line;; 8) ae_v8=$line;; 9) ae_v9=$line;; 10) ae_v10=$line;; 11) ae_v11=$line;; 12) ae_v12=$line;; 13) ae_v13=$line;; 14) ae_v14=$line;; 15) ae_v15=$line;; 16) ae_v16=$line;; 17) ae_v17=$line;; 18) ae_v18=$line;; 19) ae_v19=$line;; 20) ae_v20=$line;; 21) ae_v21=$line;; 22) ae_v22=$line;; 23) ae_v23=$line;; 24) ae_v24=$line;; 25) ae_v25=$line;; 26) ae_v26=$line;; 27) ae_v27=$line;; esac
+  done < /tmp/narcic-aether.txt
+  rm -f /tmp/narcic-aether.txt
+  case "$ae_v2" in auto|masque|wg|gool|wiw|mim|wg-over-masque) ;; *) echo 'Invalid Aether protocol'; return 1;; esac
+  case "$ae_v3" in h3|h2) ;; *) ae_v3=h3;; esac
+  case "$ae_v9" in turbo|balanced|thorough|verified|ironclad) ;; *) ae_v9=balanced;; esac
+  case "$ae_v10" in auto|off|light|firewall|balanced|gfw|aggressive) ;; *) ae_v10=auto;; esac
+  case "$ae_v11" in auto|stun|quic-v2|off) ;; *) ae_v11=auto;; esac
+  case "$ae_v15" in v4|v6|both) ;; *) ae_v15=v4;; esac
+  case "$ae_v16" in auto|off|NL|GB|FI|US) ;; *) ae_v16=auto;; esac
+  case "$ae_v17" in auto|[A-Z][A-Z]) ;; *) ae_v17=auto;; esac
+  case "$ae_v14" in ''|*[!0-9]*) ae_v14="";; esac
+  case "$ae_v19" in 1) ;; *) ae_v19=0;; esac; case "$ae_v22" in 1) ;; *) ae_v22=0;; esac
+  case "$ae_v20" in chain|only) ;; *) ae_v20=chain;; esac
+  case "$ae_v23" in chain|reverse|only) ;; *) ae_v23=chain;; esac
+  case "$ae_v21" in auto|[A-Z][A-Z]) ;; *) ae_v21=auto;; esac
+  case "$ae_v24" in auto|[A-Z][A-Z]) ;; *) ae_v24=auto;; esac
+  case "$ae_v27" in auto|cdn|direct) ;; *) ae_v27=auto;; esac
+  ae_v25=$(cdn_ip_list "$ae_v25"); ae_v26=$(cdn_sni_list "$ae_v26")
+  aether_profiles_ensure
+  _p=$(jq -n --arg id "$_id" --arg name "$ae_v1" --arg protocol "$ae_v2" --arg transport "$ae_v3" \
+    --arg sni "${ae_v4:-chatgpt.com}" --arg fragment "$ae_v5" --arg fragment_size "$ae_v6" \
+    --arg fragment_delay "$ae_v7" --arg ech "$ae_v8" --arg scan "$ae_v9" --arg obf "$ae_v10" \
+    --arg opener "$ae_v11" --arg fingerprint "$ae_v12" --arg server "$ae_v13" --arg port "$ae_v14" \
+    --arg ip "$ae_v15" --arg nat64 "$ae_v16" --arg exit_loc "$ae_v17" --arg dns "$ae_v18" \
+    --arg psiphon_tick "$ae_v19" --arg psiphon_mode "$ae_v20" --arg psiphon_region "$ae_v21" \
+    --arg tor_tick "$ae_v22" --arg tor_mode "$ae_v23" --arg tor_region "$ae_v24" \
+    --arg psiphon_cdn_ips "$ae_v25" --arg psiphon_cdn_sni "$ae_v26" --arg psiphon_conn "$ae_v27" \
+    '{id:$id,name:$name,protocol:$protocol,transport:$transport,sni:$sni,fragment:$fragment,fragment_size:$fragment_size,fragment_delay:$fragment_delay,ech:$ech,scan:$scan,obf:$obf,opener:$opener,fingerprint:$fingerprint,server:$server,port:$port,ip:$ip,nat64:$nat64,exit_loc:$exit_loc,dns:$dns,psiphon_tick:$psiphon_tick,psiphon_mode:$psiphon_mode,psiphon_region:$psiphon_region,tor_tick:$tor_tick,tor_mode:$tor_mode,tor_region:$tor_region,psiphon_cdn_ips:$psiphon_cdn_ips,psiphon_cdn_sni:$psiphon_cdn_sni,psiphon_conn:$psiphon_conn}')
+  jq --arg id "$_id" --argjson p "$_p" 'map(select(.id!=$id))+[$p]' "$AEPROF" >"$AEPROF.tmp" \
+    && mv "$AEPROF.tmp" "$AEPROF" && chmod 600 "$AEPROF" || return 1
+  # Editing the selected Carrier Profile updates live settings at once,
+  # so Dashboard Connect uses the new endpoint without re-selecting.
+  if [ "$_id" = "$(uci_get ws_carrier_profile)" ]; then aether_profile_apply "$_id" >/dev/null; fi
+  log_add INFO aether "Aether profile saved id=$_id name=$ae_v1 proto=$ae_v2 endpoint_saved=$([ -n "$ae_v13" ] && echo yes || echo no)"
+  echo ok
+}
+aether_profile_delete(){ # id
+  _id=$1; aether_profiles_ensure
+  [ "$(jq length "$AEPROF")" -gt 1 ] || { echo 'آخرین پروفایل حذف نمی‌شود'; return 1; }
+  jq --arg id "$_id" 'map(select(.id!=$id))' "$AEPROF" >"$AEPROF.tmp" && mv "$AEPROF.tmp" "$AEPROF" && chmod 600 "$AEPROF"
+  if [ "$_id" = "$(uci_get ws_carrier_profile)" ]; then
+    _next=$(jq -r '.[0].id' "$AEPROF"); aether_profile_apply "$_next" >/dev/null
+  fi
+  log_add INFO aether "Aether profile deleted id=$_id"
+  echo ok
+}
+
 scan_aether(){
   if [ "$(uci_get aether_psiphon_tick)" = 1 ] && [ "$(uci_get aether_psiphon_mode)" = only ]; then
     scan_status "error:در حالت Psiphon خالی اسکن Endpoint Aether نیست؛ اتصال را بزنید"
@@ -2701,6 +3021,9 @@ scan_aether(){
   if [ -n "$best" ]; then
     bip=${best%:*}; bport=${best##*:}
     uci set narcic.main.aether_server="$bip"; uci set narcic.main.aether_port="$bport"; uci commit narcic
+    aether_profile_sync_current "$(uci_get ws_carrier_profile)"
+    mkdir -p /tmp/narcic; aether_carrier_fingerprint >/tmp/narcic/aether-carrier-fingerprint
+    log_add INFO scan "scan carrier fingerprint refreshed; Dashboard can reuse warm Aether carrier"
     log_add INFO scan "scan end ok; best endpoint saved ip=$bip port=$bport candidates=$n connected=$scan_ok (Save-and-connect will use it)"
     if [ $scan_ok = 1 ]; then scan_status "ok:اسکن تمام شد؛ بهترین Endpoint ذخیره و متصل شد: $best"
     else scan_status "ok:اسکن تمام شد؛ بهترین Endpoint ذخیره شد: $best — ذخیره و اتصال را بزنید"; fi
@@ -3024,7 +3347,7 @@ update_apply(){
       /etc/init.d/tailscale stop >/dev/null 2>&1; killall tailscaled 2>/dev/null
       log_add WARN update "bridge daemon stopped for update only; bridge_enabled and stored key preserved"
     fi
-    printf '/etc/config/narcic\n/etc/narcic/aether-keys/\n/etc/narcic/psiphon/\n/etc/narcic/profiles/\n/etc/narcic/backup/\n/etc/narcic/windscribe/\n/etc/narcic/firefox/\n/etc/narcic/snapshots/\n/etc/config/wireless\n/etc/narcic-ap.done\n/etc/narcic/tailscale/\n/etc/tailscale/\n/etc/narcic/cores/\n/etc/narcic/geph/\n/etc/config/tailscale\n/etc/config/firewall\n/etc/config/luci\n/etc/config/system\n/etc/config/network\n/etc/config/dhcp\n/etc/config/uhttpd\n/etc/config/dropbear\n/etc/config/rpcd\n/etc/passwd\n/etc/shadow\n/etc/group\n/etc/dropbear/\n' >>/etc/sysupgrade.conf
+    printf '/etc/config/narcic\n/etc/narcic/aether-keys/\n/etc/narcic/psiphon/\n/etc/narcic/profiles/\n/etc/narcic/backup/\n/etc/narcic/windscribe/\n/etc/narcic/firefox/\n/etc/narcic/snapshots/\n/etc/config/wireless\n/etc/narcic-ap.done\n/etc/narcic/tailscale/\n/etc/tailscale/\n/etc/narcic/cores/\n/etc/narcic/geph/\n/etc/config/tailscale\n/etc/crontabs/root\n/etc/config/firewall\n/etc/config/luci\n/etc/config/system\n/etc/config/network\n/etc/config/dhcp\n/etc/config/uhttpd\n/etc/config/dropbear\n/etc/config/rpcd\n/etc/passwd\n/etc/shadow\n/etc/group\n/etc/dropbear/\n' >>/etc/sysupgrade.conf
     sync
     sysupgrade /tmp/narcic/fw.img.gz >>"$LOGF" 2>&1
     # sysupgrade reboots on success; reaching here means it failed.
@@ -3309,6 +3632,11 @@ case "$1" in restart-bg) act=shield-connect-$_eng; pidf=/tmp/narcic/connect.pid;
  watchdog-run) watchdog_run ;;
  restart) shield_connect "$(dashboard_engine)" ;;
  scan) scan_aether ;;
+ aether-profiles-json) aether_profiles_ensure; jq -c --arg sel "$(uci_get ws_carrier_profile)" '{selected:$sel,profiles:.}' "$AEPROF" ;;
+ aether-profile-save) aether_profile_save_file "$2" ;;
+ aether-profile-apply) aether_profile_apply "$2" carrier && echo ok ;;
+ nord-carrier-profile-apply) aether_profile_apply "$2" nord && echo ok ;;
+ aether-profile-delete) aether_profile_delete "$2" ;;
  scan-status) st=$(cat /tmp/narcic/scan-status 2>/dev/null); [ -n "$st" ] || st='idle:'; printf '%s\n' "$st"; cat "$BASE/scan-endpoints.txt" 2>/dev/null; printf '===SCANLOG===\n'; scan_log_lines; exit 0 ;;
  identity-status) identity_lines ;;
  register-keys) echo registering >/tmp/narcic/identity-status; launch_bg register-keys-run /tmp/narcic/register.pid || true; echo 'در حال گرفتن کلیدها در پس‌زمینه…' ;;
@@ -3346,8 +3674,8 @@ case "$1" in restart-bg) act=shield-connect-$_eng; pidf=/tmp/narcic/connect.pid;
    ping=$(cat /tmp/narcic/ping_ms 2>/dev/null || echo 0)
    cs=$(cat /tmp/narcic/connect-status 2>/dev/null); cstate=${cs%%:*}; crest=${cs#*:}; cpct=0; case "$crest" in [0-9]*:*) cpct=${crest%%:*}; cmsg=${crest#*:};; *) cmsg=$crest;; esac; [ "$cstate" = "$cs" ] && cmsg=""; [ "$cstate" = ok ] && cpct=100; cmsg=$(printf '%s' "$cmsg" | tr -d '"\\')
    sel_json=$(selection_json)
-   printf '{"enabled":%s,"connect_state":"%s","connect_msg":"%s","connect_pct":%s,"engine":"%s","profile":"%s","wan_ip":"%s","exit_ip":"%s","exit_loc":"%s","exit_city":"%s","exit_org":"%s","uptime_s":%s,"rx_mb":%s,"tx_mb":%s,"dl_bytes":%s,"ul_bytes":%s,"temp_c":%s,"version":"%s","language":"%s","dashboard_engine":"%s","engines":{"aether":%s,"xray":%s,"windscribe":%s,"firefox":%s,"nordvpn":%s},"profiles":[{"id":"aether","name":"aether","engine":"aether","ping":%s}],"settings":{"kill_switch":%s,"lan_bypass":%s,"aether_default":%s},"selection":%s}\n' \
-     "$en" "${cstate:-idle}" "$cmsg" "${cpct:-0}" "$eng" "$prof" "$wan" "$ex" "$exloc" "$excity" "$exorg" "$up" "$((${dl_b:-0}/1048576))" "$((${ul_b:-0}/1048576))" "${dl_b:-0}" "${ul_b:-0}" "$temp" "$(cat $BASE/version)" "$LANG_SEL" "$(dashboard_engine)" "$xa" "$xx" "$([ -f /tmp/narcic/ws-active ] && echo 1 || echo 0)" "$(ff_connected && echo 1 || echo 0)" "$([ "$(cat /tmp/narcic/active-engine 2>/dev/null)" = nordvpn ] && [ -n "$ex" ] && [ "$cstate" = ok ] && echo 1 || echo 0)" "${ping:-0}" "$(uci_get kill_switch)" "$(uci_get lan_bypass)" "$(uci_get aether_default)" "$sel_json" ;;
+   printf '{"enabled":%s,"connect_state":"%s","connect_msg":"%s","connect_pct":%s,"engine":"%s","profile":"%s","wan_ip":"%s","exit_ip":"%s","exit_loc":"%s","exit_city":"%s","exit_org":"%s","uptime_s":%s,"rx_mb":%s,"tx_mb":%s,"dl_bytes":%s,"ul_bytes":%s,"temp_c":%s,"version":"%s","language":"%s","dashboard_engine":"%s","engines":{"aether":%s,"xray":%s,"windscribe":%s,"firefox":%s,"nordvpn":%s},"profiles":[{"id":"aether","name":"aether","engine":"aether","ping":%s}],"settings":{"kill_switch":%s,"lan_bypass":%s,"aether_default":%s,"panel_theme":"%s","panel_mode":"%s"},"selection":%s}\n' \
+     "$en" "${cstate:-idle}" "$cmsg" "${cpct:-0}" "$eng" "$prof" "$wan" "$ex" "$exloc" "$excity" "$exorg" "$up" "$((${dl_b:-0}/1048576))" "$((${ul_b:-0}/1048576))" "${dl_b:-0}" "${ul_b:-0}" "$temp" "$(cat $BASE/version)" "$LANG_SEL" "$(dashboard_engine)" "$xa" "$xx" "$([ -f /tmp/narcic/ws-active ] && echo 1 || echo 0)" "$(ff_connected && echo 1 || echo 0)" "$([ "$(cat /tmp/narcic/active-engine 2>/dev/null)" = nordvpn ] && [ -n "$ex" ] && [ "$cstate" = ok ] && echo 1 || echo 0)" "${ping:-0}" "$(uci_get kill_switch)" "$(uci_get lan_bypass)" "$(uci_get aether_default)" "$(uci_get panel_theme)" "$(uci_get panel_mode)" "$sel_json" ;;
  log-add) shift; lvl=$1; src=$2; shift 2; log_add "$lvl" "$src" "$*" ;;
  log-text|log-json)
    # v1.0.6 log fix: plain text first (no JSON to break), capped at 220
@@ -3577,7 +3905,7 @@ case "$1" in restart-bg) act=shield-connect-$_eng; pidf=/tmp/narcic/connect.pid;
    uci commit narcic
    log_add INFO aether "Aether profile saved proto=$ae_v2 transport=$ae_v3 scan=$ae_v9 exit=$ae_v17 nat64=$ae_v16 psiphon_tick=$ae_v19/$ae_v20/$ae_v21 tor_tick=$ae_v22/$ae_v23/$ae_v24 cdn_ips=${ae_v25:-none} cdn_sni=${ae_v26:-none}"
    echo ok ;;
- set-main) case "$2" in aether_exit_loc) case "$3" in auto|[A-Z][A-Z]) uci set "narcic.main.$2=$3"; uci commit narcic; echo ok;; *) echo "$(msg 'Invalid exit location' 'کشور خروج درست نیست')"; exit 1;; esac;; kill_switch) [ "$(uci_get kill_switch)" = "$3" ] || "$0" killswitch-toggle >/dev/null; echo ok;; dashboard_engine) case "$3" in aether|xray|windscribe|tor|psiphon|auto|geph|firefox|urnetwork|tunnelbear|outline|lantern|nordvpn|amneziawg|anytls|xhttp-reality|proton|openconnect|ikev2|openvpn) uci set "narcic.main.dashboard_engine=$3"; uci commit narcic; echo ok;; *) echo 'bad engine'; exit 1;; esac;; lan_bypass|aether_default|run_all|auto_best|language) uci set "narcic.main.$2=$3"; uci commit narcic; echo ok;; *) echo "$(msg 'Unknown setting' 'تنظیم ناشناخته')"; exit 1;; esac ;;
+ set-main) case "$2" in aether_exit_loc) case "$3" in auto|[A-Z][A-Z]) uci set "narcic.main.$2=$3"; uci commit narcic; echo ok;; *) echo "$(msg 'Invalid exit location' 'کشور خروج درست نیست')"; exit 1;; esac;; kill_switch) [ "$(uci_get kill_switch)" = "$3" ] || "$0" killswitch-toggle >/dev/null; echo ok;; dashboard_engine) case "$3" in aether|xray|windscribe|tor|psiphon|auto|geph|firefox|urnetwork|tunnelbear|outline|lantern|nordvpn|amneziawg|anytls|xhttp-reality|proton|openconnect|ikev2|openvpn) uci set "narcic.main.dashboard_engine=$3"; uci commit narcic; echo ok;; *) echo 'bad engine'; exit 1;; esac;; lan_bypass|aether_default|run_all|auto_best|language) uci set "narcic.main.$2=$3"; uci commit narcic; echo ok;; panel_theme) case "$3" in default|ocean|violet|crimson|gold) uci set "narcic.main.panel_theme=$3"; uci commit narcic; sync; echo ok;; *) echo 'bad theme'; exit 1;; esac;; panel_mode) case "$3" in dark|light) uci set "narcic.main.panel_mode=$3"; uci commit narcic; sync; echo ok;; *) echo 'bad mode'; exit 1;; esac;; *) echo "$(msg 'Unknown setting' 'تنظیم ناشناخته')"; exit 1;; esac ;;
  set-language) case "$2" in fa|en) uci set "narcic.main.language=$2"; uci commit narcic; uci set "luci.main.lang=$2"; uci commit luci; echo ok;; *) echo "bad language"; exit 1;; esac ;;
  import-connect) ensure_time; wg_import_connect "$2" "$3" "$4" ;;
  wg-connect) wg_connect ;;
@@ -3610,7 +3938,7 @@ case "$1" in restart-bg) act=shield-connect-$_eng; pidf=/tmp/narcic/connect.pid;
  ff-locations) ff_ensure >/dev/null && ff_api GET /api/locations; echo ;;
  ff-locations-ping) ff_ensure >/dev/null && ff_api POST /api/locations/ping '{"fresh":true}'; echo ;;
  ff-location-ping) ff_ensure >/dev/null && ff_api POST /api/locations/ping "$(jq -nc --arg c "$2" '{codes:[$c],fresh:true}')"; echo ;;
- ff-location) ff_ensure >/dev/null && ff_api POST /api/location "$(jq -nc --arg c "$2" '{country:$c}')"; echo ;;
+ ff-location) ff_ensure >/dev/null && ff_api POST /api/location "$(jq -nc --arg c "$2" '{country:$c}')" >/dev/null && { uci set narcic.main.dashboard_engine=firefox; uci set "narcic.main.firefox_location=$2"; uci commit narcic; echo '{"ok":true,"engine":"firefox","location":"'"$2"'"}'; } ;;
  ff-settings) ff_ensure >/dev/null && ff_api GET /api/settings; echo ;;
  ff-settings-save) ff_ensure >/dev/null && ff_api PUT /api/settings "$(cat /tmp/narcic-ff.txt)"; rm -f /tmp/narcic-ff.txt; echo ;;
  ff-account-activate) ff_api POST "/api/accounts/$2/activate" '{}'; echo ;;
@@ -3842,8 +4170,11 @@ case "$1" in restart-bg) act=shield-connect-$_eng; pidf=/tmp/narcic/connect.pid;
   restore-verify) backup_pass_read && restore_decode_verify && { rm -f /tmp/narcic-restore.tar.gz; echo 'فایل و رمز درست است'; }; _r=$?; unset NARCIC_BAK_PASS; exit $_r ;;
   restore-apply) restore_apply ;;
   clipboard-import) clipboard_import ;;
-  engine-config-save) /usr/sbin/narcic-engines save "$2" ;;
+  engine-config-save) /usr/sbin/narcic-engines save "$2" && { case "$2" in aether|xray|windscribe|tor|psiphon|firefox|urnetwork|lantern|nordvpn|amneziawg|anytls|xhttp-reality|geph|proton|outline|openconnect|ikev2|openvpn) uci set "narcic.main.dashboard_engine=$2"; uci commit narcic;; esac; } ;;
   engine-config-status) /usr/sbin/narcic-engines status "$2" ;;
+  extra-start) /usr/sbin/narcic-extra start "$2" ;;
+  extra-stop) /usr/sbin/narcic-extra stop "$2" ;;
+  extra-test) /usr/sbin/narcic-extra test "$2" ;;
   nord-account|nord-token-save|nord-settings-save|nord-fetch-all|outline-check) /usr/sbin/narcic-nord "$1" ;;
   nord-countries) /usr/sbin/narcic-nord "$1" "$2" ;;
   nord-servers) /usr/sbin/narcic-nord "$1" "$2" "$3" ;;
@@ -3851,14 +4182,15 @@ case "$1" in restart-bg) act=shield-connect-$_eng; pidf=/tmp/narcic/connect.pid;
   nord-fetch-all-servers) /usr/sbin/narcic-nord "$1" ;;
   nord-pos-save) /usr/sbin/narcic-nord "$1" "$2" "$3" ;;
   outline-sync|outline-servers) /usr/sbin/narcic-nord "$1" ;;
-  outline-select|outline-ping) /usr/sbin/narcic-nord "$1" "$2" ;;
+  outline-select) /usr/sbin/narcic-nord "$1" "$2" && { uci set narcic.main.dashboard_engine=outline; uci commit narcic; } ;;
+  outline-ping) /usr/sbin/narcic-nord "$1" "$2" ;;
   xray-ping) /usr/sbin/narcic-engines xray-ping "$2" ;;
   xray-ping-all) /usr/sbin/narcic-engines xray-ping-all ;;
   xray-ping-all-status) /usr/sbin/narcic-engines xray-ping-all-status ;;
   xray-ping-stop) /usr/sbin/narcic-engines xray-ping-stop ;;
   lantern-servers) /usr/sbin/narcic-engines lantern-servers ;;
   lantern-status) /usr/sbin/narcic-engines lantern-status ;;
-  lantern-settings-save) /usr/sbin/narcic-engines lantern-settings-save ;;
+  lantern-settings-save) /usr/sbin/narcic-engines lantern-settings-save && { uci set narcic.main.dashboard_engine=lantern; uci commit narcic; } ;;
   lantern-account) /usr/sbin/narcic-engines lantern-account "$2" ;;
   lantern-update-config) /usr/sbin/narcic-engines lantern-update-config ;;
   lantern-features) /usr/sbin/narcic-engines lantern-features ;;

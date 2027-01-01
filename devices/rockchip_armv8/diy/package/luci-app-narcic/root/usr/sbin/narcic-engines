@@ -15,6 +15,9 @@ field(){ sed -n "s/^[[:space:]]*$1[[:space:]]*[:=][[:space:]]*//p" "$2" 2>/dev/n
 wg_field(){ sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" "$2" 2>/dev/null | head -1 | tr -d '\r'; }
 port_listening(){ netstat -lnt 2>/dev/null | grep -q "127.0.0.1:$1" || ss -lnt 2>/dev/null | grep -q ":$1"; }
 wait_port(){ _i=0; while [ $_i -lt "${2:-60}" ]; do port_listening "$1" && return 0; sleep 1; _i=$((_i+1)); done; return 1; }
+fast_sleep(){ timeout "$1" sleep 1 2>/dev/null || true; }
+wait_pid_gone(){ _wp=$1; _i=0; while [ -n "$_wp" ] && kill -0 "$_wp" 2>/dev/null && [ $_i -lt 10 ]; do fast_sleep 0.1; _i=$((_i+1)); done; }
+udp_port_listening(){ _hex=$(printf '%04X' "$1"); grep -qi ":$_hex " /proc/net/udp /proc/net/udp6 2>/dev/null; }
 wan_dev(){ ip route show default 2>/dev/null | awk '{print $5; exit}'; }
 wan_gw(){ ip route show default 2>/dev/null | awk '{print $3; exit}'; }
 resolve_ip(){ case "$1" in *[!0-9.]*) nslookup "$1" 2>/dev/null | awk '/^Address: /{print $2} /^Address [0-9]+: /{print $3}' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' | head -1;; *) echo "$1";; esac; }
@@ -25,7 +28,7 @@ pin_endpoint(){
   echo "$_ip" >"$TMP/$2.pin"; echo "$_ip"
 }
 unpin_all(){ for _f in "$TMP"/*.pin; do [ -f "$_f" ] || continue; ip route del "$(cat "$_f")/32" 2>/dev/null; rm -f "$_f"; done; }
-valid_engine(){ case "$1" in urnetwork|lantern|nordvpn|amneziawg|anytls|xhttp-reality|geph|proton|outline|openconnect|ikev2|openvpn) return 0;; *) return 1;; esac; }
+valid_engine(){ case "$1" in urnetwork|lantern|nordvpn|amneziawg|anytls|xhttp-reality|geph|proton|outline|openconnect|ikev2|openvpn|ssh|dns|masterdns|whitedns|mhrv|sstp|sni-spoof|proxy-chain|cross-chain|telegram|patt) return 0;; *) return 1;; esac; }
 config_save(){
   _e=$1; valid_engine "$_e" || { echo "bad engine"; return 1; }
   _src=/tmp/narcic-engine.txt; [ -s "$_src" ] || { echo "کانفیگ خالی است / config is empty"; return 1; }
@@ -205,13 +208,14 @@ start_openconnect(){
   echo "1818 /tmp/narcic/singbox-oc.json"
 }
 nord_udp_fwd(){ # $1 listen_port $2 dst_host $3 dst_port $4 carrier_socks_port
-  [ -f "$TMP/nord-udp-fwd.pid" ] && kill "$(cat "$TMP/nord-udp-fwd.pid")" 2>/dev/null; sleep 1
+  if [ -f "$TMP/nord-udp-fwd.pid" ] && kill -0 "$(cat "$TMP/nord-udp-fwd.pid")" 2>/dev/null && udp_port_listening "$1" && grep -q "\"listen_port\":$1" "$TMP/nord-udp-fwd.json" 2>/dev/null && grep -q "\"override_address\":\"$2\"" "$TMP/nord-udp-fwd.json" 2>/dev/null && grep -q "\"override_port\":$3" "$TMP/nord-udp-fwd.json" 2>/dev/null && grep -q "\"server_port\":$4" "$TMP/nord-udp-fwd.json" 2>/dev/null; then log_e INFO "nord udp chain forwarder warm reuse 127.0.0.1:$1 via carrier socks $4"; return 0; fi
+  _oldfwd=$(cat "$TMP/nord-udp-fwd.pid" 2>/dev/null); [ -n "$_oldfwd" ] && kill "$_oldfwd" 2>/dev/null; wait_pid_gone "$_oldfwd"
   jq -nc --argjson lp "$1" --arg dh "$2" --argjson dp "$3" --argjson cp "$4" \
     '{log:{level:"warn"},inbounds:[{type:"direct",tag:"in",listen:"127.0.0.1",listen_port:$lp,network:"udp",override_address:$dh,override_port:$dp}],outbounds:[{type:"socks",tag:"carrier",server:"127.0.0.1",server_port:$cp,version:"5"}],route:{final:"carrier"}}' \
     >"$TMP/nord-udp-fwd.json" && chmod 600 "$TMP/nord-udp-fwd.json" || return 1
   sing-box check -c "$TMP/nord-udp-fwd.json" >/dev/null 2>&1 || return 1
   sing-box run -c "$TMP/nord-udp-fwd.json" >>"$TMP/nord-udp-fwd.log" 2>&1 &
-  echo $! >"$TMP/nord-udp-fwd.pid"; sleep 1
+  echo $! >"$TMP/nord-udp-fwd.pid"; _i=0; while [ $_i -lt 20 ]; do udp_port_listening "$1" && break; fast_sleep 0.1; _i=$((_i+1)); done
   log_e INFO "nord udp chain forwarder 127.0.0.1:$1 -> $2:$3 via carrier socks $4"
 }
 start_nord_ovpn(){
@@ -221,6 +225,7 @@ start_nord_ovpn(){
   _rport=$(sed -n 's/^[[:space:]]*remote[[:space:]][[:space:]]*[^[:space:]]*[[:space:]][[:space:]]*\([0-9]*\).*/\1/p' "$_f" | head -1)
   [ -n "$_rport" ] || _rport=1194
   _oproto=$(sed -n 's/^[[:space:]]*proto[[:space:]][[:space:]]*\([a-z]*\).*/\1/p' "$_f" | head -1)
+  [ -n "$_remote" ] || { echo "NordVPN OpenVPN: کانفیگ ذخیره‌شده برای این سرور آماده نیست؛ سرور را دوباره انتخاب کنید" >&2; return 1; }
   _socks=""
   if [ -n "$NORD_SOCKS_PORT" ] && [ "$_oproto" = udp ]; then
     # Real UDP chain: sing-box direct UDP inbound -> carrier SOCKS5
@@ -232,6 +237,7 @@ start_nord_ovpn(){
   _user=$(field username "$_f"); _pass=$(field password "$_f")
   mkdir -p "$PROF/nordvpn"
   grep -viE '^[[:space:]]*(username|password)[[:space:]]*[:=]' "$_f" >"$PROF/nordvpn/nord.ovpn"; chmod 600 "$PROF/nordvpn/nord.ovpn"
+  if [ -n "$NORD_SOCKS_PORT" ] && [ "$_oproto" = udp ]; then grep -viE "^[[:space:]]*remote[[:space:]]" "$PROF/nordvpn/nord.ovpn" >"$PROF/nordvpn/nord.tmp" && mv "$PROF/nordvpn/nord.tmp" "$PROF/nordvpn/nord.ovpn"; echo "remote 127.0.0.1 11940 udp" >>"$PROF/nordvpn/nord.ovpn"; echo "tun-mtu 1280" >>"$PROF/nordvpn/nord.ovpn"; echo "mssfix 1240" >>"$PROF/nordvpn/nord.ovpn"; chmod 600 "$PROF/nordvpn/nord.ovpn"; _socks=""; fi
   _auth=""
   if [ -n "$_user" ]; then printf '%s\n%s\n' "$_user" "$_pass" >"$PROF/nordvpn/auth.txt"; chmod 600 "$PROF/nordvpn/auth.txt"; _auth="--auth-user-pass $PROF/nordvpn/auth.txt"; fi
   [ -f "$TMP/openvpn.pid" ] && kill "$(cat "$TMP/openvpn.pid")" 2>/dev/null
@@ -241,7 +247,7 @@ start_nord_ovpn(){
   openvpn --config "$PROF/nordvpn/nord.ovpn" --dev narcic-ovpn --dev-type tun --route-nopull \
     --pull-filter ignore "ping" --ping 10 --ping-restart 60 \
     --script-security 0 --daemon --writepid "$TMP/openvpn.pid" --log-append /tmp/narcic/openvpn.log $_auth $_socks
-  _i=0; while [ $_i -lt 60 ]; do ip addr show narcic-ovpn 2>/dev/null | grep -q 'inet ' && break; grep -q AUTH_FAILED /tmp/narcic/openvpn.log 2>/dev/null && break; sleep 1; _i=$((_i+1)); done
+  _i=0; while [ $_i -lt 60 ]; do ip addr show narcic-ovpn 2>/dev/null | grep -q 'inet ' && break; grep -q AUTH_FAILED /tmp/narcic/openvpn.log 2>/dev/null && break; [ -f "$TMP/openvpn.pid" ] && ! kill -0 "$(cat "$TMP/openvpn.pid")" 2>/dev/null && break; sleep 1; _i=$((_i+1)); done
   if ! ip addr show narcic-ovpn 2>/dev/null | grep -q 'inet '; then
     if grep -q AUTH_FAILED /tmp/narcic/openvpn.log 2>/dev/null; then echo "NordVPN OpenVPN: این سرور احراز هویت را رد کرد (AUTH_FAILED)؛ سرور یا کشور دیگری انتخاب کنید" >&2; else echo "NordVPN OpenVPN: تونل بالا نیامد؛ لاگ را ببینید" >&2; fi
     [ -f "$TMP/openvpn.pid" ] && kill "$(cat "$TMP/openvpn.pid")" 2>/dev/null; return 1; fi
@@ -296,7 +302,12 @@ start_ikev2(){
     pin_endpoint "$_server" ikev2 >/dev/null || { echo "IKEv2: سرور حل نشد" >&2; return 1; }
   fi
   mkdir -p "$PROF/ikev2" /etc/swanctl /etc/swanctl/x509ca
-  [ -f /etc/ssl/certs/ca-certificates.crt ] && cp /etc/ssl/certs/ca-certificates.crt /etc/swanctl/x509ca/system-ca.crt 2>/dev/null
+  # strongSwan loads one CA per file in x509ca; a bundle file only loads
+  # its first cert, so split the system bundle (IKEv2 cert chain fix).
+  if [ -f /etc/ssl/certs/ca-certificates.crt ]; then
+    rm -f /etc/swanctl/x509ca/system-ca*.crt
+    awk '/BEGIN CERTIFICATE/{n++} {print > ("/etc/swanctl/x509ca/system-ca-" n ".crt")}' /etc/ssl/certs/ca-certificates.crt 2>/dev/null
+  fi
   if [ -n "$_psk" ]; then _auth="auth = psk"; _secret="secrets { ike-narcic { id = $_lid
         secret = \"$_psk\" } }"
   else _auth="auth = eap-mschapv2
@@ -484,13 +495,14 @@ lantern_account(){ # optional Pro only; free use never blocked
 }
 # --- Windscribe OpenVPN/Stealth/WStunnel ---
 ws_tcp_fwd(){ # listen_port dst_ip dst_port carrier_socks -- TCP via carrier SOCKS
-  [ -f "$TMP/ws-tcp-fwd.pid" ] && kill "$(cat "$TMP/ws-tcp-fwd.pid")" 2>/dev/null; sleep 1
+  if [ -f "$TMP/ws-tcp-fwd.pid" ] && kill -0 "$(cat "$TMP/ws-tcp-fwd.pid")" 2>/dev/null && port_listening "$1" && grep -q "\"listen_port\":$1" "$TMP/ws-tcp-fwd.json" 2>/dev/null && grep -q "\"override_address\":\"$2\"" "$TMP/ws-tcp-fwd.json" 2>/dev/null && grep -q "\"override_port\":$3" "$TMP/ws-tcp-fwd.json" 2>/dev/null && grep -q "\"server_port\":$4" "$TMP/ws-tcp-fwd.json" 2>/dev/null; then log_e INFO "ws tcp chain forwarder warm reuse 127.0.0.1:$1 via carrier socks $4"; return 0; fi
+  _oldfwd=$(cat "$TMP/ws-tcp-fwd.pid" 2>/dev/null); [ -n "$_oldfwd" ] && kill "$_oldfwd" 2>/dev/null; wait_pid_gone "$_oldfwd"
   jq -nc --argjson lp "$1" --arg dh "$2" --argjson dp "$3" --argjson cp "$4" \
     '{log:{level:"warn"},inbounds:[{type:"direct",tag:"in",listen:"127.0.0.1",listen_port:$lp,network:"tcp",override_address:$dh,override_port:$dp}],outbounds:[{type:"socks",tag:"carrier",server:"127.0.0.1",server_port:$cp,version:"5"}],route:{final:"carrier"}}' \
     >"$TMP/ws-tcp-fwd.json" && chmod 600 "$TMP/ws-tcp-fwd.json" || return 1
   sing-box check -c "$TMP/ws-tcp-fwd.json" >/dev/null 2>&1 || return 1
   sing-box run -c "$TMP/ws-tcp-fwd.json" >>"$TMP/ws-tcp-fwd.log" 2>&1 &
-  echo $! >"$TMP/ws-tcp-fwd.pid"; sleep 1; port_listening "$1"
+  echo $! >"$TMP/ws-tcp-fwd.pid"; _i=0; while [ $_i -lt 20 ]; do port_listening "$1" && break; fast_sleep 0.1; _i=$((_i+1)); done; port_listening "$1"
 }
 start_ws_ovpn(){ # env WS_SOCKS_PORT carrier (empty=direct); meta from narcic-ws prepare
   _meta=/etc/narcic/windscribe/active-meta.json; _f=$(cfg_file windscribe)
@@ -526,14 +538,15 @@ start_ws_ovpn(){ # env WS_SOCKS_PORT carrier (empty=direct); meta from narcic-ws
   esac
   _user=$(field username "$_f"); _pass=$(field password "$_f")
   grep -viE '^[[:space:]]*(username|password)[[:space:]]*[:=]' "$_f" >"$PROF/windscribe/client.ovpn"; chmod 600 "$PROF/windscribe/client.ovpn"
+  if [ "$_proto" = openvpn_udp ] && [ -n "$WS_SOCKS_PORT" ]; then grep -viE "^[[:space:]]*remote[[:space:]]" "$PROF/windscribe/client.ovpn" >"$PROF/windscribe/client.tmp" && mv "$PROF/windscribe/client.tmp" "$PROF/windscribe/client.ovpn"; echo "remote 127.0.0.1 11941 udp" >>"$PROF/windscribe/client.ovpn"; echo "tun-mtu 1280" >>"$PROF/windscribe/client.ovpn"; echo "mssfix 1240" >>"$PROF/windscribe/client.ovpn"; chmod 600 "$PROF/windscribe/client.ovpn"; _extra=""; fi
   printf '%s\n%s\n' "$_user" "$_pass" >"$PROF/windscribe/auth.txt"; chmod 600 "$PROF/windscribe/auth.txt"
   [ -f "$TMP/openvpn.pid" ] && kill "$(cat "$TMP/openvpn.pid")" 2>/dev/null
-  for _op in $(pidof openvpn 2>/dev/null); do kill "$_op" 2>/dev/null; done; ip link del narcic-ovpn 2>/dev/null; sleep 1; : > /tmp/narcic/openvpn.log
+  for _op in $(pidof openvpn 2>/dev/null); do kill "$_op" 2>/dev/null; done; _i=0; while pidof openvpn >/dev/null 2>&1 && [ $_i -lt 10 ]; do fast_sleep 0.1; _i=$((_i+1)); done; ip link del narcic-ovpn 2>/dev/null; : > /tmp/narcic/openvpn.log
   openvpn --config "$PROF/windscribe/client.ovpn" --dev narcic-ovpn --dev-type tun --route-nopull \
     --pull-filter ignore "ping" --ping 10 --ping-restart 60 \
     --script-security 0 --daemon --writepid "$TMP/openvpn.pid" --log-append /tmp/narcic/openvpn.log \
     --auth-user-pass "$PROF/windscribe/auth.txt" $_extra
-  _i=0; while [ $_i -lt 90 ]; do ip addr show narcic-ovpn 2>/dev/null | grep -q 'inet ' && break; grep -q AUTH_FAILED /tmp/narcic/openvpn.log 2>/dev/null && break; sleep 1; _i=$((_i+1)); done
+  _i=0; while [ $_i -lt 225 ]; do ip addr show narcic-ovpn 2>/dev/null | grep -q 'inet ' && break; grep -q AUTH_FAILED /tmp/narcic/openvpn.log 2>/dev/null && break; fast_sleep 0.2; _i=$((_i+1)); done
   if ! ip addr show narcic-ovpn 2>/dev/null | grep -q 'inet '; then
     if grep -q AUTH_FAILED /tmp/narcic/openvpn.log 2>/dev/null; then echo "Windscribe $_proto: سرور احراز هویت را رد کرد (AUTH_FAILED)؛ دوباره وارد حساب شوید یا سرور دیگری انتخاب کنید" >&2;
     else echo "Windscribe $_proto: تونل بالا نیامد؛ لاگ OpenVPN را ببینید" >&2; fi

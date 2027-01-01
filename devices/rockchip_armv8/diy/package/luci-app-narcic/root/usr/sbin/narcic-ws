@@ -46,6 +46,7 @@ api(){
     http://*) _try2 "https://api.windscribe.com/$_p" -x "$_relay" && { cat "$_out"; return 0; } ;;
   esac
   # Carrier first: direct Windscribe API is filtered; Aether/Firefox SOCKS before direct (Reza 2026-12-31)
+  if netstat -lnt 2>/dev/null | grep -q '127.0.0.1:1818'; then _try2 "https://api.windscribe.com/$_p" --socks5-hostname 127.0.0.1:1818 && { cat "$_out"; return 0; }; fi
   if netstat -lnt 2>/dev/null | grep -q '127.0.0.1:1819'; then _try2 "https://api.windscribe.com/$_p" --socks5-hostname 127.0.0.1:1819 && { cat "$_out"; return 0; }; fi
   if netstat -lnt 2>/dev/null | grep -q '127.0.0.1:1823'; then _try2 "https://api.windscribe.com/$_p" --socks5-hostname 127.0.0.1:1823 && { cat "$_out"; return 0; }; fi
   _host=api.windscribe.com; [ "$6" = assets ] && _host=assets.windscribe.com
@@ -123,7 +124,7 @@ sync_servers(){
     || { logw ERROR 'server list parse failed (groups/nodes shape)'; echo 'Server list parse failed / خواندن لیست سرور نشد'; return 1; }
   _newn=$(jq length "$SRV.tmp" 2>/dev/null || echo 0)
   if [ "${_newn:-0}" -lt 10 ]; then rm -f "$SRV.tmp"; logw WARN "server list refresh gave $_newn servers; keeping previous healthy list"; echo 'Server list refresh incomplete; previous list kept / لیست قبلی حفظ شد'; return 1; fi
-  mv "$SRV.tmp" "$SRV" && chmod 600 "$SRV"
+  mv "$SRV.tmp" "$SRV" && chmod 600 "$SRV" && date +%s > "$BASE/.servers-updated" && sync
   _n=$(jq length "$SRV" 2>/dev/null || echo 0)
   logw INFO "server list synced: $_n servers (real count, premium=$_prem)"
   echo "$_n"
@@ -192,9 +193,11 @@ derive_addr(){
 }
 ensure_aether_carrier(){
   if netstat -lnt 2>/dev/null | grep -q '127.0.0.1:1819'; then return 0; fi
-  logw INFO 'starting Aether carrier first for Windscribe chain'
-  # Use saved Aether settings via ctl connect to 1819, then carrier=1819
+  _save_dash=$(uci_get dashboard_engine); _save_en=$(uci_get enabled)
+  logw INFO 'starting Aether carrier first for Windscribe chain/API (selection preserved)'
   /usr/sbin/narcic-ctl shield-connect-aether >/tmp/narcic/ws-carrier.out 2>&1
+  [ -n "$_save_dash" ] && uci set "narcic.main.dashboard_engine=$_save_dash"
+  uci set "narcic.main.enabled=${_save_en:-0}"; uci commit narcic
 }
 # --- All Windscribe protocols (Reza 2026-12-31) ---
 # Official Windscribe Android/Desktop/wsnet contract: ServerCredentials
@@ -239,9 +242,9 @@ api_raw(){ # METHOD PATH BEARER PARAMS OUTFILE -- like api() but body may be non
   if netstat -lnt 2>/dev/null | grep -q '127.0.0.1:1823'; then _tryraw "https://api.windscribe.com/$_p" --socks5-hostname 127.0.0.1:1823 && return 0; fi
   return 1
 }
-ws_fresh(){ [ -s "$1" ] && [ $(( $(date +%s) - $(date -r "$1" +%s 2>/dev/null || echo 0) )) -lt "${2:-86400}" ]; }
+ws_fresh(){ [ -s "$1" ] && [ $(( $(date +%s) - $(date -r "$1" +%s 2>/dev/null || echo 0) )) -lt "${2:-172800}" ]; }
 ws_fetch_portmap(){
-  [ -f "$ACC" ] || return 1; ws_fresh "$BASE/portmap.json" 86400 && return 0
+  [ -f "$ACC" ] || return 1; [ "$1" = force ] || { ws_fresh "$BASE/portmap.json" 172800 && return 0; }
   _tok=$(jq -r .session "$ACC")
   if api GET PortMap "$_tok" "version=5&force_protocols%5B0%5D=wstunnel" 1 >/tmp/narcic/ws-portmap.json 2>/dev/null \
      && jq -e '(.data.portmap//.portmap//[])|length>0' /tmp/narcic/ws-portmap.json >/dev/null 2>&1; then
@@ -253,7 +256,7 @@ ws_fetch_portmap(){
 ws_fetch_creds(){ # openvpn|ikev2
   _kind=$1; _f="$BASE/$_kind-cred.json"
   [ -f "$ACC" ] || { echo 'Sign in first / اول وارد شوید'; return 1; }
-  ws_fresh "$_f" 86400 && return 0
+  [ "$2" = force ] || { ws_fresh "$_f" 172800 && return 0; }
   _tok=$(jq -r .session "$ACC")
   if api GET ServerCredentials "$_tok" "type=$_kind" 1 >/tmp/narcic/ws-cred.json 2>/dev/null \
      && jq -e '.data.username and .data.password' /tmp/narcic/ws-cred.json >/dev/null 2>&1; then
@@ -266,7 +269,7 @@ ws_fetch_creds(){ # openvpn|ikev2
 }
 ws_fetch_serverconfig(){
   [ -f "$ACC" ] || { echo 'Sign in first / اول وارد شوید'; return 1; }
-  ws_fresh "$BASE/server-config.b64" 86400 && return 0
+  [ "$1" = force ] || { ws_fresh "$BASE/server-config.b64" 172800 && return 0; }
   _tok=$(jq -r .session "$ACC")
   _ver=$(openvpn --version 2>/dev/null | head -1 | sed -n 's/.*OpenVPN \([0-9][0-9.]*\).*/\1/p'); [ -n "$_ver" ] || _ver=2.6
   if api_raw GET ServerConfigs "$_tok" "ovpn_version=$_ver" /tmp/narcic/ws-serverconfig.raw; then
@@ -294,7 +297,12 @@ ws_prepare(){ # writes real config for selected protocol; echoes protocol
   ws_fetch_portmap >/dev/null 2>&1 || true
   _field=$(ws_use_field "$_proto")
   _ip=$(printf '%s' "$_srv" | jq -r --arg f "$_field" '.[$f]//""')
-  [ -n "$_ip" ] || _ip=$(printf '%s' "$_srv" | jq -r '.ip//.ip2//.ip3//.host//""')
+  [ -n "$_ip" ] || _ip=$(printf '%s' "$_srv" | jq -r '([.ip,.ip2,.ping_ip,.host,.ip3]|map(select(.!=null and .!=""))[0]//"")')
+  # Node-less groups (e.g. Dubai 304): ip/ip2 empty, host/ip3 is the
+  # WireGuard endpoint only; real OpenVPN/IKE node is ping_ip
+  # (cert CN dxb-304 verified on ping_ip:443; WG IP no handshake).
+  _wg=$(printf '%s' "$_srv" | jq -r '.wg_endpoint//""'); _ping=$(printf '%s' "$_srv" | jq -r '.ping_ip//""')
+  [ -n "$_ping" ] && [ "$_ip" = "$_wg" ] && _ip="$_ping"
   case "$_ip" in *[!0-9.]*|'') _ip=$(nslookup "$_ip" 2>/dev/null | awk '/^Address: /{print $2} /^Address [0-9]+: /{print $3}' | grep -E '^[0-9.]+$' | head -1);; esac
   [ -n "$_ip" ] || { echo 'Windscribe server IP not found / آی‌پی سرور Windscribe پیدا نشد' >&2; return 1; }
   _port=$(ws_port "$_proto"); _host=$(printf '%s' "$_srv" | jq -r '.host//""')
@@ -349,7 +357,7 @@ ws_save_ping(){ # id proto ms -- persistent on modem main memory
 }
 ws_endpoint_ping(){ # id proto -> ms or -1 (real endpoint reachability)
   _srv=$(ws_server "$1"); [ -n "$_srv" ] || { echo -1; return; }
-  _field=$(ws_use_field "$2"); _ip=$(printf '%s' "$_srv" | jq -r --arg f "$_field" '.[$f]//.ping_ip//.ip//""')
+  _field=$(ws_use_field "$2"); _ip=$(printf '%s' "$_srv" | jq -r --arg f "$_field" '([.[$f],.ping_ip,.ip,.ip2,.host,.ip3]|map(select(.!=null and .!=""))[0]//"")')
   _port=$(ws_port "$2"); _t0=$(awk '{print $1}' /proc/uptime)
   case "$2" in
     openvpn_tcp|stealth|wstunnel)
@@ -398,8 +406,18 @@ case "$1" in
   echo "Signed in - $_n servers synced, $_cfg / وارد شدید؛ $_n سرور"
   ;;
  captcha) cat /tmp/narcic/ws-captcha.txt 2>/dev/null || echo '' ;;
+ refresh-if-stale)
+  if [ -s "$SRV" ] && ws_fresh "$BASE/.servers-updated" 172800; then echo 'fresh: Windscribe list in main memory, next update after 2 days / لیست Windscribe در حافظه اصلی تازه است'; exit 0; fi
+  mkdir /tmp/narcic/ws-refresh.lock 2>/dev/null || { echo refreshing; exit 0; }
+  trap 'rmdir /tmp/narcic/ws-refresh.lock 2>/dev/null' EXIT
+  _was_en=$(uci_get enabled); _was_dash=$(uci_get dashboard_engine); _carrier_up=0; netstat -lnt 2>/dev/null | grep -q '127.0.0.1:1819' && _carrier_up=1
+  [ "$_was_en" = 1 ] || ensure_aether_carrier
+  _n=$(sync_servers) || { echo 'refresh failed; previous Windscribe list kept in main memory / لیست قبلی حفظ شد'; exit 1; }
+  ws_fetch_portmap >/dev/null 2>&1 || true; ws_fetch_creds openvpn >/dev/null 2>&1 || true; ws_fetch_creds ikev2 >/dev/null 2>&1 || true; ws_fetch_serverconfig >/dev/null 2>&1 || true
+  if [ "$_was_en" != 1 ] && [ "$_carrier_up" = 0 ] && [ "$(uci_get enabled)" != 1 ]; then /usr/sbin/narcic-ctl dashboard-disconnect >/dev/null 2>&1; [ -n "$_was_dash" ] && uci set "narcic.main.dashboard_engine=$_was_dash"; uci set narcic.main.enabled=0; uci commit narcic; fi
+  echo "refreshed $_n servers from Windscribe, stored in main memory / لیست از سرور اصلی Windscribe تازه و در حافظه اصلی ذخیره شد" ;;
  refresh)
-  ensure_aether_carrier
+  [ "$(uci_get enabled)" = 1 ] || ensure_aether_carrier
   [ -f "$ACC" ] || { echo 'Sign in first / اول وارد شوید'; exit 1; }
   _tok=$(jq -r .session "$ACC")
   _r=$(api GET Session "$_tok" "" 1) || { echo 'Could not reach Windscribe / وصل نشد'; exit 1; }
@@ -408,6 +426,7 @@ case "$1" in
   [ "$_code" = 0 ] || [ "$_code" = null ] || { echo "$(err_msg "$_code")"; exit 1; }
   save_account /tmp/narcic/ws-session.json
   _n=$(sync_servers) || exit 1
+  ws_fetch_portmap force >/dev/null 2>&1 || true; ws_fetch_creds openvpn force >/dev/null 2>&1 || true; ws_fetch_creds ikev2 force >/dev/null 2>&1 || true; ws_fetch_serverconfig force >/dev/null 2>&1 || true # manual refresh: configs saved on board
   if ensure_wg >/tmp/narcic/ws-wg.out 2>&1; then _cfg='config OK'; else _cfg="config pending: $(cat /tmp/narcic/ws-wg.out)"; fi
   echo "Refreshed - $_n servers, $_cfg / تازه شد؛ $_n سرور"
   ;;
@@ -456,7 +475,8 @@ case "$1" in
         has_config:false}'
   fi ;;
  servers-json)
-  _proto=$(ws_protocol); _pf="$BASE/pings.json"; [ -s "$_pf" ] || echo '{}' >"$_pf"
+  if [ -s "$SRV" ] && ! ws_fresh "$BASE/.servers-updated" 172800; then ( "$0" refresh-if-stale >/tmp/narcic/ws-refresh-bg.log 2>&1 ) & fi
+  _proto=$(ws_protocol); _pf="$BASE/pings.json"; jq -e . "$_pf" >/dev/null 2>&1 || echo '{}' >"$_pf"
   [ -f "$SRV" ] && jq -c --arg proto "$_proto" --slurpfile pings "$_pf" '[.[]|{id,cc,country,city,nick,load,ping:($pings[0][$proto+":"+.id]//null)}]' "$SRV" || echo '[]' ;;
  select)
   uci set "narcic.main.ws_server_id=$2"; uci set narcic.main.dashboard_engine=windscribe; uci commit narcic
@@ -673,7 +693,7 @@ case "$1" in
          + (if $dialer!="" then {streamSettings:{sockopt:{dialerProxy:"carrier"}}} else {} end)] else [] end)),
      routing:{domainStrategy:"ForceIPv4"}}'
   ;;
- prepare) ensure_aether_carrier; ws_prepare ;;
+ prepare) if [ "$(uci_get ws_chain)" = 1 ] && [ "$(uci_get ws_carrier)" = aether ]; then ensure_aether_carrier; fi; ws_prepare ;;
  protocol) echo "$(ws_protocol) $(ws_port "$(ws_protocol)")" ;;
  *) echo 'usage: narcic-ws login|refresh|status-json|servers-json|select|settings|import|ping|ping-all|ping-all-status|gen-config|prepare|signout' >&2; exit 1 ;;
 esac

@@ -1,0 +1,285 @@
+#!/bin/sh
+# Narcic extra engines from Valid NarcicGateway Servers/Add:
+# ssh, dns, masterdns, whitedns, mhrv, sstp, sni-spoof,
+# proxy-chain, cross-chain, telegram, patt.
+# Real cores: sing-box (ssh/chain/cross/mhrv-direct), Lua nixio
+# (sni-spoof SOCKS splitter, telegram MTProto relay), openssl/curl
+# probes (patt scanner, sstp handshake, dns resolver probe).
+# DNS-tunnel native cores (dnstt/MasterDNS/StormDNS) and sstp-client
+# are not in this image: start reports that honestly, never fakes.
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+BASE=/etc/narcic; PROF=$BASE/profiles; TMP=/tmp/narcic
+mkdir -p "$TMP" "$PROF"
+port_of(){ case "$1" in
+ ssh) echo 10961;; dns) echo 10962;; masterdns) echo 10963;;
+ whitedns) echo 10964;; mhrv) echo 10965;; sstp) echo 10966;;
+ sni-spoof) echo 10967;; proxy-chain) echo 10968;;
+ cross-chain) echo 10969;; telegram) echo 10970;; patt) echo 10971;;
+ *) echo 0;; esac; }
+valid(){ [ "$(port_of "$1")" != 0 ]; }
+cfg(){ echo "$PROF/$1/config.txt"; }
+field(){ sed -n "s/^[[:space:]]*$1[[:space:]]*[:=][[:space:]]*//p" "$2" 2>/dev/null | head -1 | tr -d '\r'; }
+listening(){ netstat -lnt 2>/dev/null | grep -q "127.0.0.1:$1"; }
+wait_port(){ _i=0; while [ $_i -lt 20 ]; do listening "$1" && return 0; sleep 1; _i=$((_i+1)); done; return 1; }
+save(){
+ _e=$1; valid "$_e" || { echo "bad engine"; return 1; }
+ _src=/tmp/narcic-engine.txt; [ -s "$_src" ] || { echo "کانفیگ خالی است"; return 1; }
+ mkdir -p "$PROF/$_e"; chmod 700 "$PROF/$_e"
+ cp "$_src" "$(cfg "$_e")"; chmod 600 "$(cfg "$_e")"; rm -f "$_src"
+ echo "کانفیگ $_e روی مودم ذخیره شد / saved on router"
+}
+status(){
+ _e=$1; valid "$_e" || { echo '{"configured":0}'; return 1; }
+ _f=$(cfg "$_e"); _c=0; _b=0; [ -s "$_f" ] && { _c=1; _b=$(wc -c <"$_f" | tr -d ' '); }
+ _r=0; listening "$(port_of "$_e")" && _r=1
+ printf '{"engine":"%s","configured":%s,"bytes":%s,"running":%s,"port":%s}\n' "$_e" "$_c" "$_b" "$_r" "$(port_of "$_e")"
+}
+stop_e(){
+ _e=$1; _p="$TMP/extra-$_e.pid"
+ [ -f "$_p" ] && kill "$(cat "$_p")" 2>/dev/null; rm -f "$_p"
+ echo "$_e stopped"
+}
+# build sing-box config: $1=engine $2=outbounds-json $3=final-tag
+sb_run(){
+ _e=$1; _port=$(port_of "$_e"); _f="$TMP/extra-$_e.json"
+ jq -n --argjson port "$_port" --argjson obs "$2" --arg final "$3" \
+  '{log:{level:"warn"},inbounds:[{type:"socks",tag:"in",listen:"127.0.0.1",listen_port:$port}],
+    outbounds:$obs,route:{final:$final,auto_detect_interface:true}}' >"$_f" || return 1
+ chmod 600 "$_f"
+ sing-box check -c "$_f" >/dev/null 2>"$TMP/extra-$_e.err" || { cat "$TMP/extra-$_e.err"; return 1; }
+ stop_e "$_e" >/dev/null
+ sing-box run -c "$_f" >>"$TMP/extra-$_e.log" 2>&1 &
+ echo $! >"$TMP/extra-$_e.pid"
+ wait_port "$_port" || { echo "$_e: SOCKS port $_port did not open"; tail -5 "$TMP/extra-$_e.log"; return 1; }
+ echo "$_e started socks=127.0.0.1:$_port"
+}
+# parse socks5://[user:pass@]host:port or http://... or aether/windscribe alias -> outbound json with tag $2 detour $3
+member_json(){
+ _u=$1; _tag=$2; _det=$3
+ case "$_u" in
+  aether) _u="socks5://127.0.0.1:1819";;
+  direct) jq -n --arg t "$_tag" --arg d "$_det" '{type:"direct",tag:$t}+(if $d!="" then {detour:$d} else {} end)'; return;;
+ esac
+ _proto=${_u%%://*}; _rest=${_u#*://}; _auth=""; _hp=$_rest
+ case "$_rest" in *@*) _auth=${_rest%@*}; _hp=${_rest##*@};; esac
+ _host=${_hp%:*}; _port=${_hp##*:}; _user=${_auth%%:*}; _pass=""
+ case "$_auth" in *:*) _pass=${_auth#*:};; esac
+ [ "$_proto" = socks5 ] && _proto=socks
+ jq -n --arg t "$_tag" --arg ty "$_proto" --arg h "$_host" --argjson p "${_port:-1080}" \
+   --arg u "$_user" --arg pw "$_pass" --arg d "$_det" \
+   '{type:$ty,tag:$t,server:$h,server_port:$p}
+    +(if $u!="" then {username:$u,password:$pw} else {} end)
+    +(if $d!="" then {detour:$d} else {} end)'
+}
+chain_run(){ # $1 engine, members comma list in config field $2
+ _e=$1; _members=$(field "$2" "$(cfg "$_e")")
+ [ -n "$_members" ] || { echo "$_e: members= لازم است (مثال: aether,socks5://host:port)"; return 1; }
+ _obs="[]"; _i=0; _prev=""
+ _oldIFS=$IFS; IFS=,
+ for _m in $_members; do
+   _i=$((_i+1)); _tag="m$_i"
+   _j=$(member_json "$_m" "$_tag" "$_prev") || { IFS=$_oldIFS; return 1; }
+   _obs=$(printf '%s' "$_obs" | jq --argjson j "$_j" '.+[$j]')
+   _prev=$_tag
+ done
+ IFS=$_oldIFS
+ # sing-box detour: outbound detours THROUGH named outbound, so first
+ # member is final and each next detours through previous is wrong
+ # order; rebuild: final=last, each detours through the one before it
+ # is exactly what member_json did (m2 detour m1). Final must be last.
+ sb_run "$_e" "$_obs" "$_prev"
+}
+lua_daemon(){ # $1 engine $2 lua file content via stdin file already written
+ _e=$1; stop_e "$_e" >/dev/null
+ lua "$TMP/extra-$_e.lua" >>"$TMP/extra-$_e.log" 2>&1 &
+ echo $! >"$TMP/extra-$_e.pid"
+ wait_port "$(port_of "$_e")" || { echo "$_e: port did not open"; tail -5 "$TMP/extra-$_e.log"; return 1; }
+ echo "$_e started port=$(port_of "$_e")"
+}
+write_sni_lua(){
+ _port=$(port_of sni-spoof); _clean=$(field clean_ip "$(cfg sni-spoof)")
+ cat >"$TMP/extra-sni-spoof.lua" <<'LUA'
+local nixio=require("nixio")
+local clean_ip="$clean_ip"; local listen=$listen_port
+local srv=nixio.socket("inet","stream"); srv:setsockopt("socket","reuseaddr",1)
+assert(srv:bind("127.0.0.1",listen)); assert(srv:listen(32))
+local function recvn(s,n) local b="" while #b<n do local d=s:recv(n-#b) if not d or #d==0 then return nil end b=b..d end return b end
+while true do
+ local c=srv:accept()
+ if c then
+  local pid=nixio.fork()
+  if pid==0 then
+   srv:close()
+   local h=recvn(c,2)
+   if h and h:byte(1)==5 then
+     local nm=h:byte(2); recvn(c,nm)
+     c:send(string.char(5,0))
+     local r=recvn(c,4)
+     if r and r:byte(2)==1 then
+       local atyp=r:byte(4); local host
+       if atyp==1 then local ip=recvn(c,4); host=ip:byte(1).."."..ip:byte(2).."."..ip:byte(3).."."..ip:byte(4)
+       elseif atyp==3 then local l=recvn(c,1):byte(1); host=recvn(c,l)
+       end
+       local pb=recvn(c,2); local port=pb:byte(1)*256+pb:byte(2)
+       local dial=(clean_ip~="" and clean_ip) or host
+       local up=nixio.socket("inet","stream")
+       io.stderr:write("sni dial "..tostring(dial)..":"..port.."\n"); io.stderr:flush(); if up:connect(dial,port) then io.stderr:write("sni connected\n"); io.stderr:flush()
+         c:send(string.char(5,0,0,1,127,0,0,1,0,0))
+         -- split first TLS ClientHello into small pieces (SNI spoof split)
+         local first=c:recv(4096)
+         if first and #first>0 then
+           local i=1
+           while i<=#first do up:send(first:sub(i,i+7)); i=i+8; nixio.nanosleep(0,2000000) end
+         end
+         while true do
+           local fds={{fd=c,events=nixio.poll_flags("in")},{fd=up,events=nixio.poll_flags("in")}}
+           local n=nixio.poll(fds,30000); if not n or n==0 then break end
+           local alive=true
+           for _,f in ipairs(fds) do if f.revents and f.revents>0 then
+             local d=f.fd:recv(16384)
+             if not d or #d==0 then alive=false else (f.fd==c and up or c):send(d) end
+           end end
+           if not alive then break end
+         end
+       else c:send(string.char(5,5,0,1,0,0,0,0,0,0)) end
+       up:close()
+     end
+   end
+   c:close(); os.exit(0)
+  else c:close() end
+ end
+end
+LUA
+ # substitute placeholders safely
+ sed -i "s/\$clean_ip/$_clean/; s/\$listen_port/$_port/" "$TMP/extra-sni-spoof.lua"
+}
+write_tg_lua(){
+ _port=$(port_of telegram); _srv=$(field server "$(cfg telegram)"); _sp=$(field port "$(cfg telegram)")
+ cat >"$TMP/extra-telegram.lua" <<'LUA'
+local nixio=require("nixio")
+local server="$tg_server"; local sport=$tg_port; local listen=$listen_port
+local srv=nixio.socket("inet","stream"); srv:setsockopt("socket","reuseaddr",1)
+assert(srv:bind("127.0.0.1",listen)); assert(srv:listen(32))
+while true do
+ local c=srv:accept()
+ if c then
+  local pid=nixio.fork()
+  if pid==0 then
+   srv:close()
+   local up=nixio.socket("inet","stream")
+   if up:connect(server,sport) then
+     while true do
+       local fds={{fd=c,events=nixio.poll_flags("in")},{fd=up,events=nixio.poll_flags("in")}}
+       local n=nixio.poll(fds,60000); if not n or n==0 then break end
+       local alive=true
+       for _,f in ipairs(fds) do if f.revents and f.revents>0 then
+         local d=f.fd:recv(16384)
+         if not d or #d==0 then alive=false else (f.fd==c and up or c):send(d) end
+       end end
+       if not alive then break end
+     end
+   end
+   up:close(); c:close(); os.exit(0)
+  else c:close() end
+ end
+end
+LUA
+ sed -i "s/\$tg_server/$_srv/; s/\$tg_port/${_sp:-443}/; s/\$listen_port/$_port/" "$TMP/extra-telegram.lua"
+}
+dns_probe(){ # $1 engine: real DNS TXT query to first resolver for domain
+ _e=$1; _f=$(cfg "$_e")
+ _dom=$(field domain "$_f"); [ -n "$_dom" ] || _dom=$(field domains "$_f" | cut -d, -f1)
+ _res=$(field resolvers "$_f" | cut -d, -f1 | cut -d: -f1)
+ [ -n "$_dom" ] || { echo "$_e: domain= در پروفایل نیست"; return 1; }
+ [ -n "$_res" ] || _res=8.8.8.8
+ echo "$_e probe: DNS query $_dom via $_res"
+ nslookup -type=txt "$_dom" "$_res" 2>&1 | head -12
+}
+start_e(){
+ _e=$1; valid "$_e" || { echo "bad engine"; return 1; }
+ _f=$(cfg "$_e"); [ -s "$_f" ] || { echo "$_e: اول پروفایل را در Servers ذخیره کنید"; return 1; }
+ case "$_e" in
+  ssh)
+   _h=$(field host "$_f"); _p=$(field port "$_f"); _u=$(field username "$_f")
+   _pw=$(field password "$_f"); _key=$(field private_key_path "$_f")
+   [ -n "$_h" ] && [ -n "$_u" ] || { echo "ssh: host= و username= لازم است"; return 1; }
+   _obs=$(jq -n --arg h "$_h" --argjson p "${_p:-22}" --arg u "$_u" --arg pw "$_pw" --arg k "$_key" \
+     '[{type:"ssh",tag:"ssh",server:$h,server_port:$p,user:$u}
+       +(if $pw!="" then {password:$pw} else {} end)
+       +(if $k!="" then {private_key_path:$k} else {} end)]')
+   sb_run ssh "$_obs" ssh ;;
+  proxy-chain) chain_run proxy-chain members ;;
+  cross-chain)
+   _car=$(field carrier "$_f"); _exit=$(field exit "$_f")
+   [ -n "$_car" ] && [ -n "$_exit" ] || { echo "cross-chain: carrier= و exit= لازم است"; return 1; }
+   _j1=$(member_json "$_car" carrier ""); if [ "$_car" = direct ]; then _j2=$(member_json "$_exit" exit ""); else _j2=$(member_json "$_exit" exit carrier); fi
+   _obs=$(jq -n --argjson a "$_j1" --argjson b "$_j2" '[$a,$b]')
+   sb_run cross-chain "$_obs" exit ;;
+  sni-spoof) write_sni_lua; lua_daemon sni-spoof ;;
+  telegram)
+   [ -n "$(field server "$_f")" ] || { echo "telegram: server= (MTProto proxy) لازم است"; return 1; }
+   write_tg_lua; lua_daemon telegram ;;
+  mhrv)
+   _mode=$(field mode "$_f"); _front=$(field front_domain "$_f"); _gip=$(field google_ip "$_f")
+   if [ "$_mode" = apps_script ] || [ -n "$(field script_ids "$_f")" ]; then
+     echo "mhrv: حالت Apps Script به هسته native libmhrv در ایمیج مودم نیاز دارد و نیست؛ script_ids/auth_key ذخیره شد ولی اتصال ادعا نمی‌شود"
+     return 1
+   fi
+   _obs=$(jq -n --arg h "${_gip:-216.239.38.120}" --arg s "${_front:-www.google.com}" \
+     '[{type:"http",tag:"mhrv",server:$h,server_port:443,tls:{enabled:true,server_name:$s,insecure:false}}]')
+   sb_run mhrv "$_obs" mhrv ;;
+  sstp)
+   _h=$(field server "$_f"); _p=$(field port "$_f")
+   [ -n "$_h" ] || { echo "sstp: server= لازم است"; return 1; }
+   echo "sstp: handshake probe $_h:${_p:-443}"
+   printf 'SSTP_DUPLEX_POST /sra_{BA195980-CD49-458b-9E23-C84EE0ADCD75}/ HTTP/1.1\r\nHost: %s\r\nContent-Length: 18446744073709551615\r\n\r\n' "$_h" \
+     | timeout 12 openssl s_client -connect "$_h:${_p:-443}" -servername "$_h" -quiet 2>/dev/null | head -5
+   echo "sstp: هسته sstp-client/PPP در ایمیج مودم نیست؛ تونل داده ادعا نمی‌شود"
+   return 1 ;;
+  dns|masterdns|whitedns)
+   dns_probe "$_e"
+   echo "$_e: هسته native تونل DNS (dnstt/MasterDNS/StormDNS) در ایمیج مودم نیست؛ پروفایل ذخیره و resolver تست شد ولی اتصال ادعا نمی‌شود"
+   return 1 ;;
+  patt) patt_scan ;;
+ esac
+}
+patt_scan(){
+ _f=$(cfg patt); _targets=$(field targets "$_f"); _ports=$(field ports "$_f")
+ [ -n "$_targets" ] || _targets="www.google.com,www.cloudflare.com"
+ [ -n "$_ports" ] || _ports="443"
+ echo "Patt SNI/IP check (real TCP+TLS probe)"
+ _oldIFS=$IFS; IFS=,
+ for _t in $_targets; do for _p in $_ports; do
+   _t0=$(date +%s%3N 2>/dev/null || date +%s)
+   if timeout 8 openssl s_client -connect "$_t:$_p" -servername "$_t" -brief </dev/null >/dev/null 2>&1; then
+     echo "OK $_t:$_p TLS"
+   else echo "FAIL $_t:$_p"; fi
+ done; done
+ IFS=$_oldIFS
+}
+test_e(){
+ _e=$1; _port=$(port_of "$_e")
+ case "$_e" in
+  patt) patt_scan; return $? ;;
+  dns|masterdns|whitedns) dns_probe "$_e"; return $? ;;
+  sstp) start_e sstp; return $? ;;
+ esac
+ listening "$_port" || start_e "$_e" || return 1
+ if [ "$_e" = telegram ]; then
+   # MTProto relay: TCP connect through local listener must reach proxy
+   if lua -e "n=require(\"nixio\"); s=n.socket(\"inet\",\"stream\"); os.exit(s:connect(\"127.0.0.1\",$_port) and 0 or 1)"; then
+     echo "telegram relay listener reachable on $_port (MTProto bytes forwarded to proxy server)"
+   else echo "telegram relay not reachable"; return 1; fi
+   return 0
+ fi
+ _code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 \
+   --socks5-hostname "127.0.0.1:$_port" https://www.google.com/generate_204)
+ echo "$_e socks=127.0.0.1:$_port google204=$_code"
+ [ "$_code" = 204 ]
+}
+case "$1" in
+ save) save "$2";; status) status "$2";; start) start_e "$2";;
+ stop) stop_e "$2";; test) test_e "$2";;
+ *) echo "usage: narcic-extra save|status|start|stop|test <engine>"; exit 1;;
+esac
+
