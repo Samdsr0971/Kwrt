@@ -202,7 +202,7 @@ jobs:
             overlay/etc/uci-defaults/* overlay/etc/hotplug.d/ieee80211/* 2>/dev/null || true
           rm -f overlay/www/luci-static/resources/view/narcic/dashboard-v126.js overlay/www/luci-static/resources/narcic/narcic-v126.css overlay/www/luci-static/resources/view/narcic/dashboard-v127.js overlay/www/luci-static/resources/narcic/narcic-v127.css overlay/www/luci-static/resources/view/narcic/dashboard-v128.js overlay/www/luci-static/resources/narcic/narcic-v128.css overlay/www/luci-static/resources/view/narcic/dashboard-v129.js overlay/www/luci-static/resources/view/narcic/dashboard-v130.js overlay/www/luci-static/resources/narcic/narcic-v130.css overlay/www/luci-static/resources/narcic/narcic-v129.css
           grep -q 'voice_direct_ensure' overlay/usr/sbin/narcic-ctl && grep -q 'ws-direct' overlay/usr/sbin/narcic-ctl && grep -q 'turn.cloudflare.com' overlay/usr/sbin/narcic-ctl && grep -q '3478,5349' overlay/usr/sbin/narcic-ctl && grep -q 'mtu:1000' overlay/usr/sbin/narcic-ctl && test -f overlay/etc/narcic/voice-direct-ws && echo MUSE_VOICE_ROUTE2_OK
-          grep -qx '1.0.115' overlay/etc/narcic/version && grep -q 'bridge_reconcile' overlay/usr/sbin/narcic-ctl && grep -q 'bridge-reconcile' overlay/etc/init.d/narcic && echo BRIDGE_PERMANENT_RECONCILE_OK
+          grep -qx '1.0.116' overlay/etc/narcic/version && grep -q 'bridge_reconcile' overlay/usr/sbin/narcic-ctl && grep -q 'bridge-reconcile' overlay/etc/init.d/narcic && echo BRIDGE_PERMANENT_RECONCILE_OK
           grep -q 'backup-create' overlay/usr/sbin/narcic-ctl && grep -q 'restore-apply' overlay/usr/sbin/narcic-ctl && grep -q 'pre-restore' overlay/usr/sbin/narcic-ctl && grep -q 'nrc-backup-card' overlay/www/luci-static/resources/view/narcic/dashboard-v245.js && grep -q 'narcic-backup-pass' overlay/usr/share/rpcd/acl.d/luci-app-narcic.json && echo BACKUP_RESTORE_OK encrypted-settings-accounts-auto-backup
           grep -q 'Control Desk (Reza sample 2)' overlay/www/luci-static/resources/narcic/narcic-v210.css && grep -q 'dashboard-v245' overlay/usr/share/luci/menu.d/luci-app-narcic.json && echo CONTROL_DESK_NARCIC_ONLY_OK
           grep -q 'NordVPN design language' overlay/www/luci-static/resources/narcic/narcic-v210.css && grep -q 'nrc-sheet' overlay/www/luci-static/resources/view/narcic/dashboard-v245.js && grep -q 'nrc-ripple' overlay/www/luci-static/resources/narcic/narcic-v210.css && echo ANDROID_NORD_BUTTONS_DRAWERS_OK
@@ -315,7 +315,7 @@ jobs:
           assert "setAttribute('data-page','engines')" in s, 'dynamic engines page missing'
           assert 'btn-change-engine' in s and 'btn-check-host' in s
           assert s.count('id=\\"narcic-update-btn\\"')==1
-          assert 'NRC_JS_VERSION' in s and '1.0.115' in s and 'log-text' in s
+          assert 'NRC_JS_VERSION' in s and '1.0.116' in s and 'log-text' in s
           assert 'slice(-80)' in s and '1900' in s and 'slice(-3500)' not in s, 'issue URL not shortened'
           print('UI_CONTRACT_OK update button only in Settings, v1.0.91 visible')
           PY
@@ -953,8 +953,8 @@ jobs:
           img=$(find ib/bin/targets -name '*friendlyarm_nanopi-r2s*squashfs-sysupgrade.img.gz' | head -1)
           test -n "$img"; echo "IMG=$img"; ls -lh "$img"
           mkdir -p out
-          cp "$img" out/narcic-kwrt-v1.0.115-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz
-          cd out && sha256sum *.img.gz > SHA256SUMS-v1.0.115.txt && ls -l && cat SHA256SUMS-v1.0.115.txt
+          cp "$img" out/narcic-kwrt-v1.0.116-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz
+          cd out && sha256sum *.img.gz > SHA256SUMS-v1.0.116.txt && ls -l && cat SHA256SUMS-v1.0.116.txt
           echo QR_MANIFEST_OK qrencode+libqrencode+coreutils-base64+tailscale in manifest
           echo PREFLIGHT_OK
       - name: Rescue preflight image metadata partition updater
@@ -985,20 +985,20 @@ jobs:
           # New updater must not depend on jq regex (old v1.0.23 bug)
           ! grep -q 'test("sysupgrade' overlay/usr/sbin/narcic-ctl
           grep -q 'contains("sysupgrade") and endswith(".img.gz")' overlay/usr/sbin/narcic-ctl
-          echo '{"tag_name":"v1.0.115","assets":[{"name":"narcic-kwrt-v1.0.115-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz","size":1,"browser_download_url":"https://github.com/Samdsr0971/Kwrt/releases/download/v1.0.115/narcic-kwrt-v1.0.115-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz"}]}' > /tmp/rel.json
+          echo '{"tag_name":"v1.0.116","assets":[{"name":"narcic-kwrt-v1.0.116-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz","size":1,"browser_download_url":"https://github.com/Samdsr0971/Kwrt/releases/download/v1.0.116/narcic-kwrt-v1.0.116-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz"}]}' > /tmp/rel.json
           url=$(jq -r '[.assets[]|select(.name|contains("sysupgrade") and endswith(".img.gz"))][0].browser_download_url // empty' /tmp/rel.json)
-          case "$url" in *v1.0.115*sysupgrade*) echo UPDATER_NO_REGEX_OK;; *) echo UPDATER_FAIL "$url"; exit 1;; esac
+          case "$url" in *v1.0.116*sysupgrade*) echo UPDATER_NO_REGEX_OK;; *) echo UPDATER_FAIL "$url"; exit 1;; esac
       - uses: actions/upload-artifact@v4
         with:
-          name: narcic-v1.0.115-r2s-fast
+          name: narcic-v1.0.116-r2s-fast
           path: out/
-      - name: Publish Release v1.0.115 (Reza ordered release with current modem state)
+      - name: Publish Release v1.0.116 (Reza ordered release without IceCave)
         env: {GH_TOKEN: "${{ github.token }}"}
         run: |
           set -e
-          if gh release view v1.0.115 --repo Samdsr0971/Kwrt >/dev/null 2>&1; then
-            gh release upload v1.0.115 out/* --repo Samdsr0971/Kwrt --clobber
+          if gh release view v1.0.116 --repo Samdsr0971/Kwrt >/dev/null 2>&1; then
+            gh release upload v1.0.116 out/* --repo Samdsr0971/Kwrt --clobber
           else
-            gh release create v1.0.115 out/* --repo Samdsr0971/Kwrt --target "$GITHUB_SHA" --title "Narcic Kwrt v1.0.115" --notes "Reza ordered release with the current modem state: all live fixes carried into GitHub (dashboard-v245), panel themes in Settings (saved on the modem, survive restart/update), Windscribe/Nord server lists and configs stored in main modem memory with 2-day refresh from their official servers, Nord Turkey 24 servers + ping display, fast Nord server select/config, Nord Carrier Profile drawer, Aether profile edit fix, Dubai Windscribe OpenVPN fix, light/dark dropdown fixes. Online in-menu update preserves settings, accounts, selections, saved lists and configs."
+            gh release create v1.0.116 out/* --repo Samdsr0971/Kwrt --target "$GITHUB_SHA" --title "Narcic Kwrt v1.0.116" --notes "Reza ordered this release without the IceCave engine: same GitHub branch 25.12 state as the previous release (dashboard-v245, panel themes in Settings, Windscribe/Nord lists and configs in main modem memory with 2-day official refresh, Nord Turkey 24 + ping display, fast Nord select/config, Nord Carrier Profile drawer, Aether profile edit fix, Dubai Windscribe OpenVPN fix, light/dark dropdown fixes), version raised to v1.0.116. No IceCave in this image. Online in-menu update preserves settings, accounts, selections, saved lists and configs; a fresh SD flash cannot restore data that only existed on a corrupted SD."
           fi
-          gh release view v1.0.115 --repo Samdsr0971/Kwrt --json tagName,url,isDraft,isPrerelease,assets
+          gh release view v1.0.116 --repo Samdsr0971/Kwrt --json tagName,url,isDraft,isPrerelease,assets

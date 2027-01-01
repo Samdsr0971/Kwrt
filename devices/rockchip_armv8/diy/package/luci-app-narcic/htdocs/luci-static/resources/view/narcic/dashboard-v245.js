@@ -640,7 +640,7 @@ function nrcApplyI18n(root) {
 	}
 }
 
-var NRC_JS_VERSION='1.0.115';
+var NRC_JS_VERSION='1.0.116';
 function initPanel(root) { try{window.__nordCss=nordCss;}catch(e){}
 	/* The floating Windscribe button is moved to document.body (outside
 	   root) so it stays above every card; a root-only $ returned null for
