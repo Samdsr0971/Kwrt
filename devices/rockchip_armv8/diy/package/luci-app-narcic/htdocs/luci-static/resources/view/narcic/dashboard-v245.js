@@ -792,6 +792,40 @@ function initPanel(root) { try{window.__nordCss=nordCss;}catch(e){}
 			var db = nav.querySelector('[data-nav="dashboard"]');
 			if (db && db.nextSibling) nav.insertBefore(b, db.nextSibling); else nav.appendChild(b);
 		}
+		/* Karun (کارون) by Samdsr0971 — right below Aether in main Narcic menu */
+		(function(){
+			var nav2 = root.querySelector('.nav');
+			if (!nav2 || root.querySelector('[data-nav="karun"]')) return;
+			var b = document.createElement('button');
+			b.className = 'nav-btn'; b.setAttribute('data-nav', 'karun');
+			b.innerHTML = '<svg class="ic"><use href="#i-activity"/></svg>Karun — کارون';
+			var ab = nav2.querySelector('[data-nav="aether"]');
+			if (ab && ab.nextSibling) nav2.insertBefore(b, ab.nextSibling); else nav2.appendChild(b);
+			var content = root.querySelector('.content');
+			var page = document.createElement('section');
+			page.className = 'page'; page.setAttribute('data-page', 'karun');
+			page.innerHTML = '<div class="card"><div class="card-h"><div><h3>Karun — کارون</h3>'
+				+ '<small>TUN + SOCKS5 (TCP+UDP) · WARP / Xray / Psiphon · MTU 1200 · no silent drops</small></div></div>'
+				+ '<div class="card-b"><p class="note">همه پروتکل‌های TCP/UDP از داخلش رد می‌شن: WireGuard/NordLynx, OpenVPN UDP/TCP, IKEv2 (UDP 500/4500), L2TP, SSTP, Xray. ESP/GRE خام (IPsec بدون NAT-T و PPTP) از تونل TCP/UDP رد نمی‌شن.</p>'
+				+ '<button class="btn" id="karun-status-btn" type="button">Status</button> '
+				+ '<button class="btn" id="karun-probe-btn" type="button">Probe</button>'
+				+ '<pre id="karun-out" dir="ltr" style="white-space:pre-wrap"></pre></div></div>';
+			if (content) content.appendChild(page);
+			function karunRun(args) {
+				var out = page.querySelector('#karun-out'); out.textContent = '...';
+				return fs.exec('/usr/bin/karun', args).then(function(r) {
+					out.textContent = (r.stdout || '') + (r.stderr || '');
+				}).catch(function(e) { out.textContent = '' + e; });
+			}
+			page.querySelector('#karun-status-btn').addEventListener('click', function() { karunRun(['status']); });
+			page.querySelector('#karun-probe-btn').addEventListener('click', function() { karunRun(['probe']); });
+			b.addEventListener('click', function() {
+				document.querySelectorAll('.nav-btn').forEach(function(x) { x.classList.toggle('on', x === b); });
+				document.querySelectorAll('.page').forEach(function(pg) { pg.classList.toggle('on', pg.getAttribute('data-page') === 'karun'); });
+				var pt = document.querySelector('#page-title'); if (pt) pt.textContent = 'Karun — کارون';
+				var sb = document.querySelector('#sidebar'); if (sb) sb.classList.remove('open');
+			});
+		})();
 		var currentProfileId = get('ws_carrier_profile', 'saved-aether') || 'saved-aether';
 		var carrierProfileId = currentProfileId;
 		var aeProfiles = [];

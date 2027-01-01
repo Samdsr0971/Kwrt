@@ -1,0 +1,1 @@
+{"transports":["warp","xray","psiphon","direct"],"socks_listen":"0.0.0.0:1819","tun":"","probe_addr":"1.1.1.1:53","warp_state":"/etc/karun-warp.json"}

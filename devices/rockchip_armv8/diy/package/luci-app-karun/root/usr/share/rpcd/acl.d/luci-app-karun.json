@@ -1,0 +1,1 @@
+{"luci-app-karun":{"description":"Karun","read":{"file":{"/usr/bin/karun":["exec"],"/etc/karun.json":["read"]}},"write":{"file":{"/usr/bin/karun":["exec"],"/etc/karun.json":["write"]}}}}

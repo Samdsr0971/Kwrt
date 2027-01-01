@@ -1,0 +1,1 @@
+{"admin/services/narcic/karun":{"action":{"path":"karun/main","type":"view"},"depends":{"acl":["luci-app-karun"]},"order":65,"title":"Karun — کارون"}}
