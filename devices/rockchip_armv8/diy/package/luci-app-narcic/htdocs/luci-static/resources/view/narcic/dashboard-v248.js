@@ -1314,10 +1314,22 @@ function initPanel(root) { try{window.__nordCss=nordCss;}catch(e){}
 				if(!lines.length){ box.innerHTML='<small>هنوز کانفیگی از ساب دریافت نشده</small>'; return; }
 				var bar=document.createElement('div');
 				bar.style.cssText='display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:6px 0';
-				bar.innerHTML='<button class="btn sm" id="xr-ping-all" type="button">⚡ Ping all / پینگ همه ('+lines.length+')</button>'
+				bar.innerHTML='<input class="input" id="xr-search" type="search" placeholder="جستجو بر اساس نام کانفیگ…" style="flex:1 1 180px;min-width:140px">'
+					+'<button class="btn sm danger" id="xr-del-sel" type="button">حذف</button>'
+					+'<button class="btn sm" id="xr-sel-all" type="button">انتخاب همه کانفیگ‌ها</button>'
+					+'<button class="btn sm" id="xr-sel-none" type="button">لغو انتخاب</button>'
+					+'<button class="btn sm" id="xr-edit-sel" type="button">ادیت</button>'
+					+'<button class="btn sm" id="xr-share-sel" type="button">اشتراک‌گذاری</button>'
+					+'<button class="btn sm" id="xr-save-sel" type="button">سیو</button>'
+					+'<button class="btn sm danger" id="xr-del-all" type="button">حذف همه ('+lines.length+')</button>'
+					+'<button class="btn sm" id="xr-ping-all" type="button">⚡ Ping all / پینگ همه ('+lines.length+')</button>'
 					+'<button class="btn sm danger" id="xr-ping-stop" type="button" style="display:none">توقف تست</button>'
 					+'<button class="btn sm" id="xr-sort-ping" type="button">مرتب‌سازی با پینگ</button>'
-					+'<span class="note" id="xr-ping-prog"></span>';
+					+'<span class="note" id="xr-ping-prog"></span>'
+					+'<span class="note" id="xr-sel-count"></span>';
+				var hdr=document.createElement('div'); hdr.className='nrc-sub-row xr-cfg-head';
+				hdr.innerHTML='<label class="chk" style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="xr-check-all"> <b>همه</b></label><span class="note">تیک هر کانفیگ کنار خودش است؛ «همه» همه‌ی کانفیگ‌های دیده‌شده را تیک می‌زند</span>';
+				box.appendChild(hdr);
 				box.appendChild(bar);
 				var list=document.createElement('div'); list.id='xr-sub-rows'; box.appendChild(list);
 				var frag=document.createDocumentFragment();
@@ -1325,6 +1337,10 @@ function initPanel(root) { try{window.__nordCss=nordCss;}catch(e){}
 					var name=subName(link), cc=xrCountryFromName(name);
 					var row=document.createElement('div'); row.className='nrc-sub-row';
 					row.setAttribute('data-xr-row',String(i));
+					row.setAttribute('data-xr-name',name.toLowerCase());
+					var cb=document.createElement('input'); cb.type='checkbox'; cb.className='xr-cfg-check';
+					cb.setAttribute('data-xr-check',String(i)); cb.style.cssText='width:18px;height:18px;flex:none;cursor:pointer';
+					cb.addEventListener('click',function(ev){ev.stopPropagation(); xrSelCount();});
 					var fl=document.createElement('span'); fl.className='xr-cfg-flag';
 					fl.innerHTML=cc?flagImg(cc,48,36):'<span class="chip" title="کشور نامشخص">🌐</span>';
 					var nm=document.createElement('span'); nm.className='xr-cfg-main';
@@ -1357,7 +1373,7 @@ function initPanel(root) { try{window.__nordCss=nordCss;}catch(e){}
 					chip.addEventListener('click',function(ev){ev.stopPropagation();pBtn.click();});
 					b1.addEventListener('click',function(){ list.querySelectorAll('.nrc-sub-row.selected').forEach(function(r){r.classList.remove('selected');}); row.classList.add('selected'); selectEngineUI('xray'); setv('xr-link',link); if(importLink(link)) saveXray().then(function(){ Toast.show(root,'کانفیگ ساب انتخاب و ذخیره شد'); }); });
 					b2.addEventListener('click',function(){ list.querySelectorAll('.nrc-sub-row.selected').forEach(function(r){r.classList.remove('selected');}); row.classList.add('selected'); selectEngineUI('xray'); setv('xr-link',link); if(!importLink(link)) return; $('#xr-status').textContent='وضعیت: در حال اتصال Xray… 0%'; saveXray().then(function(){ return connectEngineLive('xray',$('#xr-status')); }).then(function(){ refreshXray(); }).catch(function(e){ Toast.show(root,e.message||T.failed,true); refreshXray(); }); });
-					row.appendChild(fl); row.appendChild(nm); row.appendChild(pBtn);
+					row.appendChild(cb); row.appendChild(fl); row.appendChild(nm); row.appendChild(pBtn);
 					row.appendChild(chip); row.appendChild(b1); row.appendChild(b2);
 					frag.appendChild(row);
 				});
@@ -1408,6 +1424,53 @@ function initPanel(root) { try{window.__nordCss=nordCss;}catch(e){}
 					rows.forEach(function(r){list.appendChild(r);});
 					Toast.show(root,'کم‌پینگ‌ترین کانفیگ بالا آمد');
 				});
+
+				function xrChecked(){ return Array.prototype.slice.call(list.querySelectorAll('.xr-cfg-check:checked')).map(function(c){return parseInt(c.getAttribute('data-xr-check'),10);}); }
+				function xrSelCount(){ var n=xrChecked().length; var e=$('#xr-sel-count'); if(e)e.textContent=n?('تیک‌خورده: '+n):'';
+					var ca=$('#xr-check-all'); if(ca){ var vis=Array.prototype.slice.call(list.querySelectorAll('.nrc-sub-row')).filter(function(r){return r.style.display!=='none';});
+					var vc=vis.filter(function(r){var c=r.querySelector('.xr-cfg-check');return c&&c.checked;}).length;
+					ca.checked=vis.length>0&&vc===vis.length; ca.indeterminate=vc>0&&vc<vis.length; } }
+				function xrSetVisible(v){ Array.prototype.slice.call(list.querySelectorAll('.nrc-sub-row')).forEach(function(r){
+					if(r.style.display==='none')return; var c=r.querySelector('.xr-cfg-check'); if(c)c.checked=v; }); xrSelCount(); }
+				$('#xr-check-all').addEventListener('change',function(){ xrSetVisible(this.checked); });
+				$('#xr-sel-all').addEventListener('click',function(){ xrSetVisible(true); });
+				$('#xr-sel-none').addEventListener('click',function(){ xrSetVisible(false); });
+				var xrSearchTimer=null;
+				$('#xr-search').addEventListener('input',function(){ var q=this.value.trim().toLowerCase();
+					clearTimeout(xrSearchTimer); xrSearchTimer=setTimeout(function(){
+					Array.prototype.slice.call(list.querySelectorAll('.nrc-sub-row')).forEach(function(r){
+						r.style.display=(!q||(r.getAttribute('data-xr-name')||'').indexOf(q)>=0)?'':'none'; });
+					xrSelCount(); },120); });
+				function xrDelete(spec,count){
+					if(!window.confirm(count+' کانفیگ Xray حذف شود؟ این کار برگشت ندارد.'))return;
+					fs.write('/tmp/narcic-xray-del.txt',spec).then(function(){ return ctl(['xray-configs-delete']); })
+					.then(function(out){ Toast.show(root,String(out||'حذف شد')); renderSubList(); refreshXray(); refreshStatus(); })
+					.catch(function(e){ Toast.show(root,e.message||T.failed,true); }); }
+				$('#xr-del-sel').addEventListener('click',function(){ var idx=xrChecked();
+					if(!idx.length){ Toast.show(root,'اول کانفیگ‌ها را تیک بزن',true); return; }
+					xrDelete(idx.join(','),idx.length); });
+				$('#xr-del-all').addEventListener('click',function(){ xrDelete('ALL',lines.length); });
+				function xrOne(){ var idx=xrChecked();
+					if(idx.length!==1){ Toast.show(root,'برای ادیت/اشتراک/سیو دقیقاً یک کانفیگ را تیک بزن',true); return -1; }
+					return idx[0]; }
+				$('#xr-edit-sel').addEventListener('click',function(){ var i=xrOne(); if(i<0)return;
+					var nv=window.prompt('ادیت کانفیگ «'+subName(xrLines[i])+'» — لینک تازه را بزن؛ در همان جا ذخیره می‌شود و تکراری ساخته نمی‌شود:',xrLines[i]);
+					if(nv==null)return; nv=nv.trim(); if(!nv||nv===xrLines[i])return;
+					fs.write('/tmp/narcic-xray-edit.txt',nv).then(function(){ return ctl(['xray-config-edit',String(i)]); })
+					.then(function(out){ Toast.show(root,String(out||'ویرایش شد')); renderSubList(); })
+					.catch(function(e){ Toast.show(root,e.message||T.failed,true); }); });
+				$('#xr-share-sel').addEventListener('click',function(){ var i=xrOne(); if(i<0)return;
+					var link=xrLines[i];
+					if(navigator.share){ navigator.share({title:subName(link),text:link}).catch(function(){}); }
+					else if(navigator.clipboard&&navigator.clipboard.writeText){ navigator.clipboard.writeText(link).then(function(){ Toast.show(root,'لینک کانفیگ کپی شد؛ هرجا خواستی بچسبان'); }); }
+					else window.prompt('لینک کانفیگ (کپی کن):',link); });
+				$('#xr-save-sel').addEventListener('click',function(){ var i=xrOne(); if(i<0)return;
+					var link=xrLines[i], nm=subName(link).replace(/[\\/:*?"<>|]+/g,'-').slice(0,60)||'xray-config';
+					var a=document.createElement('a');
+					a.href=URL.createObjectURL(new Blob([link+'\n'],{type:'text/plain'}));
+					a.download=nm+'.txt'; document.body.appendChild(a); a.click();
+					setTimeout(function(){ URL.revokeObjectURL(a.href); a.remove(); },500);
+					Toast.show(root,'کانفیگ تکی سیو شد: '+nm+'.txt'); });
 			}).catch(function(e){ var box=$('#xr-sub-list'); if(box&&!box.children.length) box.innerHTML='<small>خطا در خواندن لیست کانفیگ‌ها: '+String((e&&e.message)||e)+'</small>'; });
 		}
 		$('#xr-sub-fetch').addEventListener('click',function(){
