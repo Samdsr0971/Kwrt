@@ -27,12 +27,27 @@ mkdir -p /etc/narcic/profiles; chmod 700 /etc/narcic/profiles
 for p in /etc/config/narcic /etc/narcic/aether-keys/ /etc/narcic/profiles/ /etc/narcic/backup/ /etc/narcic/windscribe/ /etc/narcic/firefox/ /etc/narcic/voice-direct-ws /etc/narcic/ws-direct-xray.json /etc/config/wireless /etc/narcic-ap.done /etc/narcic/tailscale/ /etc/config/firewall /etc/config/luci /etc/config/system /etc/config/network /etc/config/dhcp /etc/config/uhttpd /etc/config/dropbear /etc/config/rpcd /etc/passwd /etc/shadow /etc/group /etc/dropbear/ /etc/tailscale/ /etc/narcic/cores/ /etc/narcic/geph/ /etc/config/tailscale /etc/crontabs/root; do
   grep -qx "$p" /etc/sysupgrade.conf 2>/dev/null || echo "$p" >>/etc/sysupgrade.conf
 done
+# Bridge tick default ON (previous both-ways behaviour); explicit choice preserved.
+case "$(uci -q get narcic.main.bridge_via_vpn)" in 0|1) ;; *) uci set narcic.main.bridge_via_vpn='1'; uci commit narcic;; esac
+# Persistent Tailscale state (never /var/lib tmpfs).
+mkdir -p /etc/tailscale; chmod 700 /etc/tailscale
+for _s in /etc/config/tailscaled.state /var/lib/tailscale/tailscaled.state; do
+  [ -s "$_s" ] && [ ! -s /etc/tailscale/tailscaled.state ] && cp -a "$_s" /etc/tailscale/tailscaled.state
+done
+chmod 600 /etc/tailscale/tailscaled.state 2>/dev/null
+if [ -f /etc/config/tailscale ]; then
+  uci -q get tailscale.settings >/dev/null 2>&1 || uci -q set tailscale.settings=tailscale
+  uci -q set tailscale.settings.state_file='/etc/tailscale/tailscaled.state'
+  uci -q set tailscale.settings.statedir='/etc/tailscale'
+  uci -q set tailscale.settings.config_path='/etc/tailscale'
+  uci -q commit tailscale
+fi
 printf '%s [INFO] [update] Narcic %s first boot, timezone Asia/Tehran, NTP on (not yet synced), LuCI cache cleared\n' "$(TZ='<+0330>-3:30' date '+%Y-%m-%d %H:%M:%S')" "$(cat /etc/narcic/version 2>/dev/null)" >>/etc/narcic/narcic.log
 # Boot isolation: panel/LAN/dongle must come up even if bridge/Aether
 # fail. Never restart rpcd/log here; quarantine a broken bridge state.
 if [ "$(uci -q get narcic.main.bridge_enabled)" != 1 ]; then
   /etc/init.d/tailscale disable >/dev/null 2>&1; /etc/init.d/tailscale stop >/dev/null 2>&1; killall tailscaled 2>/dev/null
-  rm -f /etc/narcic/tailscale/pairing
+  # pairing preserved across update even while Bridge off; only revoke/down clears it
   uci -q delete firewall.narcic_bridge_luci; uci -q delete firewall.narcic_bridge_ssh; uci -q delete firewall.narcic_bridge; uci commit firewall
 else
   # Bridge on: tailnet-only firewall zone (tailscale0 -> LuCI/SSH),
