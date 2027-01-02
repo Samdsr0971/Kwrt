@@ -866,6 +866,60 @@ xray_sub_status(){
   echo "subscription url=$([ -n "$(uci_get xray_sub_url)" ] && echo set || echo empty) configs=$_n updated=$(uci_get xray_sub_updated)"
 }
 
+# --- Xray config list management (Reza 2027-01-02): tick boxes,
+# select-all, delete selected / delete all, edit in place, share/save
+# single config, search by name in panel. Config values never logged.
+xray_configs_delete(){ # indices (0-based, comma list) in /tmp file, or ALL
+  _f=/etc/narcic/profiles/xray-sub.txt; _spec=/tmp/narcic-xray-del.txt
+  [ -s "$_f" ] || { echo "کانفیگی نیست"; return 0; }
+  _all=0; grep -qx 'ALL' "$_spec" 2>/dev/null && _all=1
+  _idx=$(tr -cd '0-9,' <"$_spec" 2>/dev/null); rm -f "$_spec"
+  _cur=$(uci_get xray_link); _hit=0; _n=0
+  if [ "$_all" = 1 ]; then
+    _n=$(grep -c . "$_f"); [ -n "$_cur" ] && grep -qxF "$_cur" "$_f" && _hit=1
+    : >"$_f.tmp"; mv "$_f.tmp" "$_f"; chmod 600 "$_f"
+    rm -f /etc/narcic/profiles/xray-sub.prev.txt
+  else
+    [ -n "$_idx" ] || { echo "هیچ کانفیگی تیک نخورده"; return 1; }
+    awk -v idx="$_idx" -v cur="$_cur" 'BEGIN{n=split(idx,a,",");for(i=1;i<=n;i++)del[a[i]]=1}
+      { if((NR-1) in del){c++; if($0==cur)h=1} else print }
+      END{print c+0 > "/tmp/narcic-xray-del.count"; print h+0 > "/tmp/narcic-xray-del.hit"}' "$_f" >"$_f.tmp"
+    _n=$(cat /tmp/narcic-xray-del.count 2>/dev/null); _hit=$(cat /tmp/narcic-xray-del.hit 2>/dev/null)
+    rm -f /tmp/narcic-xray-del.count /tmp/narcic-xray-del.hit
+    mv "$_f.tmp" "$_f"; chmod 600 "$_f"
+  fi
+  uci set "narcic.main.xray_sub_count=$(grep -c . "$_f" 2>/dev/null || echo 0)"; uci commit narcic
+  if [ "$_hit" = 1 ]; then
+    # Deleted config was the selected one: disconnect safely first if
+    # it is the live engine, clear selection, natural internet back.
+    if [ "$(uci_get enabled)" = 1 ] && [ "$(cat /tmp/narcic/active-engine 2>/dev/null)" = xray ]; then manual_disconnect >/dev/null 2>&1; fi
+    uci -q delete narcic.main.xray_link; uci commit narcic
+    log_add INFO xray "xray configs deleted count=$_n selected-config-deleted=1 disconnected-and-selection-cleared (values not logged)"
+    echo "${_n} کانفیگ حذف شد؛ کانفیگ انتخاب‌شده هم حذف شد، اتصال قطع و اینترنت مستقیم برگشت"
+  else
+    log_add INFO xray "xray configs deleted count=$_n selected-config-deleted=0 (values not logged)"
+    echo "${_n} کانفیگ حذف شد"
+  fi
+}
+xray_config_edit(){ # index ; new link in /tmp/narcic-xray-edit.txt
+  _f=/etc/narcic/profiles/xray-sub.txt; _i=$1; _src=/tmp/narcic-xray-edit.txt
+  case "$_i" in *[!0-9]*|'') echo "شماره کانفیگ نامعتبر"; return 1;; esac
+  _new=$(tr -d '\r\n' <"$_src" 2>/dev/null); rm -f "$_src"
+  case "$_new" in vless://*|vmess://*|trojan://*|ss://*|shadowsocks://*|socks://*|socks5://*|http://*|hysteria2://*|hy2://*|anytls://*) ;;
+    *) echo "لینک کانفیگ معتبر نیست؛ چیزی تغییر نکرد"; return 1;; esac
+  _old=$(sed -n "$((_i+1))p" "$_f" 2>/dev/null)
+  [ -n "$_old" ] || { echo "کانفیگ پیدا نشد"; return 1; }
+  awk -v i="$_i" -v nl="$_new" '{ if(NR-1==i) print nl; else print }' "$_f" >"$_f.tmp" && mv "$_f.tmp" "$_f"; chmod 600 "$_f"
+  if [ "$(uci_get xray_link)" = "$_old" ]; then
+    uci set "narcic.main.xray_link=$_new"; uci commit narcic
+    log_add INFO xray "xray config edited in place index=$_i selected=1 reconnect-needed-if-connected (value not logged)"
+    echo "کانفیگ ویرایش و در همان جا ذخیره شد (تکراری ساخته نشد)؛ این کانفیگ انتخاب‌شده بود — برای اعمال روی اتصال فعلی، یک بار قطع و وصل کن"
+  else
+    log_add INFO xray "xray config edited in place index=$_i selected=0 (value not logged)"
+    echo "کانفیگ ویرایش و در همان جا ذخیره شد (تکراری ساخته نشد)"
+  fi
+}
+
 # ---- Clipboard auto-import (Reza 2026-12-30): paste any config, it is
 # detected and saved into its own section. Saving only: the current
 # connection/internet is never touched. Contents are never logged.
@@ -3885,6 +3939,8 @@ case "$1" in restart-bg) act=shield-connect-$_eng; pidf=/tmp/narcic/connect.pid;
  xray-sub-fetch) xray_sub_fetch ;;
  xray-sub-list) xray_sub_list "$2" "$3" ;;
  xray-sub-status) xray_sub_status ;;
+ xray-configs-delete) xray_configs_delete ;;
+ xray-config-edit) xray_config_edit "$2" ;;
  status-json)
    cap_tmp_logs
    watchdog_launch
