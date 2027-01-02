@@ -372,7 +372,7 @@ func sealOpen(payload []byte, m meta) ([]byte, error) {
 	_ = deflated
 	outerNonce := make([]byte, 12)
 	rand.Read(outerNonce)
-	outer, err := gcmSeal(openKey(), outerNonce, []byte("NRG13"), inner.Bytes())
+	outer, err := gcmSeal(openKey(), outerNonce, append([]byte("NRG1"), 3), inner.Bytes())
 	if err != nil {
 		return nil, err
 	}
@@ -738,7 +738,7 @@ func sealWithPassword(payload []byte, password string, devBound bool, expiresAt 
 	inner.Write(ct)
 	outerNonce := make([]byte, 12)
 	rand.Read(outerNonce)
-	outer, err := gcmSeal(openKey(), outerNonce, []byte("NRG13"), inner.Bytes())
+	outer, err := gcmSeal(openKey(), outerNonce, append([]byte("NRG1"), 3), inner.Bytes())
 	if err != nil {
 		return nil, err
 	}
