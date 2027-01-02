@@ -464,6 +464,71 @@ bridge_pair_restore(){
 # Reza revokes or turns Bridge off), bridge nft table, tailscale
 # SSH interception off. No settings/Discord/game traffic touched;
 # firewall reload happens only if the bridge table is actually gone.
+
+# v1.0.118 Bridge both-ways (Reza): Bridge/Tailscale must connect
+# with VPN on (through the tunnel) AND with VPN off (direct).
+# Locally-originated tailscaled traffic was never captured by the
+# LAN-only routing, so with foreign WAN filtered the Bridge died
+# while LAN worked through VLESS. Fix: while the engine tunnel is
+# up (sing-box TUN narcic-udp present), host-route Tailscale
+# control/DERP endpoints through the TUN (DERP relay then carries
+# Muse's connection); when the tunnel is down, remove those routes
+# so Bridge goes direct/natural. Automatic both ways from watchdog,
+# routing_up/down and bridge_reconcile; no manual toggle. Engine
+# endpoints are never Tailscale hosts, so no loop; LAN panel bypass
+# is untouched (private destinations never routed here).
+bridge_tunnel_routes_clear(){
+  _bf=/tmp/narcic/bridge-tunnel.routes
+  if [ -f "$_bf" ]; then
+    while IFS= read -r _ip; do
+      case "$_ip" in *[!0-9.]*) continue;; esac
+      ip route del "$_ip/32" dev narcic-udp 2>/dev/null
+    done <"$_bf"
+    rm -f "$_bf"
+  fi
+}
+bridge_tunnel_sync(){
+  mkdir -p /tmp/narcic 2>/dev/null
+  if [ "$(uci_get bridge_enabled)" != 1 ]; then bridge_tunnel_routes_clear; return 0; fi
+  if [ "$(uci_get enabled)" != 1 ] || ! ip link show narcic-udp >/dev/null 2>&1; then
+    if [ -f /tmp/narcic/bridge-tunnel.routes ]; then
+      bridge_tunnel_routes_clear
+      log_add INFO bridge "bridge tunnel routes removed (VPN off; Bridge direct/natural)"
+    fi
+    return 0
+  fi
+  _bf=/tmp/narcic/bridge-tunnel.routes; _new=/tmp/narcic/bridge-tunnel.routes.new
+  : >"$_new"
+  for _h in controlplane.tailscale.com login.tailscale.com derp.tailscale.com \
+            derp1.tailscale.com derp2.tailscale.com derp3.tailscale.com derp4.tailscale.com \
+            derp5.tailscale.com derp6.tailscale.com derp7.tailscale.com derp8.tailscale.com \
+            derp9.tailscale.com derp10.tailscale.com derp11.tailscale.com derp12.tailscale.com \
+            derp13.tailscale.com derp14.tailscale.com derp15.tailscale.com derp16.tailscale.com \
+            derp17.tailscale.com derp18.tailscale.com derp19.tailscale.com derp20.tailscale.com \
+            derp21.tailscale.com derp22.tailscale.com derp23.tailscale.com derp24.tailscale.com \
+            derp25.tailscale.com derp26.tailscale.com derp27.tailscale.com derp28.tailscale.com \
+            derp29.tailscale.com derp30.tailscale.com; do
+    for _ip in $(nslookup "$_h" 127.0.0.1 2>/dev/null | awk '/^Address: /{print $2}' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$'); do
+      case "$_ip" in 127.*|10.*|192.168.*|172.1[6-9].*|172.2[0-9].*|172.3[0-1].*) continue;; esac
+      grep -qx "$_ip" "$_new" 2>/dev/null || echo "$_ip" >>"$_new"
+    done
+  done
+  if [ ! -s "$_new" ]; then rm -f "$_new"; return 0; fi
+  # remove stale, add current
+  if [ -f "$_bf" ]; then
+    while IFS= read -r _ip; do
+      grep -qx "$_ip" "$_new" 2>/dev/null || ip route del "$_ip/32" dev narcic-udp 2>/dev/null
+    done <"$_bf"
+  fi
+  _added=0
+  while IFS= read -r _ip; do
+    if ip route replace "$_ip/32" dev narcic-udp 2>/dev/null; then _added=$((_added+1)); fi
+  done <"$_new"
+  if ! cmp -s "$_new" "$_bf" 2>/dev/null; then
+    log_add INFO bridge "bridge tunnel routes active via VPN count=$_added (control/DERP through tunnel; direct fallback when VPN off)"
+  fi
+  mv "$_new" "$_bf"
+}
 bridge_reconcile(){
   [ "$(uci_get bridge_enabled)" = 1 ] || return 0
   [ -e /lib/ld-linux-aarch64.so.1 ] || ln -sf /lib/ld-musl-aarch64.so.1 /lib/ld-linux-aarch64.so.1 2>/dev/null
@@ -476,6 +541,19 @@ bridge_reconcile(){
     bridge_fw_apply
     log_add INFO bridge "bridge firewall re-applied by reconcile (was missing after boot/update/fw4 reload; permanent entry restored, no QR needed)"
   fi
+  # v1.0.118: reconcile never revived a dead tailscaled; do it
+  # throttled (120s) only while Bridge is enabled. Key/pairing and
+  # settings are never touched here.
+  if ! pidof tailscaled >/dev/null 2>&1; then
+    _now=$(date +%s); _last=$(cat /tmp/narcic/ts-revive.at 2>/dev/null || echo 0)
+    if [ $((_now-_last)) -ge 120 ]; then
+      echo "$_now" >/tmp/narcic/ts-revive.at
+      /etc/init.d/tailscale enable >/dev/null 2>&1
+      /etc/init.d/tailscale start >/dev/null 2>&1
+      log_add INFO bridge "tailscaled was dead while Bridge enabled; restarted by reconcile (key/pairing preserved)"
+    fi
+  fi
+  bridge_tunnel_sync
 }
 
 
@@ -845,6 +923,75 @@ clip_link(){ # single link line; echoes Persian result; rc!=0 invalid
   *) echo "این لینک شناخته نشد ($_scheme)؛ چیزی ذخیره نشد"; return 1;;
   esac
 }
+
+# v1.0.118 nrg/zsx locked-config import (Valid NarcicGateway source:
+# crypto/NrgLink.kt, crypto/ZsxCrypto.kt, data/config/NrgRelay.kt).
+# Helper /usr/bin/narcic-nrg does container crypto; payload and user
+# key are never logged or shown in panel. Password is entered by
+# Reza in the panel only (/tmp/narcic-nrg-key.txt, deleted after use).
+nrg_err_msg(){
+  case "$1" in
+    *expired*) echo "کانفیگ قفل‌شده منقضی شده است؛ چیزی ذخیره نشد";;
+    *wrong-password*) echo "کلید/رمز کانفیگ قفل‌شده درست نیست؛ چیزی ذخیره نشد";;
+    *password-required*) echo "NRG_PASSWORD_REQUIRED";;
+    *legacy*) echo "این قالب قفل‌شده قدیمی است و پشتیبانی نمی‌شود؛ چیزی ذخیره نشد";;
+    *version*) echo "نسخه قالب قفل‌شده پشتیبانی نمی‌شود؛ چیزی ذخیره نشد";;
+    *relay-key-required*) echo "NRG_PASSWORD_REQUIRED";;
+    *relay-not-found*) echo "لینک قفل‌شده پیدا نشد یا منقضی شده؛ چیزی ذخیره نشد";;
+    *relay-claimed*) echo "این لینک قفل‌شده قبلاً روی دستگاه دیگری فعال شده؛ چیزی ذخیره نشد";;
+    *) echo "کانفیگ قفل‌شده خوانده نشد (خراب یا دستکاری‌شده)؛ چیزی ذخیره نشد";;
+  esac
+}
+nrg_import_file(){ # $1=text file with link (+optional key line); $2=key file or -
+  _src="$1"; _keyf="${2:--}"
+  [ -x /usr/bin/narcic-nrg ] || { echo "موتور بازکردن کانفیگ قفل‌شده روی مودم نیست؛ چیزی ذخیره نشد"; return 1; }
+  mkdir -p "$BASE/profiles/nrg" /tmp/narcic; chmod 700 "$BASE/profiles" "$BASE/profiles/nrg" 2>/dev/null
+  _meta=$(/usr/bin/narcic-nrg peek "$_src" 2>/tmp/narcic/nrg.err); _rc=$?
+  if [ $_rc != 0 ]; then nrg_err_msg "$(cat /tmp/narcic/nrg.err 2>/dev/null)"; return 1; fi
+  _name=$(printf '%s' "$_meta" | jq -r '.nameEn // .nameFa // "Locked config"' 2>/dev/null)
+  [ -n "$_name" ] && [ "$_name" != null ] || _name="Locked config"
+  _payload=/tmp/narcic/nrg-payload.txt; _reseal=/tmp/narcic/nrg-resealed.bin
+  rm -f "$_payload" "$_reseal"
+  _meta2=$(/usr/bin/narcic-nrg open "$_src" "$_keyf" "$BASE/profiles/nrg-device-id" "$_payload" "$_reseal" 2>/tmp/narcic/nrg.err); _rc=$?
+  if [ $_rc != 0 ]; then
+    _e=$(cat /tmp/narcic/nrg.err 2>/dev/null)
+    case "$_e" in *password-required*|*relay-key-required*)
+      # keep pending link (600) for the panel password prompt; no
+      # config is saved until unlock succeeds
+      cp "$_src" "$BASE/profiles/nrg-pending.txt"; chmod 600 "$BASE/profiles/nrg-pending.txt"
+      echo "NRG_PASSWORD_REQUIRED:$_name"; return 2;;
+    esac
+    rm -f "$_payload" "$_reseal"
+    nrg_err_msg "$_e"; return 1
+  fi
+  [ -s "$_payload" ] || { rm -f "$_payload" "$_reseal"; echo "کانفیگ قفل‌شده خالی بود؛ چیزی ذخیره نشد"; return 1; }
+  # store resealed locked copy + metadata (payload stays masked)
+  _id=$(sha256sum "$_reseal" 2>/dev/null | cut -c1-16)
+  [ -n "$_id" ] || _id=$(date +%s)
+  cp "$_reseal" "$BASE/profiles/nrg/$_id.nrg"; chmod 600 "$BASE/profiles/nrg/$_id.nrg"
+  printf '%s\n' "$_meta2" >"$BASE/profiles/nrg/$_id.json"; chmod 600 "$BASE/profiles/nrg/$_id.json"
+  rm -f "$BASE/profiles/nrg-pending.txt"
+  # feed unlocked payload into the existing import path so it lands
+  # in the correct section; current connection untouched
+  cp "$_payload" /tmp/narcic-clipboard.txt; chmod 600 /tmp/narcic-clipboard.txt
+  rm -f "$_payload" "$_reseal"
+  _out=$(NARCIC_NRG_DEPTH=1 clipboard_import); _rc=$?
+  if [ $_rc != 0 ]; then
+    case "$_out" in *NRG_PASSWORD_REQUIRED*) echo "کانفیگ قفل‌شده تو در تو پشتیبانی نمی‌شود؛ چیزی ذخیره نشد"; return 1;; esac
+    printf '%s\n' "$_out"; return 1
+  fi
+  log_add INFO clipboard "nrg locked config unlocked and imported (name only in panel; payload/key not logged)"
+  printf 'شناخته شد: کانفیگ قفل‌شده NRG «%s» — باز شد و %s\n' "$_name" "$_out"
+  return 0
+}
+nrg_unlock(){
+  _keyf=/tmp/narcic-nrg-key.txt
+  [ -s "$BASE/profiles/nrg-pending.txt" ] || { rm -f "$_keyf"; echo "کانفیگ قفل‌شده‌ای در انتظار رمز نیست"; return 1; }
+  chmod 600 "$_keyf" 2>/dev/null
+  nrg_import_file "$BASE/profiles/nrg-pending.txt" "$_keyf"; _rc=$?
+  rm -f "$_keyf"
+  return $_rc
+}
 clipboard_import(){
   CLIP_SRC=/tmp/narcic-clipboard.txt; export CLIP_SRC
   [ -s "$CLIP_SRC" ] || { echo "کلیپ‌بورد خالی است؛ اول کانفیگ را کپی کن یا در کادر بچسبان"; return 1; }
@@ -855,6 +1002,15 @@ clipboard_import(){
   sed -i -e 's/^[ \t]*$//' "$CLIP_SRC"
   _first=$(grep -m1 . "$CLIP_SRC" | sed 's/^[ \t]*//;s/[ \t]*$//')
   _nlinks=$(grep -cE '^(vless|vmess|trojan|ss|ssconf|shadowsocks|hysteria2|hy2|hysteria|anytls|socks|socks5)://' "$CLIP_SRC" || true)
+  # --- nrg/zsx locked config (Valid NarcicGateway) ---
+  if [ "${NARCIC_NRG_DEPTH:-0}" != 1 ] && grep -qiE '(nrg|zsx)://' "$CLIP_SRC"; then
+    cp "$CLIP_SRC" /tmp/narcic/nrg-input.txt 2>/dev/null || cp "$CLIP_SRC" /tmp/nrg-input.txt
+    _nrg_in=/tmp/narcic/nrg-input.txt; [ -f "$_nrg_in" ] || _nrg_in=/tmp/nrg-input.txt
+    chmod 600 "$_nrg_in" 2>/dev/null
+    nrg_import_file "$_nrg_in" -; _rc=$?
+    rm -f "$CLIP_SRC" "$_nrg_in"
+    return $_rc
+  fi
   # --- OpenVPN .ovpn ---
   if grep -qiE '^[[:space:]]*remote[[:space:]]' "$CLIP_SRC" && { grep -qiE '^[[:space:]]*client[[:space:]]*$' "$CLIP_SRC" || grep -qiE '^[[:space:]]*dev[[:space:]]+tun' "$CLIP_SRC" || grep -q '<ca>' "$CLIP_SRC"; }; then
     _out=$(clip_engine_save openvpn) || { echo "OpenVPN: کانفیگ پذیرفته نشد؛ چیزی عوض نشد"; rm -f "$CLIP_SRC"; return 1; }
@@ -1445,6 +1601,7 @@ dnsmasq_tunnel_off(){
   log_add INFO routing "dnsmasq upstream restored to modem resolver (routing down/disconnect)"
 }
 routing_down(){
+  bridge_tunnel_routes_clear
   if [ "${ROUTE_FAST:-0}" != 1 ]; then
     nft list table inet narcic 2>/dev/null | grep -E 'counter packets' | while IFS= read -r l; do log_add INFO routing "nft counter: $l"; done
   fi
@@ -3347,7 +3504,7 @@ update_apply(){
       /etc/init.d/tailscale stop >/dev/null 2>&1; killall tailscaled 2>/dev/null
       log_add WARN update "bridge daemon stopped for update only; bridge_enabled and stored key preserved"
     fi
-    printf '/etc/config/narcic\n/etc/narcic/aether-keys/\n/etc/narcic/psiphon/\n/etc/narcic/profiles/\n/etc/narcic/backup/\n/etc/narcic/windscribe/\n/etc/narcic/firefox/\n/etc/narcic/snapshots/\n/etc/config/wireless\n/etc/narcic-ap.done\n/etc/narcic/tailscale/\n/etc/tailscale/\n/etc/narcic/cores/\n/etc/narcic/geph/\n/etc/config/tailscale\n/etc/crontabs/root\n/etc/config/firewall\n/etc/config/luci\n/etc/config/system\n/etc/config/network\n/etc/config/dhcp\n/etc/config/uhttpd\n/etc/config/dropbear\n/etc/config/rpcd\n/etc/passwd\n/etc/shadow\n/etc/group\n/etc/dropbear/\n' >>/etc/sysupgrade.conf
+    printf '/etc/config/narcic\n/etc/narcic/aether-keys/\n/etc/narcic/psiphon/\n/etc/narcic/profiles/\n/etc/narcic/backup/\n/etc/narcic/windscribe/\n/etc/narcic/firefox/\n/etc/narcic/snapshots/\n/etc/config/wireless\n/etc/narcic-ap.done\n/etc/narcic/tailscale/\n/etc/tailscale/\n/etc/narcic/cores/\n/etc/narcic/geph/\n/etc/config/tailscale\n/etc/crontabs/root\n/etc/config/firewall\n/etc/config/luci\n/etc/config/system\n/etc/config/network\n/etc/config/dhcp\n/etc/config/uhttpd\n/etc/config/dropbear\n/etc/config/rpcd\n/etc/passwd\n/etc/shadow\n/etc/group\n/etc/dropbear/\n/etc/narcic/voice-direct-ws\n/etc/narcic/ws-direct-xray.json\n/etc/icecave.json\n/etc/icecave-masque.json\n/etc/icecave-gool.json\n/etc/icecave-warp.json\n/etc/icecave-mim.json\n/etc/icecave-wg-masque.json\n/etc/narcic/icecave-singbox.json\n' >>/etc/sysupgrade.conf
     sync
     sysupgrade /tmp/narcic/fw.img.gz >>"$LOGF" 2>&1
     # sysupgrade reboots on success; reaching here means it failed.
@@ -3472,6 +3629,11 @@ backup_stage(){ # $1=stage dir ; copy every settings/account path
     [ -f "/etc/$_f" ] && cp -a "/etc/$_f" "$_st/etc/" 2>/dev/null
   done
   [ -d /etc/dropbear ] && cp -a /etc/dropbear "$_st/etc/" 2>/dev/null
+  [ -d /etc/tailscale ] && cp -a /etc/tailscale "$_st/etc/" 2>/dev/null
+  [ -f /etc/config/tailscale ] && cp -a /etc/config/tailscale "$_st/etc/config/" 2>/dev/null
+  for _f in icecave.json icecave-masque.json icecave-gool.json icecave-warp.json icecave-mim.json icecave-wg-masque.json; do
+    [ -f "/etc/$_f" ] && cp -a "/etc/$_f" "$_st/etc/" 2>/dev/null
+  done
   printf 'narcic-backup v1\nversion=%s\ndate=%s\n' "$(cat /etc/narcic/version 2>/dev/null)" "$(date '+%Y-%m-%d %H:%M:%S')" >"$_st/narcic-backup-manifest.txt"
   return 0
 }
@@ -4170,6 +4332,7 @@ case "$1" in restart-bg) act=shield-connect-$_eng; pidf=/tmp/narcic/connect.pid;
   restore-verify) backup_pass_read && restore_decode_verify && { rm -f /tmp/narcic-restore.tar.gz; echo 'فایل و رمز درست است'; }; _r=$?; unset NARCIC_BAK_PASS; exit $_r ;;
   restore-apply) restore_apply ;;
   clipboard-import) clipboard_import ;;
+  nrg-unlock) nrg_unlock ;;
   engine-config-save) /usr/sbin/narcic-engines save "$2" && { case "$2" in aether|xray|windscribe|tor|psiphon|firefox|urnetwork|lantern|nordvpn|amneziawg|anytls|xhttp-reality|geph|proton|outline|openconnect|ikev2|openvpn) uci set "narcic.main.dashboard_engine=$2"; uci commit narcic;; esac; } ;;
   engine-config-status) /usr/sbin/narcic-engines status "$2" ;;
   extra-start) /usr/sbin/narcic-extra start "$2" ;;
