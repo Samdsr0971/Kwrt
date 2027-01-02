@@ -487,9 +487,31 @@ bridge_tunnel_routes_clear(){
     rm -f "$_bf"
   fi
 }
+bridge_via_vpn(){ # Reza tick: 1=Bridge through active VPN, 0=normal/direct. Unset defaults 1 (previous behaviour).
+  case "$(uci_get bridge_via_vpn)" in 0) echo 0;; *) echo 1;; esac
+}
+bridge_state_fix(){
+  # Log 2027-01-02: tailscaled used /var/lib/tailscale (tmpfs on OpenWrt)
+  # and found no profile, so node identity was lost on reboot/update and
+  # every enable needed a fresh auth key. Force persistent state under
+  # /etc/tailscale (already in sysupgrade keep-list) and migrate any
+  # legacy state file without overwriting an existing persistent one.
+  mkdir -p /etc/tailscale 2>/dev/null; chmod 700 /etc/tailscale 2>/dev/null
+  for _s in /etc/config/tailscaled.state /var/lib/tailscale/tailscaled.state; do
+    [ -s "$_s" ] && [ ! -s /etc/tailscale/tailscaled.state ] && cp -a "$_s" /etc/tailscale/tailscaled.state 2>/dev/null
+  done
+  chmod 600 /etc/tailscale/tailscaled.state 2>/dev/null
+  if [ -f /etc/config/tailscale ]; then
+    uci -q get tailscale.settings >/dev/null 2>&1 || uci -q set tailscale.settings=tailscale
+    uci -q set tailscale.settings.state_file='/etc/tailscale/tailscaled.state'
+    uci -q set tailscale.settings.statedir='/etc/tailscale'
+    uci -q set tailscale.settings.config_path='/etc/tailscale'
+    uci -q commit tailscale
+  fi
+}
 bridge_tunnel_sync(){
   mkdir -p /tmp/narcic 2>/dev/null
-  if [ "$(uci_get bridge_enabled)" != 1 ]; then bridge_tunnel_routes_clear; return 0; fi
+  if [ "$(uci_get bridge_enabled)" != 1 ] || [ "$(bridge_via_vpn)" != 1 ]; then bridge_tunnel_routes_clear; return 0; fi
   if [ "$(uci_get enabled)" != 1 ] || ! ip link show narcic-udp >/dev/null 2>&1; then
     if [ -f /tmp/narcic/bridge-tunnel.routes ]; then
       bridge_tunnel_routes_clear
@@ -513,6 +535,15 @@ bridge_tunnel_sync(){
       grep -qx "$_ip" "$_new" 2>/dev/null || echo "$_ip" >>"$_new"
     done
   done
+  # Peer traffic too (Reza: every active VPN carries the Bridge):
+  # host-route current peer public endpoints through the same TUN.
+  # DERP/control above already relay when direct peer path is filtered.
+  if command -v jq >/dev/null 2>&1; then
+    for _ip in $(tailscale status --json 2>/dev/null | jq -r '.Peer[]? | (.CurAddr // empty), (.Endpoints[]? // empty)' 2>/dev/null | sed 's/:[0-9]*$//' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$'); do
+      case "$_ip" in 127.*|10.*|192.168.*|172.1[6-9].*|172.2[0-9].*|172.3[01].*|100.6[4-9].*|100.[7-9][0-9].*|100.1[01][0-9].*|100.12[0-7].*) continue;; esac
+      grep -qx "$_ip" "$_new" 2>/dev/null || echo "$_ip" >>"$_new"
+    done
+  fi
   if [ ! -s "$_new" ]; then rm -f "$_new"; return 0; fi
   # remove stale, add current
   if [ -f "$_bf" ]; then
@@ -531,6 +562,7 @@ bridge_tunnel_sync(){
 }
 bridge_reconcile(){
   [ "$(uci_get bridge_enabled)" = 1 ] || return 0
+  bridge_state_fix
   [ -e /lib/ld-linux-aarch64.so.1 ] || ln -sf /lib/ld-musl-aarch64.so.1 /lib/ld-linux-aarch64.so.1 2>/dev/null
   bridge_ssh_key_apply
   bridge_pair_restore
@@ -554,6 +586,25 @@ bridge_reconcile(){
     fi
   fi
   bridge_tunnel_sync
+  # State lost / NeedsLogin while Bridge enabled: retry `tailscale up`
+  # with the stored key (throttled, single-flight, background) instead
+  # of only restarting a daemon that can never log in by itself.
+  if command -v tailscale >/dev/null 2>&1 && [ -s "$BASE/tailscale/authkey" ] && [ -z "$(tailscale ip -4 2>/dev/null | head -1)" ]; then
+    _now=$(date +%s); _last=$(cat /tmp/narcic/ts-up-retry.at 2>/dev/null || echo 0)
+    if [ $((_now-_last)) -ge 180 ] && mkdir /tmp/narcic/bridge-up.lock 2>/dev/null; then
+      echo "$_now" >/tmp/narcic/ts-up-retry.at
+      ( trap 'rmdir /tmp/narcic/bridge-up.lock 2>/dev/null' EXIT
+        bridge_tunnel_sync
+       pidof tailscaled >/dev/null 2>&1 || { /etc/init.d/tailscale enable >/dev/null 2>&1; /etc/init.d/tailscale start >/dev/null 2>&1; sleep 3; }
+       if run_timeout 90 tailscale up --auth-key="file:$BASE/tailscale/authkey" --hostname=narcic-r2s --ssh=false --accept-routes=false >/tmp/narcic/ts-up.log 2>&1 && [ -n "$(tailscale ip -4 2>/dev/null | head -1)" ]; then
+          bridge_fw_apply; bridge_tunnel_sync
+          log_add INFO bridge "bridge reconnected by reconcile with stored key (settings/key/pairing preserved)"
+        else
+          log_add WARN bridge "bridge reconcile retry did not connect yet; key/settings preserved, will retry"
+        fi
+      ) </dev/null >/dev/null 2>&1 &
+    fi
+  fi
 }
 
 
@@ -3725,6 +3776,18 @@ act_label(){ case "$1" in
  scan|endpoint-scan) echo 'در حال اسکن اندپوینت|Scanning endpoints';;
  bridge-qr) echo 'در حال ساخت QR پل|Creating Bridge QR';;
  bridge-up) echo 'در حال فعال‌کردن پل|Enabling Bridge';;
+  bridge-via-vpn-get) bridge_via_vpn ;;
+  bridge-via-vpn-set)
+    case "$2" in 0|1) ;; *) echo 'مقدار تیک پل نامعتبر است'; exit 1;; esac
+    uci set narcic.main.bridge_via_vpn="$2"; uci commit narcic
+    bridge_tunnel_sync
+    if [ "$2" = 1 ]; then
+      log_add INFO bridge "bridge via-VPN tick ON: control/DERP/peer through whichever VPN is active in modem"
+      echo 'عبور پل از VPN روشن شد؛ پل از هر VPN فعلی مودم استفاده می‌کند'
+    else
+      log_add INFO bridge "bridge via-VPN tick OFF: normal/direct mode"
+      echo 'عبور پل از VPN خاموش شد؛ پل در حالت معمولی/مستقیم است'
+    fi ;;
  bridge-down) echo 'در حال قطع پل|Disconnecting Bridge';;
  bridge-revoke) echo 'در حال باطل‌کردن QR|Revoking QR';;
  xray-status) echo 'در حال بررسی وضعیت Xray|Checking Xray status';;
@@ -4196,13 +4259,23 @@ case "$1" in restart-bg) act=shield-connect-$_eng; pidf=/tmp/narcic/connect.pid;
      printf 'پل متصل است (hostname: narcic-r2s)'
    elif [ "$_keylen" -gt 0 ]; then printf 'در حال اتصال به Tailscale…'
    else printf 'خاموش — Auth Key بچسبان و فعال‌کردن پل را بزن'; fi
+    if [ "$(bridge_via_vpn)" = 1 ]; then printf ' · حالت پل: عبور از VPN روشن است (فقط با VPN فعال از همان VPN می‌رود)'
+    else printf ' · حالت پل: معمولی/مستقیم (عبور از VPN خاموش است)'; fi
    if [ "$_keylen" -gt 0 ]; then printf ' · کلید پل: روی روتر ذخیره است'
    else printf ' · کلید پل: روی روتر ذخیره نشده است'; fi
    bridge_pair_restore
    if [ -f "$BASE/tailscale/pairing" ]; then bridge_ssh_key_apply; printf ' · ورود دائمی Muse فعال است؛ عکس QR تازه لازم نیست تا وقتی خودت باطلش کنی یا پل را خاموش کنی'; fi
    printf '\n' ;;
  bridge-up)
-   ensure_time
+   # Single-flight: log 2027-01-02 shows two enables ~32s apart; the
+    # second restarted tailscaled and the first cleanup then killed it
+    # and deleted key/pairing. One enable at a time, across all pages.
+    if ! mkdir /tmp/narcic/bridge-up.lock 2>/dev/null; then
+      echo 'فعال‌کردن پل در حال انجام است؛ صبر کن و دوباره نزن'; exit 0
+    fi
+    trap 'rmdir /tmp/narcic/bridge-up.lock 2>/dev/null' EXIT
+    ensure_time
+    bridge_state_fix
    # Normalise paste: remove ALL whitespace/newlines (line-wrap safe).
    key=$(tr -d ' \t\r\n' < /tmp/narcic-bridge-key.txt 2>/dev/null); rm -f /tmp/narcic-bridge-key.txt
    if [ -z "$key" ]; then
@@ -4213,8 +4286,9 @@ case "$1" in restart-bg) act=shield-connect-$_eng; pidf=/tmp/narcic/connect.pid;
        echo 'پل از قبل وصل است'; exit 0
      fi
      if [ "$(uci_get bridge_enabled)" = 1 ] && [ -s "$BASE/tailscale/authkey" ] && command -v tailscale >/dev/null; then
-       /etc/init.d/tailscale enable >/dev/null 2>&1; /etc/init.d/tailscale start >/dev/null 2>&1; sleep 3
-       run_timeout 30 tailscale up --auth-key="file:$BASE/tailscale/authkey" --hostname=narcic-r2s --ssh=false --accept-routes=false >/tmp/narcic/ts-up.log 2>&1
+       bridge_tunnel_sync
+       /etc/init.d/tailscale enable >/dev/null 2>&1; pidof tailscaled >/dev/null 2>&1 || /etc/init.d/tailscale start >/dev/null 2>&1; sleep 3
+       run_timeout 90 tailscale up --auth-key="file:$BASE/tailscale/authkey" --hostname=narcic-r2s --ssh=false --accept-routes=false >/tmp/narcic/ts-up.log 2>&1
        if [ -n "$(tailscale ip -4 2>/dev/null | head -1)" ]; then bridge_fw_apply; log_add INFO bridge "bridge reconnected with stored key (empty field, key not requested)"; echo 'پل از قبل وصل است'; exit 0; fi
      fi
      echo 'اول Auth Key را بچسبان'; exit 1
@@ -4240,25 +4314,42 @@ case "$1" in restart-bg) act=shield-connect-$_eng; pidf=/tmp/narcic/connect.pid;
    mkdir -p "$BASE/tailscale"; chmod 700 "$BASE/tailscale"
    printf '%s' "$key" >"$BASE/tailscale/authkey"; chmod 600 "$BASE/tailscale/authkey"; key=""
    log_add INFO bridge "Muse Bridge enabling (Tailscale outbound, hostname narcic-r2s, auth key stored 0600 on router only, never logged)"
-   /etc/init.d/tailscale enable >/dev/null 2>&1; /etc/init.d/tailscale restart >/dev/null 2>&1; sleep 3
-   if run_timeout 30 tailscale up --auth-key="file:$BASE/tailscale/authkey" --hostname=narcic-r2s --ssh=false --accept-routes=false >/tmp/narcic/ts-up.log 2>&1; then
+   # bridge_enabled must be 1 BEFORE `tailscale up`, otherwise
+   # bridge_tunnel_sync refuses to route control/DERP through the
+   # active VPN and first enable cannot reach Tailscale on filtered
+   # WAN (chicken-and-egg). Tick off = direct/normal, routes cleared.
+   uci set narcic.main.bridge_enabled=1; uci commit narcic
+   bridge_tunnel_sync
+   /etc/init.d/tailscale enable >/dev/null 2>&1
+   pidof tailscaled >/dev/null 2>&1 || /etc/init.d/tailscale start >/dev/null 2>&1
+   _w=0; while [ $_w -lt 15 ]; do tailscale status >/dev/null 2>&1 && break; sleep 1; _w=$((_w+1)); done
+   if run_timeout 90 tailscale up --auth-key="file:$BASE/tailscale/authkey" --hostname=narcic-r2s --ssh=false --accept-routes=false >/tmp/narcic/ts-up.log 2>&1; then
      ip=$(tailscale ip -4 2>/dev/null | head -1)
      if [ -n "$ip" ]; then
        uci set narcic.main.bridge_enabled=1; uci commit narcic
-       bridge_fw_apply
+       bridge_fw_apply; bridge_tunnel_sync
        log_add INFO bridge "Muse Bridge connected hostname=narcic-r2s tailscale-ssh=off dropbear-key=on (private IP not logged)"
        echo "پل Muse وصل شد"
        exit 0
      fi
    fi
-   # Failure (incl. invalid key): stop the retry loop NOW, clear state,
-   # one clear Persian error. tailscaled must not regenerate nodekeys.
+    # Failure: only an explicit invalid/expired-key answer from the
+    # server clears key+pairing. A timeout/filtered control path is
+    # transient: keep key, pairing, bridge_enabled=1 and firewall so
+    # reconcile retries by itself (log 2027-01-02: transient failure
+    # deleted everything and a single-use key could never retry).
    head -n 3 /tmp/narcic/ts-up.log 2>/dev/null | sanitize_log >>"$LOGF"
-   tailscale down >/dev/null 2>&1; /etc/init.d/tailscale stop >/dev/null 2>&1; /etc/init.d/tailscale disable >/dev/null 2>&1; killall tailscaled 2>/dev/null
-   uci set narcic.main.bridge_enabled=0; uci commit narcic
-   bridge_fw_remove
-   rm -f "$BASE/tailscale/authkey" "$BASE/tailscale/pairing"
-   log_add ERROR bridge "tailscale up failed (invalid/expired auth key?); bridge stopped and cleared, no retry loop. Generate a NEW auth key: Settings, Keys, Generate auth key (not API access token)"
+    if grep -qiE 'invalid key|key.*(expired|not found|invalid)|authkey.*(invalid|expired)|unauthorized|401|403' /tmp/narcic/ts-up.log 2>/dev/null; then
+     tailscale down >/dev/null 2>&1; /etc/init.d/tailscale stop >/dev/null 2>&1; /etc/init.d/tailscale disable >/dev/null 2>&1; killall tailscaled 2>/dev/null
+      uci set narcic.main.bridge_enabled=0; uci commit narcic
+      bridge_fw_remove; bridge_tunnel_routes_clear
+      rm -f "$BASE/tailscale/authkey" "$BASE/tailscale/pairing"
+      log_add ERROR bridge "tailscale up failed: server rejected auth key (invalid/expired); bridge stopped and cleared. Generate a NEW auth key: Settings, Keys, Generate auth key (Reusable on, Ephemeral off, not API access token)"
+    else
+      bridge_fw_apply
+      log_add WARN bridge "tailscale up did not connect yet (timeout/filtered control path); key, pairing and settings preserved, reconcile will retry"
+      echo 'پل هنوز وصل نشد؛ کلید و تنظیمات حفظ شد و خودش دوباره تلاش می‌کند. اگر VPN روشن است تیک «عبور پل از VPN» را روشن نگه دار'; exit 1
+    fi
    if grep -qi 'needs approval\|machine.*approval\|not authorized' /tmp/narcic/ts-up.log 2>/dev/null; then
      log_add ERROR bridge "tailscale device needs approval in admin console (Machines page)"
      echo 'دستگاه روتر در Tailscale نیاز به تأیید دارد: در پنل Tailscale صفحه Machines دستگاه narcic-r2s را Approve کن و دوباره فعال‌کردن پل را بزن'; exit 1
